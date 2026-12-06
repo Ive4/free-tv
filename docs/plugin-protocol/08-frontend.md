@@ -86,7 +86,7 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 | 概况 | 名称、版本、简介、作者、主页、来源、`protocol`、声明的特性 |
 | **插件生成的表单** | §2.4 |
 | 站点线路 | 实现 `endpoints` 时显示：线路列表、可达性探测（手动触发）、刷新、切换 |
-| 代理访问 | 每个插件可选跟随应用、直连或使用默认代理。跟随应用时显示当前规则，插件停用或初始化失败时也可修改 |
+| 代理访问 | 每个插件可选跟随应用、直连、使用代理或自动。跟随应用时显示当前默认策略，插件停用或初始化失败时也可修改 |
 | 设置 | `meta.settings` 渲染表单；提交后宿主取消该插件调用、结束相关媒体会话并重新初始化 |
 | 状态与数据 | 存储占用、清除缓存、清除数据（含登录态） |
 | 日志 | 最近日志，可复制导出 |
@@ -246,7 +246,7 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 
 「设置 → 外观 → 界面动效」提供关闭、低、中、高。切换后立即预览，可重播页面或弹层。键盘导航及系统减少动态效果优先使用即时显示。
 
-「设置 → 网络 → 代理访问」可选择跟随系统或自定义的默认代理，并独立开启或关闭默认使用。关闭时仍可保存自定义地址。连接测试使用当前草稿，关闭时测试直连，开启时测试所选代理。单插件设置及资源归属见[宿主网络规则](03-host-rules.md#2-网络)。
+「设置 → 网络 → 代理访问」分别选择代理来源和默认选路。内置代理可导入本地 YAML 或填入返回 YAML 的 HTTPS 订阅，并在配置的代理组里选择自动换节点或固定节点。电视端的订阅地址可经已配对手机填写。连接测试使用当前草稿。单插件设置及资源归属见[宿主网络规则](03-host-rules.md#2-网络)。
 
 手机与电视默认图片 480 MB、视频数据 512 MB，桌面默认分别为 992 MB、3072 MB。任一上限设为 0 即停用对应磁盘缓存。宿主分别预留 16 MB 给页面快照及插件下载缓存，插件订阅清单和更新文件用 gzip 保存。用户已保存的分项上限继续生效。
 
@@ -277,8 +277,9 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 | `plugin_check_update(id?)` / `plugin_apply_update(id)` | 检查与执行更新 |
 | `plugin_form_actions(id)` / `plugin_form_submit(id, target, values)` | 插件页表单：`target` 为 `auth` 的方法 id 或 `ui` 的动作 id |
 | `plugin_settings_get(id)` / `plugin_settings_set(id, key, value)` | 插件设置 |
-| `hpp_manage("proxy.get")` / `hpp_manage("proxy.set", { source, enabled, url })` / `hpp_manage("proxy.test", { source, enabled, url, target })` | 应用默认代理的读取、保存和草稿连接测试 |
-| `hpp_manage("proxy.plugin.set", { id, mode })` | 保存单插件代理偏好。`mode` 接受 `default`、`direct`、`proxy`，插件清单返回 `proxyMode` 和 `defaultProxyEnabled` |
+| `hpp_manage("proxy.get")` / `hpp_manage("proxy.set", { source, policy, url?, draftId?, nodes? })` / `hpp_manage("proxy.test", { source, policy, url?, draftId?, nodes?, target })` | 应用代理、默认选路及草稿连接测试 |
+| `hpp_manage("proxy.prepare", { input })` | 读取本地 YAML 或订阅，返回草稿标识及配置摘要 |
+| `hpp_manage("proxy.plugin.set", { id, mode })` | 保存单插件代理偏好。`mode` 接受 `default`、`direct`、`proxy`、`auto`，插件清单返回 `proxyMode` 和 `defaultProxyPolicy` |
 | `plugin_logs(id)` | 日志 |
 | `hpp_manage("source.check", { id, requestId, query?, timeoutSec? })` | 内部来源抽查，返回 `revision` 和 `check`。每个片源的检测时限默认 3 秒，可设为 1–60 秒。超时归为待复测。插件清单的 `sourceCheck` 提供当前检测结果 |
 | `hpp_manage("source.setAvailability", { mode, targets })` | 内部批量标记无效、恢复或撤销。以片源 ID 和修订核对检测结果，原子保存，清单以 `sourceInvalid` 返回标记 |

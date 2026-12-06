@@ -14,11 +14,12 @@ mkdirSync(targetDir, { recursive: true });
 const target = realpathSync(targetDir);
 const temp = mkdtempSync(join(target, "win-build-"));
 const toolchain = "x86_64-pc-windows-msvc";
+const rustVersion = process.env.HGHUB_BUILD_RUST_VERSION || "stable";
 const args = process.argv.slice(2);
 
 try {
   const result = spawnSync("rustup", [
-    "run", `stable-${toolchain}`, process.execPath, tauri,
+    "run", `${rustVersion}-${toolchain}`, process.execPath, tauri,
     "build", "--bundles", "nsis", "--target", toolchain,
     ...args,
   ], {
@@ -36,6 +37,7 @@ try {
     const stagedArchive = join(temp, filename);
     const zip = new AdmZip();
     zip.addLocalFile(join(release, `${mainBinaryName}.exe`));
+    zip.addLocalFile(join(tauriDir, "resources", "licenses", "meow-rs-MIT.txt"), "licenses");
     zip.writeZip(stagedArchive);
     mkdirSync(portable, { recursive: true });
     const archive = join(portable, filename);

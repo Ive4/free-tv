@@ -63,7 +63,7 @@
 
 ### 内置代理自动换节点
 
-- 节点默认为「自动」。按配置规则选对应代理组，在该组的可用成员内选主用及备用，复用 meow 健康检查和 `fallback` 的优先级。当前节点继续工作时保留它，连接失败时在拨号期限内选择至多一个可用备用节点。自动换节点发生在应用向目标发送 HTTP 请求前，探测与失败只影响对应代理组。固定节点也按组生效。配置明确匹配的 `DIRECT` 和 `REJECT` 规则按配置执行。[meow-rs 代理组](https://meow-rs.github.io/meow-rs/guide/guide/proxy-groups#fallback-first-alive) · [上游拨号实现](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-proxy/src/group/fallback.rs)
+- 节点默认为「自动」。按配置规则选对应代理组，在该组的可用成员内选主用及备用，复用 meow 健康检查和 `fallback` 的优先级。当前节点继续工作时保留它，连接失败时在拨号期限内选择至多一个可用备用节点。自动换节点发生在应用向目标发送 HTTP 请求前，探测与失败只影响对应代理组。固定节点也按组生效。配置明确匹配的 `DIRECT` 和 `REJECT` 规则按配置执行。[meow-rs 代理组](https://meow-rs.github.io/meow-rs/guide/guide/proxy-groups#fallback-first-alive) · [上游拨号实现](https://github.com/Ive4/meow-rs/blob/fc3bc4db193fda13bfe382f19ea3954d60091f5d/crates/meow-proxy/src/group/fallback.rs)
 - HGhub 在嵌入层把所选节点绑定到实际拨号，节点失效后为新连接创建新的有效路径。组的界面显示值只用于展示。组内节点不可用时返回连接失败，由插件选路策略处理。现有连接完成或取消后回收，活动代理组的探测随其使用启动和停止。
 
 ### 播放恢复与隔离
@@ -94,9 +94,15 @@
 
 ## 依赖与验收
 
-- 依赖候选为 meow-rs `v0.30.0`，提交 `8e4e948464656380f46f3a98cb168fc35d7708db`。从 `meow-config` 构建配置，通过 `meow-tunnel` 选路并调用出站适配器；启用本功能所需的 crate 和 feature。上游 Rust 最低版本为 1.91，HGhub 当前声明 1.90。验证目标架构链接后固定依赖和工具链，记录 BoringSSL 等原生构建要求与许可证。Linux、iOS 现有构建保持可用，首版范围以当前发布矩阵为准。[上游版本](https://github.com/meow-rs/meow-rs/releases/tag/v0.30.0) · [路由入口](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-tunnel/src/tunnel.rs) · [Android 嵌入参考](https://github.com/meow-rs/meow-android/blob/main/core/src/main/rust/meow-android-ffi/Cargo.toml)
+- 依赖为 Ive4 维护的 meow-rs `0.30.0`，提交 `fc3bc4db193fda13bfe382f19ea3954d60091f5d`。从 `meow-config` 构建配置，通过 `meow-tunnel` 选路并调用出站适配器；启用本功能所需的 crate 和 feature。上游 Rust 最低版本为 1.91，HGhub 当前声明 1.90。验证目标架构链接后固定依赖和工具链，记录 BoringSSL 等原生构建要求与许可证。Linux、iOS 现有构建保持可用，首版范围以当前发布矩阵为准。[维护版提交](https://github.com/Ive4/meow-rs/commit/fc3bc4db193fda13bfe382f19ea3954d60091f5d) · [路由入口](https://github.com/Ive4/meow-rs/blob/fc3bc4db193fda13bfe382f19ea3954d60091f5d/crates/meow-tunnel/src/tunnel.rs) · [Android 嵌入参考](https://github.com/meow-rs/meow-android/blob/main/core/src/main/rust/meow-android-ffi/Cargo.toml)
 - 按优先级表验证应用默认策略、代理来源与插件覆盖。用受控源站和真实 meow 节点验证直连成功不启用代理、直连失败试代理并记住结果、主节点故障后使用备用节点、组合故障顺序和尝试耗尽后的提示。覆盖显式直连或代理、固定节点、并发、取消、`retry: 0` 下的重定向目标连接故障、写请求只发送一次、证书或策略错误限制、重启与同 ID 更新。
 - 让源站把播放地址绑定到出口，验证 HLS 分片并发失败时仅触发一次共享刷新，切换节点或直连／代理后可按原位置续播。验证接口、封面、字幕、HLS 分片、MP4 Range、缓存、预取和片源检测都能区分实际路径。
 - 覆盖真正经过节点的 `hg.http`、解析器媒体、字幕、HLS 子资源、MP4 Range、订阅导入、草稿测试和取消。检查宿主严格模式仍拒绝受限目标及跳转，私有入口拒绝未授权连接，应用启动和关闭前后的系统代理及路由设置一致。
 - 产出当前发布矩阵的安装包，分别用 Windows、macOS、Android 手机和 Android TV 运行安装包走通导入、选用、浏览和播放。Android TV 可用实体设备或 Android TV 模拟器，验收遥控器和配对手机输入，并标注实际环境。`armeabi-v7a` 与 API 24 纳入早期构建检查。macOS 各构建架构与 Android 各 ABI 的打包结果和实际运行覆盖单独记录，缺少设备的组合注明验证到哪一步。
 - 同批更新 HPP 03、04、08、09 和开发者测试、实现进度与支持状态，说明自动选路与 `hg.http.retry` 的关系。内置代理作为宿主功能沿用现有公开 HPP 类型与 `hg.*` 接口。运行 `pnpm docs:build` 和 `pnpm docs:test`。若交付包含源码推送，按仓库的手动工作流部署并核对 Pages。
+
+## 实施记录
+
+- 节点健康状态由实际拨号更新。近期连接失败的组成员暂时降低优先级，同一请求最多尝试两个节点。TCP 连接通过已校验地址建立，证书和认证错误保留各自的终止行为。
+- 选组和固定节点沿用 YAML 定义。负载均衡的自动选择和中继链由 meow 执行。对于无法得到实际节点身份的链路，宿主跳过跨请求缓存与预取，媒体续传沿用现有错误恢复。
+- HLS 子资源可沿用清单实际使用的直连或代理作为候选，各自仍按目标地址与配置规则拨号。连接测试使用独立的内置代理实例。

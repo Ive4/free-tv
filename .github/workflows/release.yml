@@ -20,6 +20,7 @@ concurrency:
 
 env:
   CI: "true"
+  HGHUB_BUILD_RUST_VERSION: "1.98.1"
 
 jobs:
   # ================= Windows：NSIS 安装包 + 便携包 =================
@@ -46,6 +47,13 @@ jobs:
           node-version: 22
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.HGHUB_BUILD_RUST_VERSION }}
+      - name: 准备 meow 原生依赖
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
@@ -104,7 +112,7 @@ jobs:
       - name: 准备 Android SDK / NDK
         run: |
           sudo apt-get update
-          sudo apt-get install -y libclang-dev
+          sudo apt-get install -y libclang-dev cmake ninja-build
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
@@ -112,10 +120,12 @@ jobs:
           yes | "$SDKM" --licenses > /dev/null 2>&1 || true
           "$SDKM" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
           echo "NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
           ls "$SDK/ndk"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ env.HGHUB_BUILD_RUST_VERSION }}
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: swatinem/rust-cache@v2
         with:
@@ -219,7 +229,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ env.HGHUB_BUILD_RUST_VERSION }}
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: 准备 meow 原生依赖
+        run: command -v cmake >/dev/null || brew install cmake
 
       - uses: swatinem/rust-cache@v2
         with:

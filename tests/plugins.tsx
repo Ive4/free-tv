@@ -38,6 +38,12 @@ Object.assign(window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener()
   if (cmd === "plugin:app|registerListener" || cmd === "plugin:app|remove_listener") return;
   if (cmd === "plugin:event|listen") return 1;
   if (cmd === "plugin:event|unlisten") return;
+  if (cmd === "pick_proxy_yaml") {
+    const yaml = (window as unknown as { __HPP_TEST_PROXY_YAML__?: string }).__HPP_TEST_PROXY_YAML__;
+    if (!yaml) return null;
+    cmd = "hpp_manage";
+    args = { action: "proxy.prepare", params: { input: { kind: "yaml", name: "Fixture", yaml } } };
+  }
   if (cmd !== "hpp_manage") throw new Error(`Unexpected command ${cmd}`);
   const response = await fetch("/__hpp_test_ipc", { method: "POST", body: JSON.stringify(args) });
   const result = await response.json(); if (!result.ok) throw result.error; return result.value;

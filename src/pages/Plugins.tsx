@@ -495,9 +495,10 @@ function PluginOptions({ plugin: p, reload, children }: { plugin: InstalledPlugi
     <div className="plugin-forms-column"><PluginForms plugin={p} /></div><div className="plugin-options-column">
     <label className="hpp-setting">代理访问
       <select value={p.proxyMode} disabled={busy} onChange={e => void update("proxy.plugin.set", { mode: e.target.value })}>
-        <option value="default">跟随应用（{p.defaultProxyEnabled ? "使用默认代理" : "直连"}）</option>
+        <option value="default">跟随应用（{p.defaultProxyPolicy === "auto" ? "自动" : p.defaultProxyEnabled ? "使用默认代理" : "直连"}）</option>
         <option value="direct">直连</option>
         <option value="proxy">使用代理</option>
+        <option value="auto">自动</option>
       </select>
     </label>
     {p.meta.settings?.map(s => <div className="hpp-setting" key={s.key}><label htmlFor={`setting-${s.key}`}>{s.label}<small>{s.description}</small></label><SettingInput setting={s} value={settings[s.key]} disabled={busy || !settingsLoaded} onChange={v => setSettings(old => ({ ...old, [s.key]: v }))} /><button disabled={busy || !settingsLoaded} onClick={() => void update("settings.set", { key: s.key, value: settings[s.key] })}>保存</button></div>)}

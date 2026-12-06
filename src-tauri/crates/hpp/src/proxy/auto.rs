@@ -1,0 +1,118 @@
+use super::Route;
+use std::collections::VecDeque;
+use url::Url;
+
+#[derive(Default)]
+pub(crate) struct RequestPlan {
+    pub(crate) preferred: Option<bool>,
+    pub(crate) switched: Option<(String, bool)>,
+}
+
+pub(crate) struct Routes {
+    id: uuid::Uuid,
+    revision: u64,
+    sequence: u64,
+    recent: VecDeque<(String, u64, u64, bool)>,
+}
+
+impl Default for Routes {
+    fn default() -> Self {
+        Self {
+            id: uuid::Uuid::new_v4(),
+            revision: 0,
+            sequence: 0,
+            recent: VecDeque::new(),
+        }
+    }
+}
+
+impl Routes {
+    pub(crate) fn fingerprint(&self) -> String {
+        format!("{}:{}", self.id, self.revision)
+    }
+
+    pub(crate) fn start(&mut self, origin: &str, generation: u64) -> (u64, bool) {
+        self.sequence = self.sequence.wrapping_add(1);
+        let proxy = self
+            .recent
+            .iter()
+            .any(|(site, version, _, proxy)| site == origin && *version == generation && *proxy);
+        (self.sequence, proxy)
+    }
+
+    pub(crate) fn remember(&mut self, origin: String, generation: u64, sequence: u64, proxy: bool) {
+        if generation != super::generation() {
+            return;
+        }
+        if let Some(index) = self.recent.iter().position(|entry| entry.0 == origin) {
+            let (_, version, previous, used_proxy) = &self.recent[index];
+            if *previous > sequence {
+                return;
+            }
+            if *version == generation && *used_proxy != proxy {
+                self.revision = self.revision.wrapping_add(1);
+            }
+            self.recent.remove(index);
+        }
+        self.recent
+            .push_front((origin, generation, sequence, proxy));
+        self.recent.truncate(64);
+    }
+}
+
+pub(crate) fn concrete_proxy(route: &Route, target: &Url) -> Option<Route> {
+    match route {
+        Route::System => {
+            if let Some(url) = std::env::var("HGHUB_PROXY")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(super::platform_proxy)
+            {
+                return Some(Route::Custom(url));
+            }
+            let uri = target.as_str().parse().ok()?;
+            let matcher = hyper_util::client::proxy::matcher::Matcher::from_system();
+            let matched = matcher.intercept(&uri)?;
+            let mut url = Url::parse(&matched.uri().to_string()).ok()?;
+            if let Some((username, password)) = matched.raw_auth() {
+                url.set_username(username).ok()?;
+                url.set_password(Some(password)).ok()?;
+            }
+            Some(Route::Custom(url.to_string()))
+        }
+        Route::Builtin(_) | Route::Custom(_) => Some(route.clone()),
+        _ => None,
+    }
+}
+
+pub(crate) fn connect_failed(error: &reqwest::Error) -> bool {
+    use std::error::Error;
+    if !error.is_connect() {
+        return false;
+    }
+    if error.is_timeout() {
+        return true;
+    }
+    let mut current = error.source();
+    while let Some(cause) = current {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            if socket_failed(io.kind()) {
+                return true;
+            }
+        }
+        current = cause.source();
+    }
+    false
+}
+
+pub(super) fn socket_failed(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        kind,
+        ErrorKind::ConnectionRefused
+            | ErrorKind::TimedOut
+            | ErrorKind::AddrNotAvailable
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::HostUnreachable
+    )
+}

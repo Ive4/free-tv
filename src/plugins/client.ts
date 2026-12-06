@@ -10,9 +10,20 @@ export interface SourceCheck {
   needsQuery?: boolean;
 }
 
-export type ProxySource = "system" | "custom";
-export type PluginProxyMode = "default" | "direct" | "proxy";
-export type ProxyConfig = { source: ProxySource; enabled: boolean; url: string };
+export type ProxySource = "system" | "custom" | "builtin";
+export type ProxyPolicy = "direct" | "proxy" | "auto";
+export type PluginProxyMode = "default" | ProxyPolicy;
+export type ProxyProfile = {
+  name: string;
+  subscription: boolean;
+  groups: { name: string; nodes: string[] }[];
+  nodes: Record<string, string>;
+};
+export type ProxyDraft = { draftId: string; profile: ProxyProfile };
+export type ProxyConfig = {
+  source: ProxySource; policy: ProxyPolicy; url: string;
+  builtinAvailable: boolean; profile: ProxyProfile | null;
+};
 
 export interface InstalledPlugin {
   meta: PluginMeta; enabled: boolean; source?: string; status: "ready" | "unloaded" | "failed" | "incompatible" | "disabled";
@@ -23,6 +34,7 @@ export interface InstalledPlugin {
   sourceInvalid?: boolean;
   proxyMode: PluginProxyMode;
   defaultProxyEnabled: boolean;
+  defaultProxyPolicy: ProxyPolicy;
 }
 export interface PreparedMedia {
   version: number;

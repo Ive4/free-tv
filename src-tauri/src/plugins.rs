@@ -76,6 +76,25 @@ pub async fn pick_plugin_files(app: tauri::AppHandle, kind: Option<ImportKind>) 
     .map_err(|_| hghub_hpp::PluginError::internal("无法打开文件选择器"))?
 }
 
+#[tauri::command]
+pub async fn pick_proxy_yaml(app: tauri::AppHandle) -> Result<Option<Value>> {
+    use hghub_hpp::{manager::DocumentReader, proxy, PluginError};
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        let Some(file) = app.dialog().file().add_filter("Clash/Mihomo YAML", &["yml", "yaml"]).blocking_pick_file() else {
+            return Ok::<_, PluginError>(None);
+        };
+        let bytes = PickedDocuments(app).read(&file.to_string(), proxy::MAX_PROFILE_BYTES)?;
+        if bytes.len() > proxy::MAX_PROFILE_BYTES {
+            return Err(PluginError::invalid("代理配置超过 2 MiB"));
+        }
+        String::from_utf8(bytes).map(Some).map_err(|_| PluginError::invalid("代理配置不是 UTF-8 YAML"))
+    }).await.map_err(|_| PluginError::internal("无法打开文件选择器"))??;
+    match selected {
+        Some(yaml) => proxy::prepare(yaml, "本地 YAML".into(), None).await.map(Some).map_err(PluginError::invalid),
+        None => Ok(None),
+    }
+}
+
 pub struct PluginHost {
     dir: std::path::PathBuf,
     cache_dir: std::path::PathBuf,

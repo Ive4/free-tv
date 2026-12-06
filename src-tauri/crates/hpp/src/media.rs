@@ -65,6 +65,7 @@ struct Session {
     resources: Mutex<Vec<Resource>>,
     expires_at: Option<u64>,
     cache: preload::Cache,
+    egress: Mutex<BTreeMap<(String, String), network::Egress>>,
 }
 #[derive(Clone, PartialEq)]
 struct Resource {
@@ -77,6 +78,7 @@ struct Resource {
     credential_origin: String,
     disk_cache: Option<CacheKind>,
     public_lineage: bool,
+    proxy_hint: Option<bool>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -284,6 +286,7 @@ fn resource(provider: &str, stream: &Value, headers: Value, kind: &str) -> Resul
         transforms: stream["transforms"].clone(),
         disk_cache: None,
         public_lineage: true,
+        proxy_hint: None,
     })
 }
 fn matches(pattern: &str, value: &str) -> bool {
@@ -336,6 +339,7 @@ impl PluginManager {
                 cancel: CancellationToken::new(),
                 resources: Mutex::new(vec![]),
                 expires_at: None,
+                egress: Default::default(),
                 cache: Default::default(),
             });
             let id = uuid::Uuid::new_v4().to_string();
@@ -667,6 +671,7 @@ impl PluginManager {
             cancel: CancellationToken::new(),
             resources: Mutex::new(vec![]),
             expires_at: playback["expiresAt"].as_u64(),
+            egress: Default::default(),
             cache: Default::default(),
         });
         let mut primary = resource(
@@ -901,7 +906,7 @@ async fn proxy_upstream(
     manager: &Arc<PluginManager>,
     session: &Arc<Session>,
     id: &str,
-    r: Resource,
+    mut r: Resource,
     route: &crate::proxy::Route,
     method: Method,
     incoming: HeaderMap,
@@ -923,6 +928,7 @@ async fn proxy_upstream(
             }
         }
     }
+    route.prefer_proxy(r.proxy_hint);
     let upstream = tokio::time::timeout(
         Duration::from_secs(20),
         network.request_with_validator(
@@ -947,6 +953,24 @@ async fn proxy_upstream(
     let status = upstream.status();
     let upstream_headers = upstream.headers().clone();
     let final_url = upstream.url().clone();
+    let egress = upstream.extensions().get::<network::Egress>();
+    if !route.stable() && session.playback.load(Ordering::Acquire)
+        && !matches!(r.kind.as_str(), "image" | "subtitle") && status.is_success()
+    {
+        if let Some(egress) = egress.filter(|egress| egress.path.is_some()) {
+            let key = (r.provider.clone(), final_url.origin().ascii_serialization());
+            // The player already refreshes this session version on a transport
+            // error. Do not mix bytes fetched through a new exit into the old stream.
+            let mut routes = session.egress.lock().unwrap();
+            let previous = routes.entry(key).or_insert_with(|| egress.clone());
+            if previous.path != egress.path {
+                return Err(PluginError::new("NETWORK", "代理出口已切换，请刷新播放地址"));
+            }
+        }
+    }
+    if r.kind == "playlist" && status.is_success() {
+        r.proxy_hint = egress.map(|egress| egress.via_proxy).or(r.proxy_hint);
+    }
     if buffered && !status.is_success() {
         return Ok(Response::builder()
             .status(status)
@@ -968,7 +992,11 @@ async fn proxy_upstream(
             }
         }
         let cancel = session.cancel.clone();
-        let stream = upstream.bytes_stream();
+        let active_route = route.clone();
+        let stream = upstream.bytes_stream().map(move |chunk| {
+            let _keep_ingress = &active_route;
+            chunk
+        });
         let body = if method == Method::HEAD {
             Body::empty()
         } else {

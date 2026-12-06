@@ -8,13 +8,83 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock};
+use std::{collections::BTreeMap, net::SocketAddr};
+
+#[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+mod embedded;
+#[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+mod ingress;
+pub(crate) mod auto;
+#[derive(Default)]
+pub(crate) enum DialOutcome {
+    #[default]
+    Pending,
+    Failed,
+    Connected(Option<String>),
+}
+pub(crate) type DialReceipt = Arc<std::sync::Mutex<DialOutcome>>;
+
+pub const MAX_PROFILE_BYTES: usize = 2 * 1024 * 1024;
+pub const BUILTIN_AVAILABLE: bool = cfg!(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")));
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Builtin {
+    id: String,
+    name: String,
+    yaml: String,
+    subscription: Option<String>,
+    groups: Vec<Value>,
+    nodes: BTreeMap<String, String>,
+    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    #[serde(skip)]
+    engine: tokio::sync::OnceCell<embedded::Engine>,
+}
+
+impl PartialEq for Builtin {
+    fn eq(&self, other: &Self) -> bool { self.id == other.id }
+}
+impl Eq for Builtin {}
+
+impl Builtin {
+    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    async fn engine(&self) -> Result<&embedded::Engine, String> {
+        self.engine.get_or_try_init(|| Box::pin(embedded::Engine::build(self))).await
+    }
+
+    fn view(&self) -> Value {
+        json!({"name":self.name, "subscription":self.subscription.is_some(), "groups":self.groups, "nodes":self.nodes})
+    }
+
+    fn with_nodes(&self, nodes: BTreeMap<String, String>) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: self.name.clone(),
+            yaml: self.yaml.clone(),
+            subscription: self.subscription.clone(),
+            groups: self.groups.clone(),
+            nodes,
+            #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+            engine: Default::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Policy {
+    Direct,
+    #[default]
+    Proxy,
+    Auto,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     System,
     Custom,
+    Builtin,
 }
 
 impl Source {
@@ -22,6 +92,7 @@ impl Source {
         match raw.trim().to_ascii_lowercase().as_str() {
             "system" | "auto" | "" => Ok(Self::System),
             "custom" | "manual" => Ok(Self::Custom),
+            "builtin" if BUILTIN_AVAILABLE => Ok(Self::Builtin),
             _ => Err("默认代理来源无效".into()),
         }
     }
@@ -34,13 +105,17 @@ pub enum PluginMode {
     Default,
     Direct,
     Proxy,
+    Auto,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) enum Route {
     System,
     Custom(String),
     Direct,
+    Builtin(Arc<Builtin>),
+    Unavailable,
+    Auto(Box<Route>, u64, Arc<Mutex<auto::RequestPlan>>),
 }
 
 impl Route {
@@ -49,6 +124,28 @@ impl Route {
             Self::System => "system".into(),
             Self::Direct => "direct".into(),
             Self::Custom(url) => crate::disk_cache::digest(url),
+            Self::Builtin(profile) => format!("builtin:{}", profile.id),
+            Self::Unavailable => "proxy-unavailable".into(),
+            Self::Auto(proxy, generation, _) => format!("auto:{generation}:{}", proxy.cache_key()),
+        }
+    }
+
+    pub(crate) fn stable(&self) -> bool {
+        !matches!(self, Self::Auto(..) | Self::Builtin(_) | Self::Unavailable)
+    }
+
+    pub(crate) fn prefer_proxy(&self, preferred: Option<bool>) {
+        if let Self::Auto(_, _, plan) = self {
+            plan.lock().unwrap().preferred = preferred;
+        }
+    }
+
+    pub(crate) fn builtin_revision(&self) -> u64 {
+        match self {
+            #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+            Self::Builtin(profile) => profile.engine.get().map_or(0, embedded::Engine::revision),
+            Self::Auto(proxy, ..) => proxy.builtin_revision(),
+            _ => 0,
         }
     }
 }
@@ -56,27 +153,49 @@ impl Route {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 struct Config {
     source: Source,
-    enabled: bool,
+    policy: Policy,
     url: String,
+    profile: Option<Arc<Builtin>>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             source: Source::System,
-            enabled: true,
+            policy: Policy::Proxy,
             url: String::new(),
+            profile: None,
         }
     }
 }
 
 impl Config {
     fn route(&self, mode: PluginMode) -> Route {
-        match (mode, self.enabled, self.source) {
-            (PluginMode::Direct, _, _) | (PluginMode::Default, false, _) => Route::Direct,
-            (_, _, Source::System) => Route::System,
-            (_, _, Source::Custom) => Route::Custom(self.url.clone()),
+        let policy = match mode {
+            PluginMode::Default => self.policy,
+            PluginMode::Direct => Policy::Direct,
+            PluginMode::Proxy => Policy::Proxy,
+            PluginMode::Auto => Policy::Auto,
+        };
+        if policy == Policy::Direct {
+            return Route::Direct;
         }
+        let proxy = match self.source {
+            Source::System => Route::System,
+            Source::Custom => Route::Custom(self.url.clone()),
+            Source::Builtin => self.profile.clone().map(Route::Builtin).unwrap_or(Route::Unavailable),
+        };
+        if policy == Policy::Auto {
+            Route::Auto(Box::new(proxy), generation(), Default::default())
+        } else { proxy }
+    }
+
+    fn view(&self) -> Value {
+        json!({
+            "source": self.source, "policy":self.policy, "enabled":self.policy != Policy::Direct,
+            "url": self.url, "builtinAvailable": BUILTIN_AVAILABLE,
+            "profile": self.profile.as_ref().map(|profile| profile.view()),
+        })
     }
 
     fn decode(text: &str) -> Self {
@@ -85,19 +204,19 @@ impl Config {
         };
         let url = normalize_proxy(value.get("url").and_then(Value::as_str).unwrap_or(""))
             .unwrap_or_default();
-        let (source, enabled) = if let Some(source) = value["source"].as_str() {
-            let (Ok(source), Some(enabled)) = (Source::parse(source), value["enabled"].as_bool()) else {
+        let (source, policy) = if let Some(source) = value["source"].as_str() {
+            let Ok(source) = Source::parse(source) else {
                 return Self::default();
             };
-            (source, enabled)
+            (source, policy(&value).unwrap_or_default())
         } else {
             let mode = value["mode"].as_str().unwrap_or("system").trim().to_ascii_lowercase();
             match mode.as_str() {
                 "off" | "none" | "direct" => {
-                    (if url.is_empty() { Source::System } else { Source::Custom }, false)
+                    (if url.is_empty() { Source::System } else { Source::Custom }, Policy::Direct)
                 }
                 _ => match Source::parse(&mode) {
-                    Ok(source) => (source, true),
+                    Ok(source) => (source, Policy::Proxy),
                     Err(_) => return Self::default(),
                 },
             }
@@ -105,7 +224,8 @@ impl Config {
         if source == Source::Custom && url.is_empty() {
             return Self::default();
         }
-        Self { source, enabled, url }
+        let profile = serde_json::from_value(value["profile"].clone()).ok().flatten();
+        Self { source, policy, url, profile }
     }
 }
 
@@ -113,6 +233,7 @@ impl Config {
 struct State {
     config: Config,
     path: Option<PathBuf>,
+    draft: Option<Arc<Builtin>>,
 }
 
 impl State {
@@ -122,6 +243,7 @@ impl State {
             .map(|text| Config::decode(&text))
             .unwrap_or_default();
         self.path = Some(path);
+        self.draft = None;
     }
 
     fn set(&mut self, source: Source, enabled: bool, url: &str) -> Result<(), String> {
@@ -130,7 +252,12 @@ impl State {
         } else {
             self.config.url.clone()
         };
-        let config = Config { source, enabled, url };
+        let config = Config { source, policy: if enabled { Policy::Proxy } else { Policy::Direct },
+            url, profile: self.config.profile.clone() };
+        self.save(config)
+    }
+
+    fn save(&mut self, config: Config) -> Result<(), String> {
         let path = self.path.as_ref().ok_or("代理设置尚未初始化")?;
         write_atomic(
             path,
@@ -152,7 +279,11 @@ pub(crate) fn route(mode: PluginMode) -> Route {
 }
 
 pub(crate) fn default_enabled() -> bool {
-    STATE.read().unwrap().config.enabled
+    default_policy() != Policy::Direct
+}
+
+pub(crate) fn default_policy() -> Policy {
+    STATE.read().unwrap().config.policy
 }
 
 pub fn bind(dir: &Path) {
@@ -166,11 +297,94 @@ pub fn set(source: Source, enabled: bool, url: &str) -> Result<Value, String> {
     let previous = state.config.clone();
     state.set(source, enabled, url)?;
     if state.config != previous { mark_changed(); }
-    Ok(json!(state.config))
+    Ok(state.config.view())
 }
 
 pub fn get() -> Value {
-    json!(STATE.read().unwrap().config)
+    STATE.read().unwrap().config.view()
+}
+
+fn policy(input: &Value) -> Result<Policy, String> {
+    if let Some(value) = input.get("policy") {
+        return serde_json::from_value(value.clone()).map_err(|_| "默认选路无效".into());
+    }
+    match input["enabled"].as_bool() {
+        Some(true) => Ok(Policy::Proxy),
+        Some(false) => Ok(Policy::Direct),
+        None => Err("请选择默认选路".into()),
+    }
+}
+
+fn options(state: &State, input: &Value) -> Result<Config, String> {
+    let source = Source::parse(input["source"].as_str().ok_or("缺少代理来源")?)?;
+    let mut profile = if let Some(id) = input["draftId"].as_str() {
+        Some(state.draft.as_ref().filter(|draft| draft.id == id).cloned().ok_or("代理配置草稿已失效")?)
+    } else {
+        state.config.profile.clone()
+    };
+    if source == Source::Builtin && profile.is_none() {
+        return Err("请先导入内置代理配置".into());
+    }
+    if let (Some(profile_state), Some(nodes)) = (profile.as_ref(), input["nodes"].as_object()) {
+        let mut choices = BTreeMap::new();
+        for (group, node) in nodes {
+            let node = node.as_str().ok_or("节点选择格式无效")?;
+            if !node.is_empty() {
+                let valid = profile_state.groups.iter().any(|g| g["name"] == group.as_str()
+                    && g["nodes"].as_array().is_some_and(|members| members.iter().any(|member| member == node)));
+                if !valid { return Err("固定节点不在对应的代理组中".into()); }
+                choices.insert(group.clone(), node.to_owned());
+            }
+        }
+        if profile_state.nodes != choices {
+            profile = Some(Arc::new(profile_state.with_nodes(choices)));
+        }
+    }
+    let url = if source == Source::Custom {
+        normalize_proxy(input["url"].as_str().unwrap_or(""))?
+    } else {
+        state.config.url.clone()
+    };
+    Ok(Config { source, policy: policy(input)?, url, profile })
+}
+
+pub(crate) async fn save_options(input: &Value) -> Result<Value, String> {
+    let config = options(&STATE.read().unwrap(), input)?;
+    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    if let Some(profile) = config.profile.as_ref().filter(|_| config.source == Source::Builtin) {
+        profile.engine().await?;
+    }
+    let mut state = STATE.write().unwrap();
+    let changed = state.config != config;
+    state.save(config)?;
+    if changed { mark_changed(); }
+    Ok(state.config.view())
+}
+
+pub fn subscription() -> Option<String> {
+    STATE.read().unwrap().config.profile.as_ref()?.subscription.clone()
+}
+
+pub async fn prepare(yaml: String, name: String, subscription: Option<String>) -> Result<Value, String> {
+    if yaml.len() > MAX_PROFILE_BYTES { return Err("代理配置超过 2 MiB".into()); }
+    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    {
+        let mut draft = Builtin {
+            id: uuid::Uuid::new_v4().to_string(), name, yaml, subscription,
+            groups: Vec::new(), nodes: BTreeMap::new(), engine: Default::default(),
+        };
+        let engine = Box::pin(embedded::Engine::build(&draft)).await?;
+        draft.groups = engine.groups.clone();
+        draft.engine = tokio::sync::OnceCell::new_with(Some(engine));
+        let result = json!({"draftId":draft.id,"profile":draft.view()});
+        STATE.write().unwrap().draft = Some(Arc::new(draft));
+        Ok(result)
+    }
+    #[cfg(not(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android"))))]
+    {
+        let _ = (yaml, name, subscription);
+        Err("当前平台未启用内置代理".into())
+    }
 }
 
 /// Construct a route per request so changes apply to existing provider instances.
@@ -179,6 +393,7 @@ pub(crate) fn configure(builder: reqwest::ClientBuilder, route: &Route) -> Resul
     let explicit = match route {
         Route::Direct => return Ok(builder.no_proxy()),
         Route::Custom(url) => Some(url.clone()),
+        Route::Builtin(_) | Route::Auto(..) | Route::Unavailable => return Err("请求的代理路径不可用".into()),
         Route::System => std::env::var("HGHUB_PROXY").ok().filter(|s| !s.trim().is_empty())
             .or_else(platform_proxy),
     };
@@ -186,6 +401,27 @@ pub(crate) fn configure(builder: reqwest::ClientBuilder, route: &Route) -> Resul
         Some(url) => Ok(builder.no_proxy().proxy(reqwest::Proxy::all(url).map_err(|_| "代理配置无效")?)),
         None => Ok(builder),
     }
+}
+
+pub(crate) async fn resolve(route: &Route, target: &url::Url, strict: bool) -> Result<Vec<SocketAddr>, String> {
+    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    if let Route::Builtin(profile) = route {
+        return profile.engine().await?.resolve(target, strict).await;
+    }
+    let _ = route;
+    crate::network_policy::resolve_target(target, strict).await
+}
+
+pub(crate) async fn configure_target(
+    builder: reqwest::ClientBuilder, route: &Route, target: &url::Url, addresses: &[SocketAddr],
+) -> Result<(reqwest::ClientBuilder, Option<DialReceipt>), String> {
+    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    if let Route::Builtin(profile) = route {
+        let (client, receipt) = profile.engine().await?.configure(builder, profile, target, addresses).await?;
+        return Ok((client, Some(receipt)));
+    }
+    let _ = (target, addresses);
+    configure(builder, route).map(|client| (client, None))
 }
 
 #[cfg(target_os = "android")]
@@ -246,20 +482,59 @@ fn draft_route(source: Source, enabled: bool, url: &str) -> Result<Route, String
         (_, false) => Ok(Route::Direct),
         (Source::System, true) => Ok(Route::System),
         (Source::Custom, true) => Ok(Route::Custom(normalize_proxy(url)?)),
+        (Source::Builtin, true) => Err("请选择内置代理配置".into()),
     }
 }
 
 pub async fn probe(source: Source, enabled: bool, url: &str, target: &str) -> Result<Value, String> {
-    let route = draft_route(source, enabled, url)?;
+    probe_route(draft_route(source, enabled, url)?, target).await
+}
+
+pub(crate) async fn probe_options(network: &crate::network::Network, input: &Value, target: &str) -> Result<Value, String> {
+    let mut config = options(&STATE.read().unwrap(), input)?;
+    if config.source == Source::Builtin {
+        let profile = config.profile.as_ref().expect("validated proxy profile");
+        config.profile = Some(Arc::new(profile.with_nodes(profile.nodes.clone())));
+    }
+    let route = config.route(PluginMode::Default);
+    let start = std::time::Instant::now();
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        network.request_with_validator(
+            &route, target, reqwest::Method::GET, Default::default(), None, false, true,
+            crate::network::Queue::Api, &tokio_util::sync::CancellationToken::new(), None,
+        ),
+    ).await;
+    let ms = start.elapsed().as_millis() as u64;
+    Ok(match response {
+        Ok(Ok(response)) => {
+            let status = response.status();
+            let label = response.extensions().get::<crate::network::Egress>().map(|egress| {
+                if egress.path.as_deref() == Some("direct") {
+                    "direct"
+                } else {
+                    match config.source { Source::Builtin => "builtin", Source::System => "system", Source::Custom => "custom" }
+                }
+            });
+            json!({"ok":status.is_success(),"status":status.as_u16(),"ms":ms,"route":label,
+                "error":if status.is_success() { String::new() } else { format!("已连接，服务器返回 HTTP {}", status.as_u16()) }})
+        }
+        Ok(Err(error)) => json!({"ok":false,"ms":ms,"error":error.message}),
+        Err(_) => json!({"ok":false,"ms":ms,"error":"连接测试超时（12 秒）"}),
+    })
+}
+
+async fn probe_route(route: Route, target: &str) -> Result<Value, String> {
     let strict = crate::network_policy::strict_security();
     let mut target = crate::network_policy::parse_target_with_mode(target, strict)?;
     let started = std::time::Instant::now();
     let result = tokio::time::timeout(std::time::Duration::from_secs(12), async {
         for hop in 0..=5 {
-            let addrs = crate::network_policy::resolve_target(&target, strict).await?;
+            let addrs = resolve(&route, &target, strict).await?;
             let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(std::time::Duration::from_secs(8)).resolve_to_addrs(target.host_str().unwrap(), &addrs);
-            let client = configure(builder, &route)?.build().map_err(|_| "无法创建 HTTP 客户端")?;
+            let client = configure_target(builder, &route, &target, &addrs).await?.0.build()
+                .map_err(|_| "无法创建 HTTP 客户端")?;
             let response = client.get(target.clone()).send().await.map_err(|e| connection_error(&e))?;
             if response.status().is_redirection() && hop < 5 {
                 if let Some(location) = response.headers().get("location").and_then(|s|s.to_str().ok()) {

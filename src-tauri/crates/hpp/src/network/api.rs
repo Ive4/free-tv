@@ -13,6 +13,7 @@ struct Permits {
     _host: OwnedSemaphorePermit,
 }
 
+#[derive(Clone)]
 pub(super) struct Outgoing {
     route: Route,
     target: Url,
@@ -21,6 +22,17 @@ pub(super) struct Outgoing {
     body: Option<Vec<u8>>,
     cookies: bool,
     generation: Option<String>,
+}
+
+struct SendFailure {
+    error: PluginError,
+    connection: bool,
+}
+
+impl From<PluginError> for SendFailure {
+    fn from(error: PluginError) -> Self {
+        Self { error, connection: false }
+    }
 }
 
 impl Outgoing {
@@ -143,12 +155,54 @@ impl Network {
 
     pub(super) async fn send(
         &self,
-        outgoing: Outgoing,
+        mut outgoing: Outgoing,
         queue: Queue,
         cancel: &CancellationToken,
     ) -> Result<Response> {
+        let Route::Auto(proxy, generation, plan) = outgoing.route.clone() else {
+            return self.send_once(outgoing, queue, cancel).await.map_err(|failure| failure.error);
+        };
+        let Some(proxy) = crate::proxy::auto::concrete_proxy(&proxy, &outgoing.target) else {
+            outgoing.route = Route::Direct;
+            return self.send_once(outgoing, queue, cancel).await.map_err(|failure| failure.error);
+        };
+        let origin = outgoing.target.origin().ascii_serialization();
+        let (sequence, recent) = self.auto_routes.lock().unwrap().start(&origin, generation);
+        let mut use_proxy = {
+            let plan = plan.lock().unwrap();
+            plan.switched.as_ref().filter(|(site, _)| site == &origin)
+                .map(|(_, selected)| *selected).or(plan.preferred).unwrap_or(recent)
+        };
+        let may_switch = matches!(outgoing.method, Method::GET | Method::HEAD) && outgoing.body.is_none();
+        loop {
+            outgoing.route = if use_proxy { proxy.clone() } else { Route::Direct };
+            let result = self.send_once(outgoing.clone(), queue, cancel).await;
+            match result {
+                Ok(response) => {
+                    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+                        self.auto_routes.lock().unwrap().remember(origin, generation, sequence, use_proxy);
+                    }
+                    return Ok(response);
+                }
+                Err(failure) if may_switch && failure.connection && !cancel.is_cancelled() =>
+                {
+                    let mut plan = plan.lock().unwrap();
+                    if plan.switched.is_some() {
+                        return Err(failure.error);
+                    }
+                    use_proxy = !use_proxy;
+                    plan.switched = Some((origin.clone(), use_proxy));
+                }
+                Err(failure) => return Err(failure.error),
+            }
+        }
+    }
+
+    async fn send_once(
+        &self, outgoing: Outgoing, queue: Queue, cancel: &CancellationToken,
+    ) -> std::result::Result<Response, SendFailure> {
         if cancel.is_cancelled() {
-            return Err(PluginError::cancelled());
+            return Err(PluginError::cancelled().into());
         }
         let host = outgoing.target.host_str().unwrap();
         self.check_cooldown(host)?;
@@ -160,7 +214,12 @@ impl Network {
             None
         };
         self.check_cooldown(host)?;
-        let client = self.client(&outgoing.route, &outgoing.target, cancel).await?;
+        let (client, receipt) = self.client(&outgoing.route, &outgoing.target, cancel).await.map_err(|error| {
+            // These values come from the host's DNS boundary before any HTTP request.
+            let connection = matches!(error.message.as_str(),
+                "DNS 解析超时" | "DNS 解析失败" | "内置代理 DNS 查询失败" | "内置代理 DNS 没有返回地址");
+            SendFailure { error, connection }
+        })?;
         let credentialed = outgoing.credentialed();
         let mut request = client
             .request(outgoing.method, outgoing.target.clone())
@@ -169,9 +228,27 @@ impl Network {
             request = request.body(body);
         }
         let mut response = tokio::select! {
-            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-            value = request.send() => value.map_err(|e| PluginError::new("NETWORK", crate::proxy::connection_error(&e)))?,
+            _ = cancel.cancelled() => return Err(PluginError::cancelled().into()),
+            value = request.send() => value.map_err(|e| SendFailure {
+                error: PluginError::new("NETWORK", crate::proxy::connection_error(&e)),
+                connection: if let Some(receipt) = &receipt {
+                    e.is_connect() && matches!(*receipt.lock().unwrap(), crate::proxy::DialOutcome::Failed)
+                } else {
+                    crate::proxy::auto::connect_failed(&e)
+                },
+            })?,
         };
+        let egress = match receipt {
+            Some(receipt) => match &*receipt.lock().unwrap() {
+                crate::proxy::DialOutcome::Connected(identity) => identity.clone(),
+                _ => None,
+            },
+            None => Some(outgoing.route.cache_key()),
+        };
+        response.extensions_mut().insert(super::Egress {
+            path: egress,
+            via_proxy: !matches!(outgoing.route, Route::Direct),
+        });
         if credentialed {
             response.extensions_mut().insert(super::CredentialedResponse);
         }
@@ -315,7 +392,7 @@ impl Network {
         cancel: &CancellationToken,
     ) -> Result<Arc<BufferedResponse>> {
         self.check_cooldown(outgoing.target.host_str().unwrap())?;
-        if outgoing.method != Method::GET
+        if !outgoing.route.stable() || outgoing.method != Method::GET
             || outgoing.headers.contains_key("authorization")
             || outgoing.headers.contains_key("cookie")
         {
