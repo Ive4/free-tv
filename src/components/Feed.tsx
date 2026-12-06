@@ -7,7 +7,7 @@ import { playbackRates } from "../playbackRates";
 import { useStore } from "../store";
 import { PlaybackWindowActions } from "./DesktopChrome";
 import { Sheet } from "./ui";
-import VideoSurface, { type VideoHandle } from "./VideoSurface";
+import VideoSurface, { type VideoHandle, type InitialHandoff } from "./VideoSurface";
 import PlayerControls, { PlaybackButtons } from "./PlayerControls";
 import LoadingStatus from "./LoadingStatus";
 import PlaybackLock from "./PlaybackLock";
@@ -32,6 +32,8 @@ export interface FeedPresentation {
   previousPreview?: { title: string; poster?: string }; nextPreview?: { title: string; poster?: string };
 }
 export interface FeedProps extends FeedPresentation {
+  initialHandoff?: InitialHandoff;
+  autoPlay?: boolean;
   media: PreparedMedia | null; position: number; active?: boolean; preparing?: boolean; error?: string; onRetry?: () => void;
   live?: boolean;
   onPosition: (t: number, duration?: number) => void; onFailure: () => void;
@@ -59,7 +61,7 @@ function PlaybackLoading({ buffering = false }: { buffering?: boolean }) {
 
 /** Restored from 5f88442 Feed: shared desktop chrome and mobile gestures.
  * Plugin adapters own metadata, sessions and persistence; this component owns presentation. */
-export default function Feed({media, position, active=true, live=false, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
+export default function Feed({media, position, initialHandoff, autoPlay=true, active=true, live=false, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
  title="", author="", sourceName, onBeginPlayback, onChooseSource, poster:posterUrl, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
  playIntent=0, mode="full", onOpenDetail, panels={}, social, onPanelChange, onRemoteSources, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
   const store=useStore(), {muted,setMuted,volume,setVolume,isTv,desktopTvMode}=store;
@@ -242,7 +244,7 @@ const isTouch = isMobile && !isTv;
   useEffect(() => { if (panel && panel !== "more") onPanelChange?.(panel); }, [panel, onPanelChange]);
   const resumeAfterOverlay = useRef(false);
   useEffect(() => {
-    if (!active) resumeAfterOverlay.current = !paused;
+    if (!active) resumeAfterOverlay.current = autoPlay && !paused;
     else if (resumeAfterOverlay.current) { resumeAfterOverlay.current = false; videoRef.current?.play(); }
   }, [active]);
   useEffect(() => { if (playIntent && active) videoRef.current?.play(); }, [playIntent]);
@@ -761,9 +763,9 @@ const isTouch = isMobile && !isTv;
                     style={{ touchAction: "none" }}>
                     <VideoSurface
                       ref={videoRef}
-                      media={media!} position={position}
+                      media={media!} position={position} initialHandoff={initialHandoff}
                       poster={fs ? undefined : posterUrl}
-                      autoPlay
+                      autoPlay={autoPlay}
                       active={active}
                       
                       muted={muted}

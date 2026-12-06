@@ -1,3 +1,4 @@
+import { testTvPlaybackHandoff } from "./test-playback-handoff.mjs";
 import { openSettings, openPluginCenter, openRecommendations, installedTab, importTab, pasteSource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
 // Windows integration: real Rust/QuickJS + real React + Edge media decoding.
 import assert from "node:assert/strict";
@@ -103,7 +104,10 @@ try {
   await connectPage(page);
   if (!process.argv.includes("--frontend") && !process.argv.includes("--experience")) await page.addInitScript(() => { if (!localStorage.getItem("hpp.preferences")) localStorage.setItem("hpp.preferences", JSON.stringify({ homeMode: "multiple", homeIds: [], autoNext: false })); });
   await page.goto(`${ui}tests/plugins.html`);
-  if (process.argv.includes("--desktop-remote-navigation")) {
+  if (process.argv.includes("--playback-handoff-tv")) {
+    await testTvPlaybackHandoff({ browser, connectPage, dispatch, base, ui, root, report });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes("--desktop-remote-navigation")) {
     await testDesktopRemoteNavigation({ browser, connectPage, dispatch, base, ui, root, report });
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--android-tv") || process.argv.includes("--tv-voice-actions")) {

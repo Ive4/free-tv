@@ -1,3 +1,5 @@
+import { registerTvViewing, remotePlayback } from "../remote/tvActions";
+import type { HandoffFailure, HandoffKey, HandoffStart, PlaybackHandoffEvent } from "../remote/playbackHandoff";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useHost, libraryKey, type LocalProgress } from "./HostContext";
 import { pluginCommand, pluginError, releaseMedia, onPluginAuthSuccess, onPluginAuthFailure, type InstalledPlugin, type PreparedMedia, type PlaybackChoices } from "./client";
@@ -32,14 +34,24 @@ export function alignedEpisode(previous: Episode, episodes: Episode[]) {
   const matches = episodes.filter(e => e.episodeNumber === previous.episodeNumber && e.season === previous.season);
   return matches.length === 1 ? matches[0] : undefined;
 }
-export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, active = true, start, onSwitch, presentation = {}, entryEpisodeId, entryItem }: {
+export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, active = true, start, reportHandoff, onSwitch, presentation = {}, entryEpisodeId, entryItem }: {
   plugin: InstalledPlugin; mediaId: string; onBack?: () => void; manage: () => void; active?: boolean; presentation?: FeedPresentation; entryEpisodeId?: string; entryItem?: MediaItem;
-  start?: SourceStart; onSwitch: (pluginId: string, mediaId: string, start?: SourceStart) => void;
+  start?: SourceStart | HandoffStart; reportHandoff?: (key: HandoffKey, event: PlaybackHandoffEvent) => void; onSwitch: (pluginId: string, mediaId: string, start?: SourceStart) => void;
 }) {
   const app = useStore();
+  const handoff = start && "kind" in start ? start : undefined;
+  const sourceStart = start && !("kind" in start) ? start : undefined;
+  const handoffOutcome = useRef<"pending" | "playing" | "failed" | "manual">("pending");
+  const [suspendedForHandoff, setSuspendedForHandoff] = useState(false);
+  function failHandoff(reason: HandoffFailure) {
+    if (!handoff || handoffOutcome.current !== "pending") return;
+    handoffOutcome.current = "failed";
+    reportHandoff?.(handoff.key, { kind: "fail", reason });
+  }
   const viewActive = useRef(active); viewActive.current = active;
   const host = useHost(), request = usePluginRequests(), metadataRequest = usePluginRequests();
   const [detailState, setDetailState] = useState<{ detail: MediaDetail; cacheGeneration: number | null } | null>(() => {
+    if (handoff) return { detail: handoff.detail, cacheGeneration: null };
     const detail = peekMetadata<MediaDetail>(plugin, 'media.getDetail', { id: mediaId });
     return detail ? { detail, cacheGeneration: metadataCacheGeneration() } : null;
   });
@@ -57,11 +69,15 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   const [fullPlayback, setFullPlayback] = useState(!!start);
   const [detailOpen, setDetailOpen] = useState(!previewing && !start);
   const [detailRound, setDetailRound] = useState(0);
-  const [needsDetail, setNeedsDetail] = useState(start ? start.playlistId !== undefined : !entryEpisodeId || !previewing);
+  const [needsDetail, setNeedsDetail] = useState(handoff ? false : sourceStart ? sourceStart.playlistId !== undefined : !entryEpisodeId || !previewing);
   const [episodePage, setEpisodePage] = useState(0);
   const remoteAutoNext = useRef<boolean | undefined>(undefined);
   const playbackRequested = previewing || fullPlayback;
   const leavePlayback = () => {
+    if (handoff && handoffOutcome.current === "pending") {
+      handoffOutcome.current = "failed";
+      reportHandoff?.(handoff.key, { kind: "cancel", reason: "cancelled" });
+    }
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     if (isMobile) void setMobileOrientation(false).catch(() => {});
     remoteAutoNext.current = undefined;
@@ -127,12 +143,22 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   useEffect(() => () => progress.pause(), [progress]);
   const save = async (completed = false) => {
     const c = current.current, d = detailRef.current, seconds = position.current;
-    if (!session.current || !c || !d) return;
+    if (!session.current || !c || !d || (handoff &&
+      (handoffOutcome.current === "pending" || handoffOutcome.current === "failed"))) return;
     await pluginCommand("library.put", { pluginId: plugin.meta.id, item: d });
     await pluginCommand("library.progress.set", { pluginId: plugin.meta.id, mediaId, playlistId: c.playlistId, episodeId: c.ep.id, positionSec: seconds, durationSec: c.ep.durationSec || durationRef.current || undefined, completed });
     await latestHost.current.refreshLibrary();
   };
   const saveRef = useRef(save); saveRef.current = save;
+  const viewingId = useMemo(() => crypto.randomUUID(), [plugin.revision, mediaId, episode?.id, playlist]);
+  useEffect(() => {
+    if (!app.isTv || !active || !(fullPlayback || presentation.mode === "feed")) return;
+    return registerTvViewing({ id: viewingId, suspend: async () => {
+      setSuspendedForHandoff(true);
+      await remotePlayback({ kind: "pause" });
+      await saveRef.current();
+    } });
+  }, [app.isTv, active, fullPlayback, presentation.mode, viewingId]);
   useEffect(() => {
     if (detailState?.cacheGeneration === metadataCacheGeneration()) {
       storeMetadata(plugin, 'media.getDetail', { id: mediaId }, detailState.detail, true);
@@ -195,6 +221,8 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   }, [active, canPlay]);
   const play = async (ep: Episode, reason: "play" | "refresh" | "switch" | "fallback" = "play", listId: string | undefined = playlist || undefined, chosen = selection.current, proposedPosition?: number) => {
     if (!viewActive.current || !canPlay) return;
+    if (handoffOutcome.current === "failed") handoffOutcome.current = "manual";
+    const pendingHandoff = handoff && handoffOutcome.current === "pending";
     const n = ++sequence.current;
     const started = performance.now();
     setBusy(true); setError(""); transitioning.current = reason !== 'refresh';
@@ -223,7 +251,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       };
       const [preparedResult, savedResult] = await Promise.allSettled([
         prepared(),
-        reason === 'play' ? request<LocalProgress | null>('library.progress.get', { pluginId: plugin.meta.id, mediaId, playlistId: listId, episodeId: ep.id }) : Promise.resolve(null),
+        reason === 'play' && !pendingHandoff ? request<LocalProgress | null>('library.progress.get', { pluginId: plugin.meta.id, mediaId, playlistId: listId, episodeId: ep.id }) : Promise.resolve(null),
       ]);
       if (n !== sequence.current || savedResult.status === 'rejected') {
         if (preparedResult.status === 'fulfilled' && preparedResult.value.sessionId !== previousSession?.sessionId) releaseMedia(preparedResult.value.sessionId);
@@ -236,7 +264,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       }
       if (reason === 'play') {
         if (remoteAutoNext.current === false && (current.current?.ep.id !== ep.id || current.current?.playlistId !== listId)) remoteAutoNext.current = undefined;
-        position.current = savedResult.value?.positionSec ?? proposedPosition ?? 0; refreshed.current = false;
+        position.current = pendingHandoff ? handoff.target.positionSec : savedResult.value?.positionSec ?? proposedPosition ?? 0; refreshed.current = false;
         progress.select(ep.id, position.current);
         current.current = { ep, playlistId: listId };
       }
@@ -251,7 +279,12 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       void save().catch(e => setError(pluginError(e)));
       return r.choices.resolverRoute;
     } catch (e) {
-      if (n !== sequence.current) return; setEpisode(current.current?.ep || ep); setError(pluginError(e));
+      if (n !== sequence.current) return;
+      const code = typeof e === "object" && e && "code" in e ? e.code : null;
+      const choice = (e as { playbackChoices?: PreparedMedia["choices"] })?.playbackChoices;
+      failHandoff(code === "AUTH_REQUIRED" || code === "AUTH_EXPIRED" ? "loginRequired"
+        : choice?.resolverRoute ? "resolverRequired" : "playbackFailed");
+      setEpisode(current.current?.ep || ep); setError(pluginError(e));
       const available = (e as { playbackChoices?: PreparedMedia["choices"] })?.playbackChoices;
       if (available) setChoices(available);
       if (available?.external || (reason === "play" && available?.resolverRoute)) {
@@ -263,9 +296,17 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   };
   useEffect(() => {
     if (!start || !active || !canPlay || startedFromSource.current) return;
-    if (start.playlistId === undefined) {
+    if (handoff) {
       startedFromSource.current = true;
-      void play({ id: start.episodeId, index: 1 }, "play", undefined);
+      if (plugin.revision !== handoff.pluginRevision) { failHandoff("sourceUnavailable"); return; }
+      setPlaylist(handoff.target.playlistId);
+      void play(handoff.episode, "play", handoff.target.playlistId);
+      return;
+    }
+    if (!sourceStart) return;
+    if (sourceStart.playlistId === undefined) {
+      startedFromSource.current = true;
+      void play({ id: sourceStart.episodeId, index: 1 }, "play", undefined);
       return;
     }
     if (!detail) return;
@@ -273,9 +314,9 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     let live = true;
     const cacheGeneration = metadataCacheGeneration();
     void (async () => {
-      let list = detail.playlists.find(p => p.id === start.playlistId);
+      let list = detail.playlists.find(p => p.id === sourceStart.playlistId);
       const cursors = new Set<string>();
-      while (list && !list.episodes.some(e => e.id === start.episodeId) && list.next && !cursors.has(list.next) && plugin.methods.includes("media.listEpisodes")) {
+      while (list && !list.episodes.some(e => e.id === sourceStart.episodeId) && list.next && !cursors.has(list.next) && plugin.methods.includes("media.listEpisodes")) {
         cursors.add(list.next);
         const page = await metadataRequest.read<Page<Episode>>(plugin, 'media.listEpisodes', { mediaId, playlistId: list.id, cursor: list.next, limit: 100 });
         if (!live) return;
@@ -283,11 +324,11 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
         list = { ...list, next: page.next, episodes: [...list.episodes, ...page.items.filter(e => { if (ids.has(e.id)) return false; ids.add(e.id); return true; })] };
       }
       if (!live) return;
-      const ep = list?.episodes.find(e => e.id === start.episodeId);
+      const ep = list?.episodes.find(e => e.id === sourceStart.episodeId);
       if (!list || !ep || ep.locked) { setError("候选分集已变化或不可播放，请重新选择分集。"); return; }
       const loadedList = list;
       mergeDetail(cacheGeneration, old => ({ ...old, playlists: old.playlists.map(p => p.id === loadedList.id ? loadedList : p) }));
-      setPlaylist(list.id); void play(ep, "play", list.id, selection.current, start.positionSec);
+      setPlaylist(list.id); void play(ep, "play", list.id, selection.current, sourceStart.positionSec);
     })().catch(e => { if (live) setError(pluginError(e)); });
     return () => { live = false; };
   }, [start, !!detail, active, canPlay]);
@@ -340,7 +381,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       }
       const next = host.prefs.playbackFallback && alternatives.find(s => !attempted.current.has(key(s)));
       if (next) { attempted.current.add(key(next)); void play(c.ep, "fallback", c.playlistId, next); }
-      else setError("播放失败，已尝试可用播放流，可手动切换线路或重试。");
+      else { failHandoff("playbackFailed"); setError("播放失败，已尝试可用播放流，可手动切换线路或重试。"); }
     }
   };
   const currentList = detail?.playlists.find(p => p.id === playlist);
@@ -525,7 +566,25 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   return <div className={`legacy-media-page ${fullPlayback ? "hg-watching" : previewing ? "hg-discovering" : "hg-detail-entry"}`}>
     {active && !busy && choices?.external && <div className="absolute inset-x-4 top-4 z-50"><ExternalPlayback key={choices.external.url} target={choices.external}/></div>}
     {playbackRequested &&
-    <PluginPlayer {...presentation} playIntent={playIntent} mode={fullPlayback ? "full" : presentation.mode} onBeginPlayback={beginPlayback} sourceName={plugin.meta.name} onOpenDetail={openDetail} media={canPlay?media:null} preparing={busy && (transitioning.current || !media)} active={active && !detailOpen && !transitioning.current} position={position.current} error={error} onRetry={refresh}
+    <PluginPlayer {...presentation} autoPlay={!suspendedForHandoff}
+      initialHandoff={handoff && handoffOutcome.current === "pending" ? {
+        positionSec: handoff.target.positionSec,
+        onResult: result => {
+          if (handoffOutcome.current !== "pending" || !viewActive.current
+              || media?.sessionId !== session.current?.sessionId || media?.version !== session.current?.version) return;
+          if (result === "positionUnavailable") {
+            failHandoff("positionUnavailable");
+            setError("电视上的视频无法定位到手机发送的位置。");
+            if (session.current) releaseMedia(session.current.sessionId);
+            session.current = null;
+            setMedia(null);
+            return;
+          }
+          handoffOutcome.current = "playing";
+          reportHandoff?.(handoff.key, { kind: "playing" });
+          void save().catch(e => setError(pluginError(e)));
+        },
+      } : undefined} playIntent={playIntent} mode={fullPlayback ? "full" : presentation.mode} onBeginPlayback={beginPlayback} sourceName={plugin.meta.name} onOpenDetail={openDetail} media={canPlay?media:null} preparing={busy && (transitioning.current || !media)} active={active && !detailOpen && !transitioning.current} position={position.current} error={error} onRetry={refresh}
       remoteEpisodes={remoteEpisodes}
       onRemoteLibrary={fullPlayback ? remoteLibraryAction : undefined}
       onRemoteAutoNext={enabled => {
@@ -548,7 +607,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       onPosition={(t,duration)=>{if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;position.current=t;durationRef.current=duration||0;progress.update(t,duration);prepareNext();if(Date.now()-lastSave.current>5000){lastSave.current=Date.now();void save().catch(e=>setError(pluginError(e)));}}}
       onBuffer={seconds=>{bufferAhead.current=seconds;prepareNext();}}
       onWaiting={()=>{playing.current=false;prefetch.stopWarm();}}
-      onPlaying={()=>{if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;playing.current=true;progress.playing();prepareNext();}}
+      onPlaying={()=>{if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;if(suspendedForHandoff)setSuspendedForHandoff(false);playing.current=true;progress.playing();prepareNext();}}
       onStopped={()=>{playing.current=false;prefetch.stopWarm();if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;progress.pause();void save().catch(e=>setError(pluginError(e)));}}
       onEnded={()=>{
         if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;

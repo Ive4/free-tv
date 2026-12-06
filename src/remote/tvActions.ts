@@ -104,3 +104,15 @@ export function remoteFill(fieldId: string, value: string) {
   element.dispatchEvent(new Event("input", { bubbles: true }));
   return `已填入电视「${target.label}」。`;
 }
+
+export type TvViewing = { id: string; suspend: () => Promise<void> };
+let viewing: TvViewing | null = null;
+
+export function registerTvViewing(view: TvViewing) {
+  viewing = view;
+  return () => { if (viewing === view) viewing = null; };
+}
+
+export function readTvViewing() {
+  return viewing;
+}

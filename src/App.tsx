@@ -33,7 +33,9 @@ import { animateEntrance, dialogTransform, MOTION_PRESETS, pointerMotion } from 
 import { addPluginListener, invoke } from "@tauri-apps/api/core";
 import { TvPairingPrompt, TvRemotePanel, useTvRemote } from "./remote/TvRemote";
 import { SmartRemoteSettings } from "./remote/PhoneRemote";
-import { blurRemoteField, focusRemoteField, remoteFill, remotePlayback } from "./remote/tvActions";
+import { usePlaybackHandoffReceiver } from "./remote/PlaybackHandoffReceiver";
+import { sameHandoff, type HandoffStart } from "./remote/playbackHandoff";
+import { blurRemoteField, focusRemoteField, readTvViewing, remoteFill, remotePlayback } from "./remote/tvActions";
 const tabOrder: readonly Tab[] = ["home", "search", "category", "profile"];
 export default function App() { return <HostProvider><Application/></HostProvider>; }
 function Application() {
@@ -49,6 +51,14 @@ function Application() {
   const root = useRef<HTMLDivElement>(null);
   const remoteFocus = useTvNavigation(root, remoteAvailable, isTv);
   const [remoteOpen, setRemoteOpen] = useState(false);
+  const handoff = usePlaybackHandoffReceiver({
+    readViewing: readTvViewing,
+    open: start => app.push({ kind: "media", pluginId: start.target.pluginId, mediaId: start.target.mediaId, start }),
+    close: key => {
+      if (top?.kind === "media" && top.start && "kind" in top.start && sameHandoff(top.start.key, key)) app.pop();
+    },
+    blocked: remoteOpen,
+  });
   const remote = useTvRemote(remoteAvailable, async action => {
     if (remoteOpen) return "请先在电视上关闭手机遥控面板。";
     if (root.current!.dataset.input !== "keyboard") root.current!.dataset.input = "keyboard";
@@ -103,7 +113,7 @@ function Application() {
       }
       default: return remotePlayback(action);
     }
-  });
+  }, isTv && app.platform === "android" && host.pluginList.kind === "ready" ? handoff : undefined);
   const [changingTvMode, setChangingTvMode] = useState(false);
   async function setDesktopTvMode(on: boolean) {
     setChangingTvMode(true);
@@ -215,7 +225,7 @@ function Application() {
           : page.kind==="remoteSmart" ? <SmartRemoteSettings onBack={app.pop}/>
           : page.kind==="remoteSearch" ? <PluginSearch open={open} manage={manage} initialQuery={page.query}/>
           : page.kind==="section" ? <SectionRoute {...page} open={open} onBack={app.pop}/>
-          : page.kind==="media" ? <MediaPage pluginId={page.pluginId} mediaId={page.mediaId} start={page.start} onBack={app.pop} manage={manage} active={i===app.stack.length-1} onSwitch={(pluginId,mediaId,start)=>app.replace({kind:"media",pluginId,mediaId,start})}/>
+          : page.kind==="media" ? <MediaPage pluginId={page.pluginId} mediaId={page.mediaId} start={page.start} reportHandoff={handoff.report} onBack={app.pop} manage={manage} active={i===app.stack.length-1} onSwitch={(pluginId,mediaId,start)=>app.replace({kind:"media",pluginId,mediaId,start})}/>
           : <ContentRoute page={page} active={i===app.stack.length-1}/>}
       </div>)}
       {host.authPrompt&&<div className="hpp-global-auth" role="status"><span>{host.authPrompt.message}</span><button onClick={()=>manage(host.authPrompt?.id)}>前往插件登录</button><button onClick={host.clearAuth}>关闭</button></div>}
@@ -223,6 +233,7 @@ function Application() {
       <PluginImportToast result={host.pluginImport.result} onView={app.openPluginImport}/>
     </main></div>
     {showMobileNav&&<MainNavigation mobile/>}
+    {handoff.prompt}
     {remoteOpen&&!remote.approval&&<TvRemotePanel remote={remote} onClose={()=>setRemoteOpen(false)}/>}
     {remote.approval&&<TvPairingPrompt key={remote.approval.id} approval={remote.approval} onRequestEnd={()=>setRemoteOpen(false)}/>}
     {app.platform==="windows"&&<ResizeHandles/>}
@@ -242,7 +253,7 @@ function SectionRoute({pluginId,sectionId,title,open,onBack}:{pluginId:string;se
   const plugin=useHost().sources.find(p=>p.meta.id===pluginId);
   return plugin?<SectionPage key={pluginId+sectionId+plugin.revision} plugin={plugin} sectionId={sectionId} title={title} open={open} onBack={onBack}/>:<BrowseFrame title="来源不可用" tools={<button onClick={onBack}>返回</button>}><p>请启用该分区的数据源。</p></BrowseFrame>;
 }
-function MediaPage({pluginId,mediaId,onBack,manage,active,start,onSwitch}: {pluginId:string;mediaId:string;onBack:()=>void;manage:()=>void;active:boolean;start?:SourceStart;onSwitch:(pluginId:string,mediaId:string,start?:SourceStart)=>void}) {
+function MediaPage({pluginId,mediaId,onBack,manage,active,start,onSwitch,reportHandoff}: {pluginId:string;mediaId:string;onBack:()=>void;manage:()=>void;active:boolean;start?:SourceStart | HandoffStart;reportHandoff: ReturnType<typeof usePlaybackHandoffReceiver>["report"];onSwitch:(pluginId:string,mediaId:string,start?:SourceStart)=>void}) {
   const host=useHost(),plugin=host.sources.find(p=>p.meta.id===pluginId);
-  return plugin?<PluginMediaDetail key={pluginId+mediaId+plugin.revision} plugin={plugin} mediaId={mediaId} onBack={onBack} manage={manage} active={active} start={start} onSwitch={onSwitch}/>:<BrowseFrame title="来源不可用" tools={<button onClick={onBack}>返回</button>}><p>请重新导入或启用该作品的数据源。</p><button onClick={manage}>管理插件</button></BrowseFrame>;
+  return plugin?<PluginMediaDetail key={pluginId+mediaId+plugin.revision} plugin={plugin} mediaId={mediaId} onBack={onBack} manage={manage} active={active} start={start} reportHandoff={reportHandoff} onSwitch={onSwitch}/>:<BrowseFrame title="来源不可用" tools={<button onClick={onBack}>返回</button>}><p>请重新导入或启用该作品的数据源。</p><button onClick={manage}>管理插件</button></BrowseFrame>;
 }
