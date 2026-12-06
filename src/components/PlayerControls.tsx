@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { fmtTime } from "../format";
 import { playbackRates } from "../playbackRates";
 import { registerBackHandler } from "../back";
@@ -14,9 +14,10 @@ type PlaybackButtonsProps = {
   onPrevious?: () => void;
   onNext?: () => void;
   onEpisodes?: () => void;
+  handoff?: ReactNode;
 };
 
-export function PlaybackButtons({ isTv, paused, onToggle, onPrevious, onNext, onEpisodes }: PlaybackButtonsProps) {
+export function PlaybackButtons({ isTv, paused, onToggle, onPrevious, onNext, onEpisodes, handoff }: PlaybackButtonsProps) {
   const showEpisodeNavigation = !!(onEpisodes || onPrevious || onNext);
   const playLabel = paused ? "播放" : "暂停";
 
@@ -38,6 +39,7 @@ export function PlaybackButtons({ isTv, paused, onToggle, onPrevious, onNext, on
           <ISkipForward size={18} strokeWidth={1.7}/>
         </button>
       )}
+      {handoff}
       {onEpisodes && (
         <button type="button" className="player-control player-episode-list" aria-label="选集"
           title="选集" aria-keyshortcuts={isTv ? undefined : "E"} onClick={onEpisodes}>
@@ -78,7 +80,7 @@ const clock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
 export default function PlayerControls({
   isTv,
   favorite=false, onFavorite, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, fullscreen = false,
-  visible = true, seekEnabled = true, seekKey, seekPreviewMedia, seekPreviewReady, onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onPip, onLock, onFullscreen, onNext, onPrevious,
+  visible = true, seekEnabled = true, seekKey, seekPreviewMedia, seekPreviewReady, onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onPip, onLock, onFullscreen, onNext, onPrevious, handoff,
 }: Props) {
   const [speedOpen, setSpeedOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -110,7 +112,7 @@ export default function PlayerControls({
       </div>
 
       <div className="desktop-control-row">
-        <PlaybackButtons isTv={isTv} paused={paused} onToggle={onToggle} onPrevious={onPrevious} onNext={onNext} onEpisodes={onEpisodes}/>
+        <PlaybackButtons isTv={isTv} paused={paused} onToggle={onToggle} onPrevious={onPrevious} onNext={onNext} onEpisodes={onEpisodes} handoff={handoff}/>
         <div className="player-options">
           {!mobile && <>
             <div className="player-volume">

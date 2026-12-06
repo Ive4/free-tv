@@ -566,7 +566,11 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   return <div className={`legacy-media-page ${fullPlayback ? "hg-watching" : previewing ? "hg-discovering" : "hg-detail-entry"}`}>
     {active && !busy && choices?.external && <div className="absolute inset-x-4 top-4 z-50"><ExternalPlayback key={choices.external.url} target={choices.external}/></div>}
     {playbackRequested &&
-    <PluginPlayer {...presentation} autoPlay={!suspendedForHandoff}
+    <PluginPlayer {...presentation} handoffEpisode={app.platform === "android" && !app.isTv && fullPlayback
+      && !previewing && active && !busy && media && current.current?.playlistId ? {
+        playbackId: JSON.stringify([plugin.meta.id, mediaId, current.current.playlistId, current.current.ep.id, media.sessionId]),
+        target: { pluginId: plugin.meta.id, mediaId, playlistId: current.current.playlistId, episodeId: current.current.ep.id },
+      } : undefined} autoPlay={!suspendedForHandoff}
       initialHandoff={handoff && handoffOutcome.current === "pending" ? {
         positionSec: handoff.target.positionSec,
         onResult: result => {

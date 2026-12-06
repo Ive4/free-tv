@@ -1,4 +1,4 @@
-import { testTvPlaybackHandoff } from "./test-playback-handoff.mjs";
+import { testPhonePlaybackHandoff, testTvPlaybackHandoff } from "./test-playback-handoff.mjs";
 import { openSettings, openPluginCenter, openRecommendations, installedTab, importTab, pasteSource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
 // Windows integration: real Rust/QuickJS + real React + Edge media decoding.
 import assert from "node:assert/strict";
@@ -106,6 +106,9 @@ try {
   await page.goto(`${ui}tests/plugins.html`);
   if (process.argv.includes("--playback-handoff-tv")) {
     await testTvPlaybackHandoff({ browser, connectPage, dispatch, base, ui, root, report });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes("--playback-handoff-phone")) {
+    await testPhonePlaybackHandoff({ browser, connectPage, dispatch, base, ui, root, report });
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--desktop-remote-navigation")) {
     await testDesktopRemoteNavigation({ browser, connectPage, dispatch, base, ui, root, report });
