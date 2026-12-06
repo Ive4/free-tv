@@ -97,17 +97,18 @@
 .hg-watch-window-actions{align-self:flex-start}
 .hg-watch-window-actions button{color:#fff9}
 .is-idle .hg-watch-heading{opacity:0;pointer-events:none}
-.mode-full .desktop-controls{padding:36px 28px 18px;color:#fff}
+.mode-full .desktop-controls{padding:32px 28px 18px;color:#fff}
+.desktop-controls{container:playback-controls / inline-size}
 .hg-player-times{display:flex;justify-content:space-between;font-size:12px;color:#fffa;font-variant-numeric:tabular-nums}
 .hg-player-times>span:first-child{color:#fff}
 .mode-full .desktop-seek{height:32px}
-.mode-full .desktop-control-row{gap:8px}
-.mode-full .player-volume{order:0}
-.mode-full .player-control-spacer{order:1}
-.mode-full .player-speed-slot{order:2}
-.mode-full .desktop-control-row>.player-control:not(.primary-play){order:3}
-.mode-full .desktop-control-row>.player-control[aria-label="上一集"],.mode-full .desktop-control-row>.player-control[aria-label="下一集"]{order:0}
+.mode-full .desktop-seek-track{height:3px}
+.desktop-seek.is-scrubbing .desktop-seek-track{height:5px}
+.hg-player-ui .desktop-control-row button:focus-visible{outline:2px solid var(--hg-media-focus);outline-offset:2px}
 .mode-full .player-volume-slider{width:68px}
+@container playback-controls (max-width: 520px) {
+  .player-volume-slider{display:none}
+}
 .mode-full .legacy-panel-body{padding:8px 20px 24px}
 .hg-more-menu{display:flex;flex-direction:column;gap:14px}
 .hg-more-shortcuts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding-bottom:8px}
@@ -181,10 +182,16 @@
 .hg-detail-secondary .hpp-interactions{margin:12px 0;display:flex;gap:12px;flex-wrap:wrap}
 .hg-detail-error{font-size:12px;line-height:1.7;padding:12px;border-radius:10px;background:var(--p-s3)}
 .hg-detail-error button{color:var(--p-primary);margin-top:6px}
-.hg-mobile-controls{display:flex;align-items:center;gap:20px}
-.hg-mobile-controls .desktop-seek{flex:1}
-.hg-mobile-control-row{display:flex;gap:16px}
-.hg-mobile-control-row button{display:grid;place-items:center;width:36px;height:44px;color:#fffb}
+.hg-player-ui .hg-mobile-controls{
+  padding:20px 12px calc(var(--sab,0px) + 12px);
+  padding-inline:max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-right));
+}
+.fs-immersive .hg-mobile-controls{padding-bottom:10px;padding-bottom:max(10px,env(safe-area-inset-bottom))}
+.hg-mobile-controls .desktop-seek{height:28px}
+.hg-mobile-controls .desktop-control-row{gap:8px}
+.hg-mobile-controls .player-transport{gap:4px}
+.hg-mobile-controls .player-control{height:44px;min-width:44px;padding-inline:4px}
+.hg-mobile-controls .player-episode-list{margin-inline-start:4px}
 .plat-macos .hg-watch-heading{padding-left:88px}
 .plat-android .hg-preview-heading,.plat-ios .hg-preview-heading{padding:calc(var(--sat,0px) + 16px) 20px 20px}
 .plat-android .hg-preview-copy,.plat-ios .hg-preview-copy{left:20px;right:80px;bottom:116px}
@@ -193,7 +200,6 @@
 .plat-android .hg-preview-footer,.plat-ios .hg-preview-footer{padding:8px 20px 8px}
 .plat-android .hg-watch-heading,.plat-ios .hg-watch-heading{padding:calc(var(--sat,0px) + 12px) 12px 32px;gap:6px}
 .plat-android .hg-watch-title h1,.plat-ios .hg-watch-title h1{font-size:16px}
-.plat-android .mode-full .desktop-controls,.plat-ios .mode-full .desktop-controls{padding:16px 18px calc(var(--sab,0px) + 12px)}
 @media(max-width:600px){
   .hg-detail-sheet{inset:auto 0 0;width:100%;height:min(86dvh,850px);border-radius:var(--r-lg) var(--r-lg) 0 0;border-bottom:0}
   .hg-sheet-handle{display:block;width:36px;height:4px;border-radius:4px;background:var(--p-s4);margin:10px auto 0;flex-shrink:0}
@@ -208,7 +214,6 @@
   .hg-episode-picker .hpp-episodes button{min-height:48px}
   .hg-preview-copy h1{font-size:21px}
   .hg-preview-source{display:none}
-  .mode-full .desktop-control-row{gap:0}
   .mode-full .player-volume-slider{display:none}
 }
 .hg-detail-exit{position:fixed;inset:0;z-index:80;pointer-events:none}

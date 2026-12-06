@@ -4,29 +4,64 @@ import { registerBackHandler } from "../back";
 import { useSeekInput } from "../useSeekInput";
 import type { PreparedMedia } from "../plugins/client";
 import SeekPreview from "./SeekPreview";
-import { IPip, IHeart, IHeartF, IList, IMore, ICheck, ICompress, IExpand, ILockF, INext, IPauseF, IPlayF, IVol, IVolMute } from "../icons";
+import { IPip, IHeart, IHeartF, IList, IMore, ICheck, ICompress, IExpand, ILockF, ISkipBack, ISkipForward, IPauseF, IPlayF, IVol, IVolMute } from "../icons";
 
-type Props = {
+type PlaybackButtonsProps = {
   isTv: boolean;
-  favorite?: boolean; onFavorite?: () => void;
-  mobile?: boolean; onEpisodes?: () => void; onMore?: () => void;
   paused: boolean;
+  onToggle: () => void;
+  onPrevious?: () => void;
+  onNext?: () => void;
+  onEpisodes?: () => void;
+};
+
+export function PlaybackButtons({ isTv, paused, onToggle, onPrevious, onNext, onEpisodes }: PlaybackButtonsProps) {
+  const showEpisodeNavigation = !!(onEpisodes || onPrevious || onNext);
+  const playLabel = paused ? "播放" : "暂停";
+
+  return (
+    <div className="player-transport" role="group" aria-label="播放控制">
+      {showEpisodeNavigation && (
+        <button type="button" className="player-control" aria-label="上一集"
+          title="上一集" aria-keyshortcuts={isTv ? undefined : "PageUp"} disabled={!onPrevious} onClick={onPrevious}>
+          <ISkipBack size={18} strokeWidth={1.7}/>
+        </button>
+      )}
+      <button type="button" className="player-control primary-play" data-tv-initial={isTv || undefined}
+        aria-label={playLabel} title={playLabel} aria-keyshortcuts={isTv ? undefined : "Space"} onClick={onToggle}>
+        {paused ? <IPlayF size={20}/> : <IPauseF size={20}/>}
+      </button>
+      {showEpisodeNavigation && (
+        <button type="button" className="player-control" aria-label="下一集"
+          title="下一集" aria-keyshortcuts={isTv ? undefined : "PageDown"} disabled={!onNext} onClick={onNext}>
+          <ISkipForward size={18} strokeWidth={1.7}/>
+        </button>
+      )}
+      {onEpisodes && (
+        <button type="button" className="player-control player-episode-list" aria-label="选集"
+          title="选集" aria-keyshortcuts={isTv ? undefined : "E"} onClick={onEpisodes}>
+          <IList size={19}/>
+        </button>
+      )}
+    </div>
+  );
+}
+
+type Props = PlaybackButtonsProps & {
+  favorite?: boolean; onFavorite?: () => void;
+  mobile?: boolean; onMore?: () => void;
   time: number;
   duration: number;
   buffered?: number;
   rate: number;
   muted: boolean;
   volume: number;
-  theater?: boolean;
   fullscreen?: boolean;
   visible?: boolean;
   seekEnabled?: boolean;
   seekKey?: string;
   seekPreviewMedia?: Pick<PreparedMedia, "url" | "format">;
   seekPreviewReady: boolean;
-  nextDisabled?: boolean;
-  nextTitle?: string;
-  onToggle: () => void;
   onSeek: (t: number, source?: string) => void;
   onSeekInteraction?: (phase: string, input: string, target: number, pointerTarget?: number) => void;
   onRate: (r: number) => void;
@@ -34,17 +69,15 @@ type Props = {
   onVolume: (v: number) => void;
   onPip: () => void;
   onLock: () => void;
-  onTheater?: () => void;
   onFullscreen: () => void;
-  onNext?: () => void; onPrevious?: () => void;
 };
 
 const clock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
 
 export default function PlayerControls({
   isTv,
-  favorite=false, onFavorite, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false,
-  visible = true, seekEnabled = true, seekKey, seekPreviewMedia, seekPreviewReady, nextDisabled = false, nextTitle = "下一个", onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onPip, onLock, onTheater, onFullscreen, onNext, onPrevious,
+  favorite=false, onFavorite, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, fullscreen = false,
+  visible = true, seekEnabled = true, seekKey, seekPreviewMedia, seekPreviewReady, onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onPip, onLock, onFullscreen, onNext, onPrevious,
 }: Props) {
   const [speedOpen, setSpeedOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -63,7 +96,7 @@ export default function PlayerControls({
   return (
     <div ref={boxRef} className={`desktop-controls ${mobile?"hg-mobile-controls":""} ${fullscreen ? "is-fullscreen" : ""} ${visible ? "" : "is-hidden"}`}
       onPointerDown={(e) => e.stopPropagation()}>
-      {!mobile&&<div className="hg-player-times"><span>{clock(seek.time)}</span><span>{clock(duration)}</span></div>}
+      <div className="hg-player-times"><span>{clock(seek.time)}</span><span>{clock(duration)}</span></div>
       <div className={`desktop-seek ${seekEnabled ? "is-seekable" : ""}`}>
         <div className="desktop-seek-track">
           <span className="desktop-seek-buffer" style={{ width: `${Math.min(1, buffered) * 100}%` }} />
@@ -75,53 +108,46 @@ export default function PlayerControls({
         )}
       </div>
 
-      {mobile ? <div className="hg-mobile-control-row"><button aria-label="锁定播放控制" onClick={onLock}><ILockF size={22}/></button><button aria-label="全屏" onClick={onFullscreen}><IExpand size={24}/></button></div> : <div className="desktop-control-row">
-        {(onEpisodes || onPrevious) && <button className="player-control" aria-label="上一集" data-tooltip="上一集 PageUp" disabled={!onPrevious} onClick={onPrevious}><INext size={18} className="rotate-180"/></button>}
-        <button className="player-control primary-play" data-tv-initial={isTv || undefined} aria-label={paused ? "播放" : "暂停"} data-tooltip={paused ? "播放 Space" : "暂停 Space"} onClick={onToggle}>
-          {paused ? <IPlayF size={19} /> : <IPauseF size={18} />}
-        </button>
-        {onNext && (
-          <button className="player-control" aria-label={nextTitle} data-tooltip={nextTitle} disabled={nextDisabled} onClick={onNext}>
-            <INext size={18} strokeWidth={1.7} />
-          </button>
-        )}
-
-        <div className="player-control-spacer" />
-        <div className="player-speed-slot">
-          <button className={`player-control player-speed ${rate !== 1 ? "is-on" : ""}`} aria-label="倍速" aria-expanded={speedOpen}
-            data-tooltip="播放速度" onClick={() => setSpeedOpen((v) => !v)}>
-            {Number.isInteger(rate) ? rate.toFixed(1) : rate}x
-          </button>
-          {speedOpen && (
-            <div className="player-speed-menu" role="menu" data-tv-modal={isTv || undefined}>
-              <span className="player-menu-title">播放速度</span>
-              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => (
-                <button key={v} role="menuitemradio" aria-checked={rate === v} onClick={() => { onRate(v); setSpeedOpen(false); }}>
-                  <span>{v === 1 ? "正常" : `${v}x`}</span>{rate === v && <ICheck size={14} />}
-                </button>
-              ))}
+      <div className="desktop-control-row">
+        <PlaybackButtons isTv={isTv} paused={paused} onToggle={onToggle} onPrevious={onPrevious} onNext={onNext} onEpisodes={onEpisodes}/>
+        <div className="player-options">
+          {!mobile && <>
+            <div className="player-volume">
+              <button className="player-control" aria-label={muted ? "开启声音" : "静音"} title="静音 M" onClick={onMute}>
+                {muted || volume === 0 ? <IVolMute size={20} strokeWidth={1.6} /> : <IVol size={20} strokeWidth={1.6} />}
+              </button>
+              <div className="player-volume-slider">
+                <input aria-label="音量" type="range" min={0} max={1} step={0.01} value={muted ? 0 : volume}
+                  style={{ "--fill": `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties}
+                  onChange={(e) => onVolume(Number(e.target.value))} />
+              </div>
             </div>
-          )}
+            <div className="player-speed-slot">
+              <button className={`player-control player-speed ${rate !== 1 ? "is-on" : ""}`} aria-label="倍速" aria-expanded={speedOpen}
+                title="播放速度" onClick={() => setSpeedOpen((v) => !v)}>
+                {Number.isInteger(rate) ? rate.toFixed(1) : rate}x
+              </button>
+              {speedOpen && (
+                <div className="player-speed-menu" role="menu" data-tv-modal={isTv || undefined}>
+                  <span className="player-menu-title">播放速度</span>
+                  {[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => (
+                    <button key={v} role="menuitemradio" aria-checked={rate === v} onClick={() => { onRate(v); setSpeedOpen(false); }}>
+                      <span>{v === 1 ? "正常" : `${v}x`}</span>{rate === v && <ICheck size={14} />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {!isTv && <button className="player-control" aria-label="画中画" title="画中画" onClick={onPip}><IPip size={20}/></button>}
+          </>}
+          {!isTv && <button className="player-control" aria-label="锁定播放控制" title="锁定播放控制" onClick={onLock}><ILockF size={18}/></button>}
+          {!mobile && onFavorite && <button className={`player-control ${favorite ? "is-on" : ""}`} aria-label={favorite ? "取消本地收藏" : "本地收藏"} aria-pressed={favorite} title={favorite ? "取消收藏" : "收藏"} onClick={onFavorite}>{favorite ? <IHeartF size={20}/> : <IHeart size={20}/>}</button>}
+          {!isTv && <button className="player-control" aria-label={fullscreen ? "退出全屏" : "全屏"} title={fullscreen ? "退出全屏" : "全屏"} onClick={onFullscreen}>
+            {fullscreen ? <ICompress size={20} strokeWidth={1.6} /> : <IExpand size={20} strokeWidth={1.6} />}
+          </button>}
+          {!mobile && <button className="player-control" aria-label="更多" title="更多" onClick={onMore}><IMore size={22}/></button>}
         </div>
-        <div className="player-volume">
-          <button className="player-control" aria-label={muted ? "开启声音" : "静音"} data-tooltip="静音 M" onClick={onMute}>
-            {muted || volume === 0 ? <IVolMute size={20} strokeWidth={1.6} /> : <IVol size={20} strokeWidth={1.6} />}
-          </button>
-          <div className="player-volume-slider">
-            <input aria-label="音量" type="range" min={0} max={1} step={0.01} value={muted ? 0 : volume}
-              style={{ "--fill": `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties}
-              onChange={(e) => onVolume(Number(e.target.value))} />
-          </div>
-        </div>
-        {!isTv && <><button className="player-control" aria-label="画中画" data-tooltip="画中画" onClick={onPip}><IPip size={20}/></button>
-        <button className="player-control" aria-label="锁定播放控制" data-tooltip="锁定播放控制" onClick={onLock}><ILockF size={18}/></button></>}
-        {onFavorite&&<button className={`player-control ${favorite?"is-on":""}`} aria-label={favorite?"取消本地收藏":"本地收藏"} aria-pressed={favorite} data-tooltip={favorite?"取消收藏":"收藏"} onClick={onFavorite}>{favorite?<IHeartF size={20}/>:<IHeart size={20}/>}</button>}
-        {onEpisodes&&<button className="player-control" aria-label="选集" data-tooltip="选集 E" onClick={onEpisodes}><IList size={21}/></button>}
-        {!isTv && <button className="player-control" aria-label={fullscreen ? "退出全屏" : "全屏"} data-tooltip={fullscreen ? "退出全屏 Esc" : "全屏 F"} onClick={onFullscreen}>
-          {fullscreen ? <ICompress size={19} strokeWidth={1.6} /> : <IExpand size={19} strokeWidth={1.6} />}
-        </button>}
-        <button className="player-control" aria-label="更多" data-tooltip="更多" onClick={onMore}><IMore size={22}/></button>
-      </div>}
+      </div>
     </div>
   );
 }

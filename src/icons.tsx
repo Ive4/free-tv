@@ -11,6 +11,7 @@ import {
   Refresh01Icon, RepositoryIcon, SearchIcon, SecurityCheckIcon, Settings01Icon, ShuffleIcon, SparkleIcon, StarIcon, StopIcon,
   Sun01Icon, Timer01Icon, UserIcon, VolumeHighIcon, VolumeMute02Icon,
 } from "@animateicons/react/huge";
+import { SkipBackIcon, SkipForwardIcon } from "@animateicons/react/lucide";
 import { MOTION_PRESETS, REDUCED_MOTION_QUERY } from "./motion";
 import { useStore } from "./store";
 import "./icons.css";
@@ -105,6 +106,8 @@ export const ITheater = createIcon(Film01Icon);
 export const ITelevision = createIcon(BrowserIcon);
 export const IQrScan = createIcon(QrCodeScanIcon);
 export const INext = createIcon(ArrowRightDoubleIcon);
+export const ISkipBack = createIcon(SkipBackIcon, true);
+export const ISkipForward = createIcon(SkipForwardIcon, true);
 export const ISun = createIcon(Sun01Icon);
 export const IMoon = createIcon(Moon01Icon);
 export const ICpu = createIcon(CpuIcon);

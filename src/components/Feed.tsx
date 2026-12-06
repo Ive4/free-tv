@@ -7,7 +7,7 @@ import { useStore } from "../store";
 import { PlaybackWindowActions } from "./DesktopChrome";
 import { Sheet } from "./ui";
 import VideoSurface, { type VideoHandle } from "./VideoSurface";
-import PlayerControls from "./PlayerControls";
+import PlayerControls, { PlaybackButtons } from "./PlayerControls";
 import LoadingStatus from "./LoadingStatus";
 import PlaybackLock from "./PlaybackLock";
 import { registerBackHandler } from "../back";
@@ -594,6 +594,15 @@ const isTouch = isMobile && !isTv;
     : isLandscapeVideo
       ? (fs || vpLandscape ? "contain" : portraitFit)
       : (vpLandscape ? "contain" : "cover");
+  const openEpisodes = panels.episodes ? () => setPanel("episodes") : undefined;
+  const playbackButtons = {
+    isTv,
+    paused,
+    onToggle: () => videoRef.current?.toggle(),
+    onPrevious: preview ? undefined : onPreviousEpisode,
+    onNext: preview ? undefined : onNextEpisode,
+    onEpisodes: preview ? undefined : openEpisodes,
+  };
 
   return (
     <div className="hg-swipe-viewport absolute inset-0 overflow-hidden bg-black">
@@ -725,12 +734,8 @@ const isTouch = isMobile && !isTv;
                           className="hg-chip-strong w-9 h-9 rounded-full backdrop-blur-md flex items-center justify-center pressable elev-1">
                           <ILockF size={17} />
                         </button>
-                        <button aria-label="选集" onClick={()=>setPanel("episodes")} className="hg-chip-strong w-9 h-9 rounded-full flex items-center justify-center"><IList size={18}/></button>
+                        {preview && openEpisodes && <button aria-label="选集" onClick={openEpisodes} className="hg-chip-strong w-9 h-9 rounded-full flex items-center justify-center"><IList size={18}/></button>}
                         <button aria-label="更多" onClick={()=>setPanel("more")} className="hg-chip-strong w-9 h-9 rounded-full flex items-center justify-center"><IMore size={18}/></button>
-                        <button onClick={exitFs} aria-label="退出全屏"
-                          className="hg-chip-strong w-9 h-9 rounded-full backdrop-blur-md flex items-center justify-center pressable elev-1">
-                          <ICompress size={18} />
-                        </button>
                       </div>
                       {zoom.scale > 1.05 && (
                         <button
@@ -740,12 +745,14 @@ const isTouch = isMobile && !isTv;
                           还原缩放 ({zoom.scale.toFixed(1)}x)
                         </button>
                       )}
-                      <div className="absolute inset-x-0 z-30 px-4" style={{ bottom: vpLandscape ? 46 : "calc(var(--sab, 0px) + 52px)", height: 26 }}>
-                        <div className="relative h-full" style={{ touchAction: "none" }}
+                      <div className="desktop-controls hg-mobile-controls" onPointerDown={e => e.stopPropagation()}>
+                        <div className="hg-player-times">
+                          <span>{fmtTime(time).padStart(5, "0")}</span><span>{fmtTime(duration).padStart(5, "0")}</span>
+                        </div>
+                        <div className={`desktop-seek${barPct !== null ? " is-scrubbing" : ""}`} style={{ touchAction: "none" }}
                           onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={onBarUp} onPointerCancel={onBarUp}>
-                          <div className={`absolute inset-x-0 bottom-[10px] rounded-full transition-all ${barPct !== null ? "h-[5px]" : "h-[3px]"}`}
-                            style={{ background: "rgba(255,255,255,.3)" }}>
-                            <div className="h-full rounded-full bg-white" style={{ width: `${barProgress * 100}%` }} />
+                          <div className="desktop-seek-track">
+                            <span className="desktop-seek-played" style={{ width: `${barProgress * 100}%` }} />
                           </div>
                           {barPct !== null && (
                             <div className="absolute left-1/2 -translate-x-1/2 -top-8 px-2.5 py-1 rounded-md hg-chip-strong backdrop-blur-md text-[12px] font-bold tabular-nums whitespace-nowrap">
@@ -753,25 +760,21 @@ const isTouch = isMobile && !isTv;
                             </div>
                           )}
                         </div>
-                      </div>
-                      <div className="absolute inset-x-0 z-40 flex items-center gap-3 px-4"
-                        style={{ bottom: vpLandscape ? 10 : "calc(var(--sab, 0px) + 10px)" }}>
-                        <button onClick={() => videoRef.current?.toggle()}
-                          className="hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
-                          {paused ? <IPlayF size={18} /> : <IPauseF size={17} />}
-                        </button>
-                        <span className="shrink-0 text-[11.5px] font-semibold hg-ink-2 tabular-nums">{fmtTime(time)}</span>
-                        <button
-                          onClick={() => {
-                            if (speedLock) { setSpeedLock(false); return; }
-                            const seq = [1, 1.25, 1.5, 2];
-                            const idx = seq.indexOf(rate);
-                            setRate(seq[(idx + 1) % seq.length]);
-                          }}
-                          className={`ml-auto shrink-0 flex items-center gap-1 px-2.5 h-8 rounded-full text-[12px] font-bold pressable ${effRate !== 1 ? "hg-media-glass-action" : "hg-chip hg-ink-2"}`}>
-                          <IBoltF size={12} />{effRate}x
-                        </button>
-                        <span className="shrink-0 text-[11.5px] hg-ink-4 tabular-nums">{fmtTime(duration)}</span>
+                        <div className="desktop-control-row">
+                          <PlaybackButtons {...playbackButtons}/>
+                          <div className="player-options">
+                            <button className={`player-control player-speed ${effRate !== 1 ? "is-on" : ""}`}
+                              aria-label={`倍速 ${effRate}x`} onClick={() => {
+                                if (speedLock) { setSpeedLock(false); return; }
+                                const seq = [1, 1.25, 1.5, 2];
+                                const idx = seq.indexOf(rate);
+                                setRate(seq[(idx + 1) % seq.length]);
+                              }}>
+                              <IBoltF size={12} />{effRate}x
+                            </button>
+                            <button className="player-control" onClick={exitFs} aria-label="退出全屏"><ICompress size={20}/></button>
+                          </div>
+                        </div>
                       </div>
                     </>
                   )}
@@ -872,7 +875,7 @@ const isTouch = isMobile && !isTv;
                 onMouseDown={e=>{if(isDesktop&&e.button===0&&!(e.target as HTMLElement).closest("button,input,select,a")){e.preventDefault();const win=getCurrentWindow();void (e.detail===2?win.toggleMaximize():win.startDragging()).catch(()=>{});}}}>
                 {onBack&&<button aria-label="返回" onClick={onBack}><IBack size={22}/></button>}
                 <div className="hg-watch-title"><h1>{title}</h1><p>{episodeLabel ? `${/^第/.test(episodeLabel)?episodeLabel:`第 ${episodeLabel} 集`}${episodeCount?` / 共 ${episodeCount} 集`:""}` : author}{qualityLabel ? ` · ${qualityLabel}` : ""}</p></div>
-                  {!isDesktop&&!isTv&&<><button aria-label={muted?"取消静音":"静音"} onClick={()=>setMuted(v=>!v)}>{muted?<IVolMute size={23}/>:<IVol size={23}/>}</button>{panels.episodes&&<button aria-label="选集" onClick={()=>setPanel("episodes")}><IList size={24}/></button>}<button aria-label="更多" onClick={()=>setPanel("more")}><IMore size={24}/></button></>}
+                  {!isDesktop&&!isTv&&<><button aria-label={muted?"取消静音":"静音"} onClick={()=>setMuted(v=>!v)}>{muted?<IVolMute size={23}/>:<IVol size={23}/>}</button><button aria-label="更多" onClick={()=>setPanel("more")}><IMore size={24}/></button></>}
                 {isDesktop&&store.watching&&<PlaybackWindowActions/>}
               </header>}
             </section>
@@ -883,17 +886,14 @@ const isTouch = isMobile && !isTv;
       {/* 桌面控制条 */}
       {!preview && (isDesktop || (!fs && !clean)) && (
         <PlayerControls
-          isTv={isTv}
-          paused={paused} time={time} duration={duration} buffered={buffered} rate={rate}
-          muted={muted} volume={volume} theater={theater} fullscreen={fullscreen}
+          {...playbackButtons}
+          time={time} duration={duration} buffered={buffered} rate={rate}
+          muted={muted} volume={volume} fullscreen={fullscreen}
           visible={active && (!isDesktop || !idle || paused || !!panel)}
           seekEnabled={active && !controlsLocked}
           seekKey={playKey}
           seekPreviewMedia={media && isDesktop && !isTv && !live ? media : undefined}
           seekPreviewReady={!waiting}
-          nextDisabled={!onNextEpisode}
-          nextTitle="下一集"
-          onToggle={() => videoRef.current?.toggle()}
           onSeek={(t, source) => { videoRef.current?.seek(t, source); setTime(t); }}
           onRate={(r) => { setRate(r); videoRef.current?.rate(r); }}
           onMute={() => setMuted((m) => !m)}
@@ -901,10 +901,8 @@ const isTouch = isMobile && !isTv;
           favorite={favorite} onFavorite={onFavorite}
           onPip={togglePip}
           onLock={lockControls}
-          onTheater={undefined}
           onFullscreen={isDesktop ? toggleFull : enterFs}
-          onNext={onNextEpisode} onPrevious={onPreviousEpisode}
-            mobile={isTouch} onEpisodes={panels.episodes?()=>setPanel("episodes"):undefined} onMore={()=>setPanel("more")}
+          mobile={isTouch} onMore={()=>setPanel("more")}
         />
       )}
 

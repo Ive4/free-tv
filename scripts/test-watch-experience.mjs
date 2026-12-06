@@ -241,6 +241,11 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await start(mobile);
   await mobile.locator(".hg-tabbar").waitFor({state:"detached"});
   await shot(mobile, "mobile-playing");
+  const mobilePlayer = mobile.locator(".mode-full");
+  assert(await button(mobilePlayer, "上一集").and(mobile.locator("button:disabled")).isVisible(), "First episode keeps the previous episode button visible and disabled");
+  await button(mobilePlayer, "下一集").tap();
+  await mobilePlayer.locator(".hg-watch-title").getByText(/第2集/).waitFor();
+  await mobile.waitForFunction(() => document.querySelector(".mode-full video")?.currentTime > .2);
   await button(mobile, "更多").click();
   const playbackMenu = mobile.getByRole("dialog", { name: "更多播放选项", exact: true });
   await playbackMenu.getByLabel("播放速度", { exact: true }).selectOption("1.5");
@@ -252,11 +257,15 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await button(mobile, "全屏").click();
   await mobile.waitForFunction(()=>window.__HPP_TEST_WINDOW_COMMANDS__.includes("orientation:true"));
   await mobile.setViewportSize({width:844,height:390});
-  await mobile.locator(".fs-immersive").waitFor();
+  const immersivePlayer = mobile.locator(".fs-immersive");
+  await button(immersivePlayer, "上一集").tap();
+  await button(immersivePlayer, "下一集").and(mobile.locator("button:enabled")).waitFor();
+  await mobile.waitForFunction(() => document.querySelector(".fs-immersive video")?.currentTime > .2);
+  await shot(mobile, "mobile-fullscreen-playing");
   await button(mobile, "退出全屏").click();
   await mobile.waitForFunction(()=>window.__HPP_TEST_WINDOW_COMMANDS__.includes("orientation:false"));
   await mobile.setViewportSize({width:390,height:844});
-  await mobile.locator(".hg-watch-heading").waitFor();
+  await mobilePlayer.locator(".hg-watch-title").getByText(/第1集/).waitFor();
   await button(mobile, "返回").click();
   await mobile.locator(".hg-tabbar").waitFor();
   await button(mobile.locator(".hg-tabbar"), "分类").click();
@@ -268,5 +277,5 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await mobile.locator(".category-listing").first().waitFor();
   await context.close();
   assert.deepEqual(errors, []);
-  report.passed.push("Mobile: home-only preview, themed bottom detail sheet, full playback hides navigation, speed/menu/lock, direct return and category detail gate");
+  report.passed.push("Mobile: direct episode navigation in portrait and fullscreen, first-episode disabled state, themed bottom detail sheet, speed/menu/lock, and category detail gate");
 }

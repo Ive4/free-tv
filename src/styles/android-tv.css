@@ -130,6 +130,13 @@
 [data-tv] .hg-watch-title h1 { font-size: clamp(22px, 2vw, 38px); }
 [data-tv] .hg-watch-title p { font-size: var(--tv-label); }
 [data-tv] .mode-full .desktop-controls { padding: 18px var(--tv-x) var(--tv-y); }
+[data-tv] .hg-player-times { font-size: var(--tv-label); }
+[data-tv] .desktop-seek { margin-block-end: 8px; }
+[data-tv] .desktop-control-row { column-gap: 28px; }
+[data-tv] .desktop-control-row .player-options { margin-inline-start: 0; }
+[data-tv] .desktop-control-row :is(.player-transport, .player-options) { gap: 12px; }
+[data-tv] .desktop-control-row .player-speed { font-size: var(--tv-label); }
+[data-tv] .player-transport .player-control svg { width: 24px; height: 24px; }
 [data-tv] .desktop-control-row button,
 [data-tv] .hg-watch-heading > button {
   min-width: var(--tv-control);
