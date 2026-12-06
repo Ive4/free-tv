@@ -349,7 +349,7 @@ impl PluginManager {
         }
         let deadline = tokio::time::Instant::now() + timeout;
         let proxy_generation = crate::proxy::generation();
-        let (revision, route, methods, load_error) = {
+        let (revision, mut route, methods, load_error) = {
             let plugin = self.get(id).await?;
             let mut p = plugin.lock().await;
             if !p.entry.effective_enabled() || p.entry.meta.kind == "resolver" {
@@ -364,44 +364,57 @@ impl PluginManager {
             let error = if loaded.is_err() { Some(PluginError::timeout()) } else { info.error };
             (info.revision, p.network.proxy_fingerprint(), info.methods, error)
         };
-        let mut samples = Samples {
-            entries: vec![],
-            items: HashSet::new(),
-            resolvers: BTreeMap::new(),
-            needs_query: false,
-        };
-        if let Some(error) = load_error {
-            samples
-                .entries
-                .push(("来源初始化".into(), Err(error), false));
-        } else {
-            tokio::select! {
-                biased;
-                _ = operation.cancel.cancelled() => return Err(PluginError::cancelled()),
-                result = tokio::time::timeout_at(deadline,
-                    self.sample_source(id, request_id, &methods, query, &mut samples)) => {
-                    if result.is_err() {
-                        samples.entries.push(("检测超时".into(), Err(PluginError::timeout()), false));
+        let mut rechecked = false;
+        loop {
+            let mut samples = Samples {
+                entries: vec![],
+                items: HashSet::new(),
+                resolvers: BTreeMap::new(),
+                needs_query: false,
+            };
+            if let Some(error) = &load_error {
+                samples
+                    .entries
+                    .push(("来源初始化".into(), Err(error.clone()), false));
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = operation.cancel.cancelled() => return Err(PluginError::cancelled()),
+                    result = tokio::time::timeout_at(deadline,
+                        self.sample_source(id, request_id, &methods, query, &mut samples)) => {
+                        if result.is_err() {
+                            samples.entries.push(("检测超时".into(), Err(PluginError::timeout()), false));
+                        }
                     }
                 }
             }
+            let resolver_routes = std::mem::take(&mut samples.resolvers);
+            let mut check = samples.result()?;
+            let _mutation = self.mutation.lock().await;
+            if !self.check_resolver_routes(Some(&resolver_routes)).await {
+                return Err(PluginError::cancelled());
+            }
+            let mut p = self.get(id).await?.lock_owned().await;
+            if p.revision != revision || !p.entry.effective_enabled() || operation.cancel.is_cancelled()
+                || crate::proxy::generation() != proxy_generation
+            {
+                return Err(PluginError::cancelled());
+            }
+            let current_route = p.network.proxy_fingerprint();
+            if current_route != route && check.state != State::Review {
+                if !rechecked && tokio::time::Instant::now() < deadline {
+                    route = current_route;
+                    rechecked = true;
+                    continue;
+                }
+                check.state = State::Review;
+                check.reason = Some("检测期间自动换路，当前路径待复测".into());
+            }
+            let fingerprint = p.source_health.fingerprint(&p.entry, &current_route);
+            p.source_health
+                .save(&self.root.join(id), fingerprint, resolver_routes, check.clone())?;
+            return Ok(SourceCheckUpdate { revision, check });
         }
-        let resolver_routes = std::mem::take(&mut samples.resolvers);
-        let check = samples.result()?;
-        let _mutation = self.mutation.lock().await;
-        if !self.check_resolver_routes(Some(&resolver_routes)).await {
-            return Err(PluginError::cancelled());
-        }
-        let mut p = self.get(id).await?.lock_owned().await;
-        if p.revision != revision || !p.entry.effective_enabled() || operation.cancel.is_cancelled()
-            || crate::proxy::generation() != proxy_generation || p.network.proxy_fingerprint() != route
-        {
-            return Err(PluginError::cancelled());
-        }
-        let fingerprint = p.source_health.fingerprint(&p.entry, &route);
-        p.source_health
-            .save(&self.root.join(id), fingerprint, resolver_routes, check.clone())?;
-        Ok(SourceCheckUpdate { revision, check })
     }
 
     async fn sample_source(

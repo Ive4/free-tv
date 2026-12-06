@@ -1,4 +1,5 @@
 use super::*;
+use crate::proxy::ConnectAction;
 use reqwest::StatusCode;
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
@@ -227,22 +228,37 @@ impl Network {
         if let Some(body) = outgoing.body {
             request = request.body(body);
         }
-        let mut response = tokio::select! {
-            _ = cancel.cancelled() => return Err(PluginError::cancelled().into()),
-            value = request.send() => value.map_err(|e| SendFailure {
-                error: PluginError::new("NETWORK", crate::proxy::connection_error(&e)),
-                connection: if let Some(receipt) = &receipt {
-                    e.is_connect() && matches!(*receipt.lock().unwrap(), crate::proxy::DialOutcome::Failed)
-                } else {
-                    crate::proxy::auto::connect_failed(&e)
-                },
-            })?,
+        let mut backup = receipt
+            .as_ref()
+            .map(|_| request.try_clone().expect("HTTP request body is buffered"));
+        let mut response = loop {
+            let sent = tokio::select! {
+                _ = cancel.cancelled() => return Err(PluginError::cancelled().into()),
+                value = request.send() => value,
+            };
+            let error = match sent {
+                Ok(response) => break response,
+                Err(error) => error,
+            };
+            let connection = if let Some(receipt) = &receipt {
+                match receipt.connect_action(&error) {
+                    ConnectAction::RetryNode => {
+                        request = backup.take().expect("only one backup node is allowed");
+                        continue;
+                    }
+                    ConnectAction::SwitchRoute => true,
+                    ConnectAction::Stop => false,
+                }
+            } else {
+                crate::proxy::auto::connect_failed(&error)
+            };
+            return Err(SendFailure {
+                error: PluginError::new("NETWORK", crate::proxy::connection_error(&error)),
+                connection,
+            });
         };
         let egress = match receipt {
-            Some(receipt) => match &*receipt.lock().unwrap() {
-                crate::proxy::DialOutcome::Connected(identity) => identity.clone(),
-                _ => None,
-            },
+            Some(receipt) => receipt.response_path(),
             None => Some(outgoing.route.cache_key()),
         };
         response.extensions_mut().insert(super::Egress {

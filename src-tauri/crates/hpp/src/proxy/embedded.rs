@@ -1,4 +1,4 @@
-use super::Builtin;
+use super::{Builtin, ConnectAction};
 use base64::{engine::general_purpose, Engine as _};
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use meow_common::{AdapterType, MeowError, Metadata, ProxyAdapter, ProxyConn};
@@ -8,6 +8,7 @@ use meow_tunnel::{tunnel::RouteTable, Tunnel};
 use std::{
     borrow::Cow,
     collections::BTreeMap,
+    error::Error,
     io,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -128,7 +129,14 @@ pub(super) struct Engine {
     choices: Arc<Mutex<Choices>>,
 }
 
-pub(super) struct Dial {
+enum DialState {
+    Ready(usize),
+    Started,
+    Tunneled(usize),
+    Failed,
+}
+
+pub(crate) struct Dial {
     pub(super) host: String,
     pub(super) port: u16,
     pub(super) cancel: CancellationToken,
@@ -136,15 +144,23 @@ pub(super) struct Dial {
     addresses: Vec<SocketAddr>,
     choices: Arc<Mutex<Choices>>,
     sequence: u64,
-    receipt: super::DialReceipt,
+    state: Mutex<DialState>,
+    deadline: Instant,
     profile: String,
 }
 
 impl Dial {
     pub(super) async fn connect(&self) -> Result<Box<dyn ProxyConn>, MeowError> {
-        let stop = Instant::now() + Duration::from_secs(8);
+        let start = {
+            let mut state = self.state.lock().unwrap();
+            let DialState::Ready(index) = *state else {
+                return Err(MeowError::NoProxyAvailable);
+            };
+            *state = DialState::Started;
+            index
+        };
         let mut last = MeowError::NoProxyAvailable;
-        for (index, candidate) in self.candidates.iter().enumerate() {
+        for (index, candidate) in self.candidates.iter().enumerate().skip(start) {
             let adapter = &candidate.adapter;
             if rejected(adapter.as_ref()) {
                 return Err(MeowError::Proxy(
@@ -152,9 +168,9 @@ impl Dial {
                 ));
             }
             let deadline = if index == 0 && self.candidates.len() > 1 {
-                stop - Duration::from_secs(4)
+                self.deadline - Duration::from_secs(4)
             } else {
-                stop
+                self.deadline
             };
             let dial = self.dial_addresses(adapter.as_ref());
             match tokio::time::timeout_at(deadline, dial)
@@ -162,25 +178,7 @@ impl Dial {
                 .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into()))
             {
                 Ok(conn) => {
-                    self.record(&candidate.members, true);
-                    let identity = if !adapter.has_configured_dialer()
-                        && !matches!(
-                            adapter.adapter_type(),
-                            AdapterType::Selector
-                                | AdapterType::Fallback
-                                | AdapterType::UrlTest
-                                | AdapterType::LoadBalance
-                                | AdapterType::Relay
-                        ) {
-                        Some(if adapter.adapter_type() == AdapterType::Direct {
-                            "direct".into()
-                        } else {
-                            format!("builtin:{}:{}", self.profile, adapter.name())
-                        })
-                    } else {
-                        None
-                    };
-                    *self.receipt.lock().unwrap() = super::DialOutcome::Connected(identity);
+                    *self.state.lock().unwrap() = DialState::Tunneled(index);
                     return Ok(conn);
                 }
                 Err(error) if retryable(&error) => {
@@ -190,8 +188,56 @@ impl Dial {
                 Err(error) => return Err(error),
             }
         }
-        *self.receipt.lock().unwrap() = super::DialOutcome::Failed;
+        *self.state.lock().unwrap() = DialState::Failed;
         Err(last)
+    }
+
+    pub(super) fn connect_action(&self, error: &reqwest::Error) -> ConnectAction {
+        if !error.is_connect() {
+            return ConnectAction::Stop;
+        }
+        let mut state = self.state.lock().unwrap();
+        match *state {
+            DialState::Failed => ConnectAction::SwitchRoute,
+            DialState::Tunneled(index) if error.is_timeout() || peer_closed(error) => {
+                self.record(&self.candidates[index].members, false);
+                let next = index + 1;
+                if next < self.candidates.len() && Instant::now() < self.deadline {
+                    *state = DialState::Ready(next);
+                    ConnectAction::RetryNode
+                } else {
+                    *state = DialState::Failed;
+                    ConnectAction::SwitchRoute
+                }
+            }
+            _ => ConnectAction::Stop,
+        }
+    }
+
+    pub(super) fn response_path(&self) -> Option<String> {
+        let DialState::Tunneled(index) = *self.state.lock().unwrap() else {
+            return None;
+        };
+        let candidate = &self.candidates[index];
+        self.record(&candidate.members, true);
+        let adapter = &candidate.adapter;
+        if adapter.has_configured_dialer()
+            || matches!(
+                adapter.adapter_type(),
+                AdapterType::Selector
+                    | AdapterType::Fallback
+                    | AdapterType::UrlTest
+                    | AdapterType::LoadBalance
+                    | AdapterType::Relay
+            )
+        {
+            return None;
+        }
+        Some(if adapter.adapter_type() == AdapterType::Direct {
+            "direct".into()
+        } else {
+            format!("builtin:{}:{}", self.profile, adapter.name())
+        })
     }
 
     async fn dial_addresses(
@@ -260,6 +306,19 @@ impl Dial {
             }
         }
     }
+}
+
+fn peer_closed(error: &reqwest::Error) -> bool {
+    std::iter::successors(error.source(), |&cause| cause.source())
+        .filter_map(|cause| cause.downcast_ref::<io::Error>())
+        .any(|cause| {
+            matches!(
+                cause.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+            )
+        })
 }
 
 fn retryable(error: &MeowError) -> bool {
@@ -522,7 +581,7 @@ impl Engine {
         profile: &Builtin,
         target: &Url,
         addresses: &[SocketAddr],
-    ) -> Result<(reqwest::ClientBuilder, super::DialReceipt), String> {
+    ) -> Result<(reqwest::ClientBuilder, Arc<Dial>), String> {
         let first = addresses[0];
         let host = target
             .host_str()
@@ -580,8 +639,7 @@ impl Engine {
         {
             return Err("目标被内置代理规则拒绝".into());
         }
-        let receipt = super::DialReceipt::default();
-        let dial = Dial {
+        let dial = Arc::new(Dial {
             host: host.to_owned(),
             port: first.port(),
             cancel: CancellationToken::new(),
@@ -589,13 +647,14 @@ impl Engine {
             addresses: matching_addresses,
             choices: self.choices.clone(),
             sequence,
-            receipt: receipt.clone(),
+            state: Mutex::new(DialState::Ready(0)),
+            deadline: Instant::now() + Duration::from_secs(8),
             profile: profile.id.clone(),
-        };
+        });
         let ingress = self
             .ingress
             .get_or_try_init(|| async { super::ingress::Ingress::bind().await.map(Arc::new) })
             .await?;
-        Ok((ingress.configure(builder, Arc::new(dial))?, receipt))
+        Ok((ingress.configure(builder, dial.clone())?, dial))
     }
 }

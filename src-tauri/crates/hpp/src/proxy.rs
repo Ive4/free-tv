@@ -16,14 +16,32 @@ mod embedded;
 #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
 mod ingress;
 pub(crate) mod auto;
-#[derive(Default)]
-pub(crate) enum DialOutcome {
-    #[default]
-    Pending,
-    Failed,
-    Connected(Option<String>),
+pub(crate) enum ConnectAction {
+    Stop,
+    SwitchRoute,
+    RetryNode,
 }
-pub(crate) type DialReceipt = Arc<std::sync::Mutex<DialOutcome>>;
+
+pub(crate) enum DialReceipt {
+    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    Builtin(Arc<embedded::Dial>),
+}
+
+impl DialReceipt {
+    pub(crate) fn connect_action(&self, _error: &reqwest::Error) -> ConnectAction {
+        match *self {
+            #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+            Self::Builtin(ref dial) => dial.connect_action(_error),
+        }
+    }
+
+    pub(crate) fn response_path(&self) -> Option<String> {
+        match *self {
+            #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+            Self::Builtin(ref dial) => dial.response_path(),
+        }
+    }
+}
 
 pub const MAX_PROFILE_BYTES: usize = 2 * 1024 * 1024;
 pub const BUILTIN_AVAILABLE: bool = cfg!(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")));
@@ -418,8 +436,8 @@ pub(crate) async fn configure_target(
 ) -> Result<(reqwest::ClientBuilder, Option<DialReceipt>), String> {
     #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
     if let Route::Builtin(profile) = route {
-        let (client, receipt) = profile.engine().await?.configure(builder, profile, target, addresses).await?;
-        return Ok((client, Some(receipt)));
+        let (client, dial) = profile.engine().await?.configure(builder, profile, target, addresses).await?;
+        return Ok((client, Some(DialReceipt::Builtin(dial))));
     }
     let _ = (target, addresses);
     configure(builder, route).map(|client| (client, None))
