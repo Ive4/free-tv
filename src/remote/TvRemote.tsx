@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { registerBackHandler } from "../back";
 import { activeRemoteField, currentRemotePlayback, type TvAction } from "./tvActions";
+import type { ActivePlaybackHandoff, HandoffKey, PlaybackHandoffTarget } from "./playbackHandoff";
 import "./tv-remote.css";
 
 type PairCode = { svg: string; validForMs: number };
@@ -10,17 +11,27 @@ type Connection = Peer & { id: string; startedAt: number };
 type Approval = { id: string; name: string; shortId: string; code: string };
 type Phone = { id: string; name: string; blocked: boolean; changedAt: number; lastConnectedAt: number | null };
 type TvStatus = { connection: Connection | null; approval: Approval | null; phones: Phone[] };
-type Poll = TvStatus & { playbackId: string | null; pending: { ticket: string; action: TvAction } | null };
+type Poll = TvStatus & {
+  playbackId: string | null;
+  activeHandoff: ActivePlaybackHandoff | null;
+  pending: { ticket: string; requestId: number; action: TvAction | { kind: "startPlaybackHandoff"; target: PlaybackHandoffTarget } } | null;
+};
+type HandoffReceiver = {
+  active: (snapshot: ActivePlaybackHandoff | null) => void;
+  accept: (key: HandoffKey, target: PlaybackHandoffTarget) => string;
+};
 const emptyStatus: TvStatus = { connection: null, approval: null, phones: [] };
 const remotePreference = "hghub.tvRemoteEnabled";
 
-export function useTvRemote(isTv: boolean, execute: (action: TvAction) => string | Promise<string>) {
+export function useTvRemote(isTv: boolean, execute: (action: TvAction) => string | Promise<string>, handoff?: HandoffReceiver) {
   const [enabled, setEnabled] = useState(false);
   const [changing, setChanging] = useState(false);
   const [status, setStatus] = useState(emptyStatus);
   const [error, setError] = useState("");
   const [network, setNetwork] = useState("");
   const executeRef = useRef(execute);
+  const handoffRef = useRef(handoff);
+  handoffRef.current = handoff;
   const requests = useRef(Promise.resolve());
   useEffect(() => { executeRef.current = execute; });
   useEffect(() => {
@@ -46,23 +57,32 @@ export function useTvRemote(isTv: boolean, execute: (action: TvAction) => string
         const target = activeRemoteField();
         const current = currentRemotePlayback();
         const result = await invoke<Poll>("tv_remote_poll", {
+          handoffReady: !!handoffRef.current,
           field: target ? { id: target.id, label: target.label, appOnly: target.appOnly } : null,
           playback: (current?.id ?? null) === publishedPlayback ? null : { current },
         });
         if (disposed) return;
-        const { pending, playbackId, ...details } = result;
+        const { pending, playbackId, activeHandoff, ...details } = result;
+        handoffRef.current?.active(activeHandoff ?? null);
         publishedPlayback = playbackId ?? null;
         setStatus(current => JSON.stringify(current) === JSON.stringify(details) ? current : details);
         setError("");
         if (pending) {
           const { ticket, action } = pending;
           let message: string;
-          try { message = await executeRef.current(action); }
+          try {
+            if (action.kind === "startPlaybackHandoff") {
+              message = result.connection && handoffRef.current
+                ? handoffRef.current.accept({ connectionId: result.connection.id, requestId: pending.requestId }, action.target)
+                : "电视暂时无法接力。";
+            } else message = await executeRef.current(action);
+          }
           catch { message = "电视未能执行操作。"; }
           if (!disposed) await invoke("tv_remote_finish", { ticket, message });
         }
       } catch (cause) {
         if (!disposed) {
+          handoffRef.current?.active(null);
           setStatus(current => current.connection || current.approval ? { ...emptyStatus, phones: current.phones } : current);
           setError(String(cause));
         }
@@ -73,6 +93,7 @@ export function useTvRemote(isTv: boolean, execute: (action: TvAction) => string
     void poll();
     return () => {
       disposed = true;
+      handoffRef.current?.active(null);
       clearTimeout(timer);
     };
   }, [isTv, enabled]);

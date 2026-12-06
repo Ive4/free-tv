@@ -1,3 +1,5 @@
+import { registerTvViewing, remotePlayback } from "../remote/tvActions";
+import { useStore } from "../store";
 import { useEffect, useRef, useState } from "react";
 import { pluginError, releaseMedia, type InstalledPlugin, type PlaybackChoices, type PreparedMedia } from "./client";
 import { initialPlaybackSelection, rememberPlaybackSelection, type PlaybackSelection } from "./playbackSelection";
@@ -13,6 +15,15 @@ export default function ContentPlayer({ plugin, action, contentId, active = true
   episodeId?: string; playlistId?: string; initialPosition?: number;
   onPosition?: (position: number, duration?: number) => void; onPlaying?: () => void; onStopped?: () => void; onEnded?: () => void;
 }) {
+  const { isTv } = useStore();
+  const [suspendedForHandoff, setSuspendedForHandoff] = useState(false);
+  useEffect(() => {
+    if (!isTv || !active) return;
+    return registerTvViewing({ id: crypto.randomUUID(), suspend: async () => {
+      setSuspendedForHandoff(true);
+      await remotePlayback({ kind: "pause" });
+    } });
+  }, [isTv, active, plugin.revision, contentId, episodeId, playlistId]);
   const request = usePluginRequests(), epoch = useRef(0), session = useRef<PreparedMedia | null>(null);
   const selection = useRef(initialPlaybackSelection(plugin.meta.id)), position = useRef(initialPosition), refreshed = useRef(false);
   const [media, setMedia] = useState<PreparedMedia | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -50,7 +61,7 @@ export default function ContentPlayer({ plugin, action, contentId, active = true
   const change = (update: Partial<PlaybackSelection>) => { refreshed.current = false; void prepare("play", { ...selection.current, ...update }); };
   return <section aria-label={action === "live.prepare" ? "直播播放器" : action === "article.prepare" ? "图文视频播放器" : "信息流播放器"}>
     {active && !busy && choices?.external && <ExternalPlayback key={choices.external.url} target={choices.external}/>}
-    <Notice error={error}/><div className="hpp-player-box legacy-inline-player">{media && active ? <PluginPlayer media={media} preparing={busy} active={!busy} live={action === "live.prepare"} position={action === "live.prepare" ? 0 : position.current} onPosition={(t, duration) => { if (media.sessionId !== session.current?.sessionId || media.version !== session.current?.version) return; position.current = t; onPosition?.(t, duration); }} onPlaying={onPlaying} onStopped={onStopped} onEnded={onEnded} onFailure={() => {
+    <Notice error={error}/><div className="hpp-player-box legacy-inline-player">{media && active ? <PluginPlayer autoPlay={!suspendedForHandoff} media={media} preparing={busy} active={!busy} live={action === "live.prepare"} position={action === "live.prepare" ? 0 : position.current} onPosition={(t, duration) => { if (media.sessionId !== session.current?.sessionId || media.version !== session.current?.version) return; position.current = t; onPosition?.(t, duration); }} onPlaying={() => { if (suspendedForHandoff) setSuspendedForHandoff(false); onPlaying?.(); }} onStopped={onStopped} onEnded={onEnded} onFailure={() => {
       if (busy) return;
       if (!refreshed.current) { refreshed.current = true; void prepare("refresh"); }
       else setError("播放失败，请切换播放流或手动重试。");

@@ -251,6 +251,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await stacked.getByRole("button", { name: /查看 本地虚构影院 的设置与日志/ }).waitFor();
   await auditTvButtons(page, report, "插件中心 · 已安装", stacked);
   await stacked.getByRole("button", { name: /查看 本地虚构影院 的设置与日志/ }).click();
+  await stacked.getByRole("combobox", { name: "站点线路", exact: true }).waitFor();
   await auditTvButtons(page, report, "插件中心 · 插件详情", stacked);
   await press("Escape");
   await stacked.getByRole("button", { name: "导入与订阅", exact: true }).click();
@@ -475,6 +476,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   const resume = page.getByRole("button", { name: /继续观看 · 合成影像/ });
   await resume.focus();
   await assertCoverFocus(resume, ".cinema-thumb");
+  await page.locator('input[aria-label="预览进度"]:enabled').waitFor();
   await auditTvButtons(page, report, "首页 · 继续观看");
   report.passed.push("TV media focus is confined to the artwork in categories, recommendations, search, favorites and resume cards");
 

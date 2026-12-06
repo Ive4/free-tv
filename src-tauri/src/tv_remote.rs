@@ -1,3 +1,5 @@
+use crate::tv_remote_handoff::{ActivePlaybackHandoff, Cancellation, Handoff,
+    PlaybackHandoffEvent, PlaybackHandoffReceipt, PlaybackHandoffTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -73,6 +75,8 @@ pub enum Action {
     PlaybackStatus { query: PlaybackQuery },
     Favorite,
     Track,
+    StartPlaybackHandoff { target: PlaybackHandoffTarget },
+    CancelPlaybackHandoff { #[serde(rename = "requestId")] request_id: u32 },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -209,6 +213,10 @@ pub fn validate_action(action: &Action, encrypted: bool) -> Result<(), RemoteErr
         Action::SetRate { rate, .. } if encrypted => {
             if PLAYBACK_RATES.contains(rate) { Ok(()) } else { Err(RemoteError::Invalid) }
         }
+        Action::StartPlaybackHandoff { target } if encrypted => {
+            if target.is_valid() { Ok(()) } else { Err(RemoteError::Invalid) }
+        }
+        Action::CancelPlaybackHandoff { .. } if encrypted => Ok(()),
         Action::Search { .. } | Action::Fill { .. } => Err(RemoteError::Invalid),
         _ => Err(RemoteError::Unsupported),
     }
@@ -252,6 +260,8 @@ fn is_public_address(address: &url::Url) -> bool {
 #[derive(Debug, Serialize)]
 pub struct Pending {
     pub ticket: Uuid,
+    #[serde(rename = "requestId")]
+    pub request_id: u32,
     pub action: Action,
 }
 
@@ -292,6 +302,7 @@ struct Request {
     ticket: Uuid,
     expires: Instant,
     queued: Option<Action>,
+    handoff: Option<Handoff>,
     result: watch::Sender<Option<String>>,
 }
 
@@ -306,7 +317,53 @@ pub fn connect_context(code: &str, takeover: Option<Uuid>) -> String {
     }
 }
 
+impl Session {
+    fn expire_handoffs(&mut self, now: Instant) {
+        for request in &mut self.requests {
+            if let Some(handoff) = request.handoff.as_mut() {
+                handoff.expire(now);
+                if now >= request.expires && request.queued.is_some() {
+                    handoff.update(PlaybackHandoffEvent::Cancel { reason: Cancellation::TimedOut }, now);
+                }
+            }
+        }
+    }
+}
+
 impl RemoteSessions {
+    pub fn handoff_status(&mut self, id: u32, now: Instant) -> Option<PlaybackHandoffReceipt> {
+        self.connected(now);
+        let session = self.session.as_mut()?;
+        session.expire_handoffs(now);
+        let request = session.requests.iter().find(|request| request.id == id)?;
+        Some(PlaybackHandoffReceipt { request_id: id, phase: request.handoff.as_ref()?.phase })
+    }
+
+    pub fn active_handoff(&mut self, now: Instant) -> Option<ActivePlaybackHandoff> {
+        self.connected(now);
+        let session = self.session.as_mut()?;
+        session.expire_handoffs(now);
+        session.requests.iter().find_map(|request| {
+            let phase = request.handoff.as_ref()?.phase;
+            phase.active().then_some(ActivePlaybackHandoff {
+                connection_id: session.id,
+                receipt: PlaybackHandoffReceipt { request_id: request.id, phase },
+            })
+        })
+    }
+
+    pub fn update_handoff(&mut self, connection: Uuid, id: u32, event: PlaybackHandoffEvent, now: Instant) -> bool {
+        self.connected(now);
+        let Some(session) = self.session.as_mut().filter(|session| session.id == connection) else {
+            return false;
+        };
+        session.expire_handoffs(now);
+        session.requests.iter_mut()
+            .find(|request| request.id == id && request.queued.is_none())
+            .and_then(|request| request.handoff.as_mut())
+            .is_some_and(|handoff| handoff.update(event, now))
+    }
+
     pub fn new_code(&mut self, now: Instant) -> String {
         let code = Uuid::new_v4().simple().to_string();
         self.code = Some((code.clone(), now + CODE_TTL));
@@ -474,23 +531,50 @@ impl RemoteSessions {
         if id <= session.last_id {
             return Err(RemoteError::Invalid);
         }
-        if session.requests.len() == HISTORY_LIMIT {
-            if session
-                .requests
-                .front()
-                .is_some_and(|request| request.result.borrow().is_none())
-            {
+        session.expire_handoffs(now);
+        let evict = if session.requests.len() == HISTORY_LIMIT {
+            Some(session.requests.iter().position(|request|
+                request.result.borrow().is_some()
+                    && !request.handoff.as_ref().is_some_and(|state| state.phase.active())
+            ).ok_or(RemoteError::Busy)?)
+        } else {
+            None
+        };
+        let action = action();
+        let handoff = if matches!(action, Action::StartPlaybackHandoff { .. }) {
+            if session.requests.iter().any(|request| request.handoff.as_ref().is_some_and(|state| state.phase.active())) {
                 return Err(RemoteError::Busy);
             }
-            session.requests.pop_front();
+            Some(Handoff::new(now))
+        } else {
+            None
+        };
+        if let Some(index) = evict {
+            session.requests.remove(index);
         }
+        let (queued, message) = if let Action::CancelPlaybackHandoff { request_id } = action {
+            if let Some(request) = session.requests.iter_mut().find(|request| request.id == request_id) {
+                if let Some(state) = &mut request.handoff {
+                    if state.update(PlaybackHandoffEvent::Cancel { reason: Cancellation::Cancelled }, now) {
+                        request.queued = None;
+                        if request.result.borrow().is_none() {
+                            request.result.send_replace(Some("已取消接力。".into()));
+                        }
+                    }
+                }
+            }
+            (None, Some("已取消接力。".into()))
+        } else {
+            (Some(action), None)
+        };
         session.last_id = id;
-        let (result, receiver) = watch::channel(None);
+        let (result, receiver) = watch::channel(message);
         session.requests.push_back(Request {
             id,
             ticket: Uuid::new_v4(),
             expires: now + ACTION_TTL,
-            queued: Some(action()),
+            queued,
+            handoff,
             result,
         });
         Ok(receiver)
@@ -499,6 +583,7 @@ impl RemoteSessions {
     pub fn take(&mut self, now: Instant) -> Option<Pending> {
         self.connected(now);
         let session = self.session.as_mut()?;
+        session.expire_handoffs(now);
         for request in &mut session.requests {
             if now >= request.expires && request.result.borrow().is_none() {
                 request.queued = None;
@@ -506,8 +591,12 @@ impl RemoteSessions {
                     .result
                     .send_replace(Some("电视未确认操作结果。".into()));
             }
+            if request.handoff.as_ref().is_some_and(|state| !state.phase.active()) {
+                request.queued = None;
+            }
             if let Some(action) = request.queued.take() {
                 return Some(Pending {
+                    request_id: request.id,
                     ticket: request.ticket,
                     action,
                 });

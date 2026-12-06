@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useId, useRef, useState } from "react";
 import { registerBackHandler } from "../back";
 import { Button, IconButton, Modal, Panel, Toggle } from "../components/ui";
@@ -7,16 +6,10 @@ import { BrowseFrame, Notice } from "../plugins/BrowsePages";
 import { pluginCommand, type InstalledPlugin } from "../plugins/client";
 import { parseRemoteIntent } from "./intent";
 import type { TvAction } from "./tvActions";
+import { phoneCommand as command, type Devices, type Occupied, type Paired, type PairReply, type SavedTv, type Waiting } from "./phoneClient";
 import { mountRemote } from "./web.js";
 import "./phone-remote.css";
 
-type SavedTv = { id: string; name: string; remark: string; online: boolean; connected: boolean; lastConnected: number; needsApproval: boolean };
-type Nearby = { id: string; name: string };
-type Paired = { kind: "connected"; id: string; name: string };
-type Waiting = { kind: "waiting"; name: string; comparison: string };
-type Occupied = { kind: "occupied"; name: string; takeover: string };
-type PairReply = Waiting | Paired | Occupied | { kind: "idle" | "denied" | "blocked" | "expired" };
-type Devices = { saved: SavedTv[]; nearby: Nearby[]; smart: boolean; voiceEnabled: boolean; error: string | null; pending: PairReply };
 type Assets = { html: string; css: string; smartCommands: boolean; speechEnabled: boolean };
 type VoiceStatus = { status: "ready" | "unavailable" };
 type VoiceMode = "hold" | "auto";
@@ -28,23 +21,6 @@ type VoiceModelProgress =
 
 const isInstallingModel = (model: VoiceModelProgress | undefined) =>
   model?.state === "downloading" || model?.state === "preparing";
-
-type PhoneCommand =
-  | { kind: "list"; refresh: boolean }
-  | { kind: "request" | "connect"; id: string }
-  | { kind: "scan"; link: string }
-  | { kind: "takeover"; takeover: string }
-  | { kind: "rename"; id: string; remark: string }
-  | { kind: "forget"; id: string; localOnly: boolean }
-  | { kind: "smart" | "voicePreference"; enabled: boolean }
-  | { kind: "action"; id: number; action: TvAction }
-  | { kind: "transferPlugins"; id: number; ids: string[] }
-  | { kind: "state"; playback?: string; page?: number }
-  | { kind: "pairStatus" | "cancelPair" | "loadPage" | "disconnect" | "scanCamera" | "voiceStatus" | "voiceModelDownload" | "voiceModelProgress" | "voicePrepare" | "voiceListen" | "voiceProgress" | "voiceStop" | "voiceCancel" | "voiceSettings" };
-
-function command<T>(command: PhoneCommand) {
-  return invoke<T>("phone_remote", { command });
-}
 
 function message(cause: unknown) {
   if (cause && typeof cause === "object" && "message" in cause && typeof cause.message === "string") return cause.message;

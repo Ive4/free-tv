@@ -65,6 +65,7 @@ struct HttpState {
 }
 
 struct Control {
+    handoff_ready: bool,
     sessions: RemoteSessions,
     pairings: Pairings,
     field: Option<Field>,
@@ -138,6 +139,8 @@ pub struct PairCode {
 
 #[derive(Serialize)]
 pub struct PollReply {
+    #[serde(rename = "activeHandoff")]
+    active_handoff: Option<hghub_remote_core::tv_remote_handoff::ActivePlaybackHandoff>,
     connection: Option<Connection>,
     approval: Option<Prompt>,
     phones: Vec<PhoneRecord>,
@@ -220,6 +223,7 @@ pub async fn tv_remote_start(
         plugins: host.manager(&app).await.map_err(|error| error.message)?.clone(),
         plugin_transfer: Mutex::new(()),
         inner: SyncMutex::new(Control {
+            handoff_ready: false,
             sessions: RemoteSessions::default(),
             field: None,
             playback: None,
@@ -325,11 +329,13 @@ pub async fn tv_remote_poll(
     remote: tauri::State<'_, TvRemote>,
     field: Option<Field>,
     playback: Option<PlaybackUpdate>,
+    handoff_ready: Option<bool>,
 ) -> Result<PollReply, String> {
     let guard = remote.0.lock().await;
     let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
     let mut control = server.state.inner.lock().unwrap();
     control.field = field;
+    control.handoff_ready = handoff_ready.unwrap_or_default();
     if let Some(update) = playback {
         control.playback = update.current;
     }
@@ -339,8 +345,24 @@ pub async fn tv_remote_poll(
         approval: control.pairings.pending(now),
         phones: control.pairings.records(),
         pending: control.sessions.take(now),
+        active_handoff: control.sessions.active_handoff(now),
         playback_id: control.playback.as_ref().map(|playing| playing.id),
     })
+}
+
+#[tauri::command]
+pub async fn tv_remote_handoff_update(
+    remote: tauri::State<'_, TvRemote>,
+    connection_id: Uuid,
+    request_id: u32,
+    event: hghub_remote_core::tv_remote_handoff::PlaybackHandoffEvent,
+) -> Result<bool, String> {
+    let guard = remote.0.lock().await;
+    let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
+    let result = server.state.inner.lock().unwrap().sessions.update_handoff(
+        connection_id, request_id, event, Instant::now(),
+    );
+    Ok(result)
 }
 
 #[tauri::command]
@@ -746,12 +768,20 @@ async fn snapshot(
         .check_transport(token(&headers)?, encrypted, Instant::now())?;
     let mut reply = json!({"field": &control.field, "version": 1, "pluginTransfer": encrypted});
     if encrypted {
+        if control.handoff_ready {
+            reply["playbackHandoff"] = json!(true);
+        }
         let mut known = None;
         let mut page = None;
         for (name, value) in url::form_urlencoded::parse(query.as_deref().unwrap_or("").as_bytes()) {
             match name.as_ref() {
                 "playback" => known = value.parse::<Uuid>().ok(),
                 "page" => page = value.parse::<usize>().ok(),
+                "handoff" => {
+                    if let Ok(id) = value.parse::<u32>() {
+                        reply["handoff"] = json!(control.sessions.handoff_status(id, Instant::now()));
+                    }
+                }
                 _ => {}
             }
         }
@@ -787,6 +817,9 @@ async fn action(
         let mut control = state.inner.lock().unwrap();
         let token = token(&headers)?;
         control.sessions.check_transport(token, encrypted, now)?;
+        if matches!(&input.action, Action::StartPlaybackHandoff { .. }) && !control.handoff_ready {
+            return Err(RemoteError::Unsupported.into());
+        }
         if let Action::Fill { field, .. } = &input.action {
             if !encrypted
                 && control
@@ -988,6 +1021,7 @@ mod tests {
             plugins: Arc::new(PluginManager::open(storage.path().join("hpp")).unwrap()),
             plugin_transfer: Mutex::new(()),
             inner: SyncMutex::new(Control {
+                handoff_ready: false,
                 sessions: RemoteSessions::default(),
                 field: None,
                 playback: None,
@@ -1216,6 +1250,31 @@ mod tests {
             false, false, "apply-phone-plugins",
         ).await.unwrap();
         assert_eq!(applied.items[0].plugin.as_ref().unwrap().meta.id, "example.hello");
+        state.inner.lock().unwrap().handoff_ready = true;
+        assert_eq!(read_state("/v1/state".into()).await["playbackHandoff"], true);
+        let send = tls::request(app_address, &tv_id, Method::POST, "/v1/action", Some(token), |_| {
+            Ok(Bytes::from(json!({"id":3,"action":{"kind":"startPlaybackHandoff","target":{
+                "pluginId":"example.hello","mediaId":"one","playlistId":"main",
+                "episodeId":"progressive","positionSec":1450.0
+            }}}).to_string()))
+        });
+        let tv = async {
+            let pending = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Some(pending) = state.inner.lock().unwrap().sessions.take(Instant::now()) {
+                        break pending;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+            assert_eq!(pending.request_id, 3);
+            assert_eq!(serde_json::to_value(&pending.action).unwrap()["target"]["positionSec"], 1450.0);
+            state.inner.lock().unwrap().sessions.finish(pending.ticket, "已收到接力".into());
+        };
+        let (received, ()) = tokio::join!(send, tv);
+        assert_eq!(received.unwrap().status, StatusCode::OK);
+        assert_eq!(read_state("/v1/state?handoff=3".into()).await["handoff"],
+            json!({"requestId":3,"phase":"resolving"}));
         let forgotten = tls::request(
             app_address,
             &tv_id,
@@ -1256,6 +1315,7 @@ mod tests {
             plugins: Arc::new(PluginManager::open(storage.path().join("hpp")).unwrap()),
             plugin_transfer: Mutex::new(()),
             inner: SyncMutex::new(Control {
+                handoff_ready: false,
                 sessions: RemoteSessions::default(),
                 field: None,
                 playback: None,
@@ -1324,6 +1384,11 @@ mod tests {
             .get(format!("{origin}/v1/state?playback={}", Uuid::nil()))
             .bearer_auth(token).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
         assert!(browser_state.get("playback").is_none());
+        let handoff = json!({"kind":"startPlaybackHandoff","target":{"pluginId":"fixture.local",
+            "mediaId":"one","playlistId":"main","episodeId":"progressive","positionSec":1450.0}});
+        assert_eq!(action(1, handoff).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert!(browser_state.get("playbackHandoff").is_none());
+        assert!(browser_state.get("handoff").is_none());
         let select_episode = json!({"kind": "selectEpisode", "playback": playback_id, "index": 1});
         assert_eq!(action(1, select_episode).send().await.unwrap().status(), StatusCode::FORBIDDEN);
         let links = ["https://example.org/资源/A.js?Name=%2F", "https://example.org/list"];

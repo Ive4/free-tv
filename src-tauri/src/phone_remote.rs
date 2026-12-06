@@ -1,3 +1,4 @@
+use crate::tv_remote_handoff::PlaybackHandoffTarget;
 use crate::{
     tv_pairing::{load_json, save_json, unix_seconds, REQUEST_TTL},
     tv_remote::{connect_context, Action, PLUGIN_TRANSFER_BYTES},
@@ -56,6 +57,8 @@ struct PendingTakeover {
 
 #[derive(Clone)]
 struct Session {
+    connection_id: Uuid,
+    action_id: u32,
     device: Device,
     token: String,
 }
@@ -110,6 +113,12 @@ pub enum PhoneCommand {
     Action { id: u32, action: Action },
     TransferPlugins { id: u32, ids: Vec<String> },
     Disconnect,
+    HandoffOpen { device_id: String },
+    HandoffStart { connection_id: Uuid, target: PlaybackHandoffTarget },
+    HandoffState { connection_id: Uuid, request_id: u32 },
+    HandoffCancel { connection_id: Uuid, request_id: u32 },
+    HandoffClose { connection_id: Uuid },
+    HandoffTransferSource { connection_id: Uuid, plugin_id: String },
     Smart { enabled: bool },
     VoicePreference { enabled: bool },
     ScanCamera,
@@ -276,6 +285,27 @@ async fn signed(
 }
 
 impl Session {
+    fn new(device: Device, token: String) -> Self {
+        Self { device, token, connection_id: Uuid::new_v4(), action_id: 0 }
+    }
+
+    fn next_action_id(&mut self) -> Result<u32, ClientError> {
+        self.action_id = self.action_id.checked_add(1)
+            .ok_or_else(|| error("disconnected", "请重新连接电视。"))?;
+        Ok(self.action_id)
+    }
+
+    async fn action(&mut self, action: Action) -> Result<tls::Reply, ClientError> {
+        let id = self.next_action_id()?;
+        self.request("/v1/action", Some(json!({"id":id,"action":action}))).await
+    }
+
+    async fn transfer(&mut self, app: &impl PhonePlatform, ids: Vec<String>) -> Result<tls::Reply, ClientError> {
+        let plugins = app.export_plugins(ids).await?;
+        let id = self.next_action_id()?;
+        self.request("/v1/plugin-transfer", Some(json!({"id":id,"plugins":plugins}))).await
+    }
+
     async fn request(&self, path: &str, body: Option<Value>) -> Result<tls::Reply, ClientError> {
         let method = if body.is_some() {
             Method::POST
@@ -336,10 +366,7 @@ impl Client {
         if version != 1 {
             return Err(error("version", "电视遥控版本不兼容。"));
         }
-        let previous = self.session.replace(Session {
-            device: device.clone(),
-            token,
-        });
+        let previous = self.session.replace(Session::new(device.clone(), token));
         if let Some(previous) = previous.filter(|previous| previous.device.id != device.id) {
             let _ = previous.request("/v1/disconnect", Some(json!({}))).await;
         }
@@ -741,11 +768,49 @@ impl PhoneRemote {
                     "speechEnabled": !profile.voice_disabled,
                 }))
             }
-            PhoneCommand::State { .. } | PhoneCommand::Action { .. } | PhoneCommand::TransferPlugins { .. } => {
-                let session = client
-                    .session
-                    .as_ref()
+            PhoneCommand::HandoffOpen { device_id } => {
+                let created = !client.session.as_ref().is_some_and(|session| session.device.id == device_id);
+                if created {
+                    let device = client.discovered.get(&device_id).cloned().ok_or_else(|| {
+                        error("offline", "暂未发现电视，请刷新列表或扫描电视二维码。")
+                    })?;
+                    let connected = client.connect_saved(app, &file, &mut profile, device, None, None).await?;
+                    if connected["kind"] != "connected" {
+                        return Ok(connected);
+                    }
+                }
+                let session = client.session.as_ref().expect("connection established");
+                let connection_id = session.connection_id;
+                let result = session.request("/v1/state", None).await.and_then(decoded::<Value>);
+                match result {
+                    Ok(state) => Ok(json!({
+                        "kind":"ready", "connectionId":connection_id, "created":created,
+                        "supported":state["playbackHandoff"] == true,
+                    })),
+                    Err(cause) => {
+                        if created || matches!(cause.code.as_str(), "offline" | "disconnected") {
+                            client.drop_unreachable_session();
+                        }
+                        Err(cause)
+                    }
+                }
+            }
+            PhoneCommand::State { .. } | PhoneCommand::Action { .. } | PhoneCommand::TransferPlugins { .. }
+            | PhoneCommand::HandoffStart { .. } | PhoneCommand::HandoffState { .. }
+            | PhoneCommand::HandoffCancel { .. } | PhoneCommand::HandoffTransferSource { .. } => {
+                let expected_connection = match &command {
+                    PhoneCommand::HandoffStart { connection_id, .. } | PhoneCommand::HandoffState { connection_id, .. }
+                    | PhoneCommand::HandoffCancel { connection_id, .. } | PhoneCommand::HandoffTransferSource { connection_id, .. } =>
+                        Some(*connection_id),
+                    _ => None,
+                };
+                let session = client.session.as_mut()
+                    .filter(|session| expected_connection.is_none_or(|id| id == session.connection_id))
                     .ok_or_else(|| error("disconnected", "请先连接电视。"))?;
+                let start = matches!(command, PhoneCommand::HandoffStart { .. });
+                let status = matches!(command, PhoneCommand::HandoffState { .. });
+                let cancel = matches!(command, PhoneCommand::HandoffCancel { .. });
+                let mut handoff_request = None;
                 let result = match command {
                     PhoneCommand::State { playback, page } => {
                         let mut path = "/v1/state".to_owned();
@@ -757,43 +822,46 @@ impl PhoneRemote {
                         }
                         session.request(&path, None).await
                     }
-                    PhoneCommand::Action { id, action } => {
-                        session
-                            .request("/v1/action", Some(json!({"id":id,"action":action})))
-                            .await
+                    PhoneCommand::Action { action, .. } => session.action(action).await,
+                    PhoneCommand::TransferPlugins { ids, .. } => session.transfer(app, ids).await,
+                    PhoneCommand::HandoffStart { target, .. } => {
+                        let result = session.action(Action::StartPlaybackHandoff { target }).await;
+                        handoff_request = Some(session.action_id);
+                        result
                     }
-                    PhoneCommand::TransferPlugins { id, ids } => {
-                        let plugins = app.export_plugins(ids).await?;
-                        session.request("/v1/plugin-transfer", Some(json!({"id":id,"plugins":plugins}))).await
-                    }
+                    PhoneCommand::HandoffState { request_id, .. } =>
+                        session.request(&format!("/v1/state?handoff={request_id}"), None).await,
+                    PhoneCommand::HandoffCancel { request_id, .. } =>
+                        session.action(Action::CancelPlaybackHandoff { request_id }).await,
+                    PhoneCommand::HandoffTransferSource { plugin_id, .. } =>
+                        session.transfer(app, vec![plugin_id]).await,
                     _ => unreachable!(),
                 };
                 if matches!(&result, Err(err) if err.code == "offline") {
                     client.drop_unreachable_session();
                 } else if matches!(&result, Err(err) if err.code == "disconnected") {
                     if let Some(saved) = profile.tvs.get_mut(&session.device.id) {
-                        let check = signed(
-                            app,
-                            &session.device,
-                            "/v1/check",
-                            "check",
-                            &saved.credential,
-                            "",
-                            json!({}),
-                        )
-                        .await
-                        .and_then(checked);
-                        if matches!(check, Err(err) if matches!(err.code.as_str(), "needsApproval" | "blocked"))
-                        {
+                        let check = signed(app, &session.device, "/v1/check", "check", &saved.credential, "", json!({}))
+                            .await.and_then(checked);
+                        if matches!(check, Err(err) if matches!(err.code.as_str(), "needsApproval" | "blocked")) {
                             saved.needs_approval = true;
                             save_json(&file, &profile)?;
                         }
                     }
                     client.session = None;
                 }
-                decoded(result?)
+                let reply: Value = decoded(result?)?;
+                if start { return Ok(json!({"requestId":handoff_request})); }
+                if status { return Ok(reply["handoff"].clone()); }
+                if cancel { return Ok(Value::Null); }
+                Ok(reply)
             }
-            PhoneCommand::Disconnect => {
+            PhoneCommand::Disconnect | PhoneCommand::HandoffClose { .. } => {
+                if let PhoneCommand::HandoffClose { connection_id } = command {
+                    if !client.session.as_ref().is_some_and(|session| session.connection_id == connection_id) {
+                        return Ok(Value::Null);
+                    }
+                }
                 if let Some(session) = client.session.take() {
                     let result = session.request("/v1/disconnect", Some(json!({}))).await;
                     if let Err(err) = result {
@@ -847,14 +915,11 @@ mod tests {
         let storage = tempfile::tempdir().unwrap();
         let platform = TestPhone(storage.path().to_owned());
         let remote = PhoneRemote(Mutex::new(Client {
-            session: Some(Session {
-                device: Device {
+            session: Some(Session::new(Device {
                     id: tls::id_for(b"tv"),
                     name: "PC".into(),
                     address: "127.0.0.1:0".parse().unwrap(),
-                },
-                token: "session".into(),
-            }),
+                }, "session".into())),
             ..Client::default()
         }));
         let page = remote
@@ -864,6 +929,62 @@ mod tests {
             .unwrap();
         assert_eq!(page["html"], crate::WEB);
         assert_eq!(page["css"], crate::CSS);
+    }
+
+    #[tokio::test]
+    async fn phone_handoff_shares_sequence_and_preserves_existing_connection() {
+        use axum::{routing::{get, post}, Json, Router};
+        use std::sync::{Arc, Mutex as SyncMutex};
+        struct TestPhone(PathBuf);
+        impl PhonePlatform for TestPhone {
+            async fn export_plugins(&self, ids: Vec<String>) -> Result<Value, String> {
+                Ok(json!(ids))
+            }
+            async fn storage(&self) -> Result<PathBuf, String> { Ok(self.0.clone()) }
+            async fn device_name(&self) -> Result<String, String> { unreachable!() }
+            async fn discover(&self) -> Result<Vec<Device>, String> { unreachable!() }
+            fn sign(&self, _: String) -> Result<Signature, String> { unreachable!() }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let platform = TestPhone(directory.path().to_owned());
+        let (id, tls_config) = tls::identity(&directory.path().join("tv.json")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let device = Device { id, name: "TV".into(), address: listener.local_addr().unwrap() };
+        let captured = Arc::new(SyncMutex::new(Vec::new()));
+        let capture = {
+            let captured = captured.clone();
+            move |Json(body): Json<Value>| {
+                captured.lock().unwrap().push(body["id"].as_u64().unwrap());
+                async { Json(json!({"message":"ok"})) }
+            }
+        };
+        let routes = Router::new()
+            .route("/v1/state", get(|| async { Json(json!({"version":1})) }))
+            .route("/v1/action", post(capture.clone()))
+            .route("/v1/plugin-transfer", post(capture));
+        let server = tokio::spawn(tls::serve(listener, tls_config, routes));
+        let remote = PhoneRemote(Mutex::new(Client {
+            session: Some(Session::new(device.clone(), "test".into())),
+            ..Client::default()
+        }));
+        let opened = remote.execute(&platform, PhoneCommand::HandoffOpen { device_id: device.id }).await.map_err(|error| error.message).unwrap();
+        assert_eq!(opened["created"], false);
+        assert_eq!(opened["supported"], false);
+        let connection_id: Uuid = serde_json::from_value(opened["connectionId"].clone()).unwrap();
+        let run = async |command| remote.execute(&platform, command).await.map_err(|error| error.message).unwrap();
+        run(PhoneCommand::Action { id: 40, action: Action::Pause }).await;
+        let target = serde_json::from_value(json!({"pluginId":"test.source","mediaId":"one",
+            "playlistId":"main","episodeId":"ep","positionSec":2.0})).unwrap();
+        let started = run(PhoneCommand::HandoffStart { connection_id, target }).await;
+        assert_eq!(started["requestId"], 2);
+        run(PhoneCommand::TransferPlugins { id: 40, ids: vec!["test.source".into()] }).await;
+        let stale = remote.execute(&platform, PhoneCommand::HandoffCancel {
+            connection_id: Uuid::new_v4(), request_id: 2,
+        }).await;
+        assert!(matches!(stale, Err(e) if e.code == "disconnected"));
+        assert_eq!(*captured.lock().unwrap(), [1, 2, 3]);
+        server.abort();
     }
 
     #[test]

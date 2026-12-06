@@ -79,4 +79,32 @@ assert.equal(events.filter(event=>event==='ended').length,1,'terminal timeupdate
 
 setup();handle.current.play();const disposed=video.requests.at(-1);cleanup();const before=events.length;
 disposed.reject(new DOMException('gone','NotAllowedError'));await flush();assert.equal(events.length,before);
+const initialResults=[];
+setup();
+video.seekable={length:1,start:()=>0,end:()=>100};
+render({media:{...props.media,sessionId:"handoff"}, initialHandoff:{
+  positionSec:2,onResult:result=>initialResults.push(result),
+}});
+video.readyState=4;
+video.fire("playing");
+assert.deepEqual(initialResults, []);
+video.fire("loadedmetadata");
+assert.equal(video.currentTime, 2);
+video.fire("playing");
+assert.deepEqual(initialResults, []);
+video.fire("seeked");
+video.fire("playing");
+video.fire("playing");
+assert.deepEqual(initialResults, ["playing"]);
+cleanup();
+setup();
+video.seekable={length:1,start:()=>0,end:()=>100};
+const unseekable=[];
+render({media:{...props.media,sessionId:"unseekable"},initialHandoff:{
+  positionSec:1450,onResult:result=>unseekable.push(result),
+}});
+video.readyState=4;
+video.fire("loadedmetadata");
+assert.deepEqual(unseekable, ["positionUnavailable"]);
+cleanup();
 console.log('Playback state: stale/superseded play rejection, buffering cancellation, explicit pause/seek, autoplay denial, end fallback/deduplication and disposal passed.');

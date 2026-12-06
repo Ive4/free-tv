@@ -1,3 +1,5 @@
+import { usePlaybackHandoffControl } from "../remote/PlaybackHandoffControl";
+import type { PlaybackHandoffTarget } from "../remote/playbackHandoff";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setMobileOrientation } from "../orientation";
@@ -7,7 +9,7 @@ import { playbackRates } from "../playbackRates";
 import { useStore } from "../store";
 import { PlaybackWindowActions } from "./DesktopChrome";
 import { Sheet } from "./ui";
-import VideoSurface, { type VideoHandle } from "./VideoSurface";
+import VideoSurface, { type VideoHandle, type InitialHandoff } from "./VideoSurface";
 import PlayerControls, { PlaybackButtons } from "./PlayerControls";
 import LoadingStatus from "./LoadingStatus";
 import PlaybackLock from "./PlaybackLock";
@@ -32,6 +34,9 @@ export interface FeedPresentation {
   previousPreview?: { title: string; poster?: string }; nextPreview?: { title: string; poster?: string };
 }
 export interface FeedProps extends FeedPresentation {
+  initialHandoff?: InitialHandoff;
+  handoffEpisode?: { playbackId: string; target: Omit<PlaybackHandoffTarget, "positionSec"> };
+  autoPlay?: boolean;
   media: PreparedMedia | null; position: number; active?: boolean; preparing?: boolean; error?: string; onRetry?: () => void;
   live?: boolean;
   onPosition: (t: number, duration?: number) => void; onFailure: () => void;
@@ -59,7 +64,7 @@ function PlaybackLoading({ buffering = false }: { buffering?: boolean }) {
 
 /** Restored from 5f88442 Feed: shared desktop chrome and mobile gestures.
  * Plugin adapters own metadata, sessions and persistence; this component owns presentation. */
-export default function Feed({media, position, active=true, live=false, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
+export default function Feed({media, position, initialHandoff, handoffEpisode, autoPlay=true, active=true, live=false, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
  title="", author="", sourceName, onBeginPlayback, onChooseSource, poster:posterUrl, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
  playIntent=0, mode="full", onOpenDetail, panels={}, social, onPanelChange, onRemoteSources, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
   const store=useStore(), {muted,setMuted,volume,setVolume,isTv,desktopTvMode}=store;
@@ -67,6 +72,11 @@ export default function Feed({media, position, active=true, live=false, preparin
   const isDesktop=!isMobile, preview=mode!=="full";
 const isTouch = isMobile && !isTv;
   const boxRef=useRef<HTMLDivElement>(null), videoRef=useRef<VideoHandle>(null);
+  const handoff = usePlaybackHandoffControl(handoffEpisode ? {
+    playbackId: handoffEpisode.playbackId,
+    getTarget: () => ({ ...handoffEpisode.target, positionSec: videoRef.current?.el()?.currentTime ?? position }),
+    pause: () => videoRef.current?.pause(),
+  } : null);
   const lastWheel=useRef(0);
   const playKey=media ? `${media.sessionId}:${media.version}` : "pending", playUrl=media?.url;
   const [hint,setHint]=useState("");
@@ -242,7 +252,7 @@ const isTouch = isMobile && !isTv;
   useEffect(() => { if (panel && panel !== "more") onPanelChange?.(panel); }, [panel, onPanelChange]);
   const resumeAfterOverlay = useRef(false);
   useEffect(() => {
-    if (!active) resumeAfterOverlay.current = !paused;
+    if (!active) resumeAfterOverlay.current = autoPlay && !paused;
     else if (resumeAfterOverlay.current) { resumeAfterOverlay.current = false; videoRef.current?.play(); }
   }, [active]);
   useEffect(() => { if (playIntent && active) videoRef.current?.play(); }, [playIntent]);
@@ -720,6 +730,7 @@ const isTouch = isMobile && !isTv;
     onPrevious: preview ? undefined : onPreviousEpisode,
     onNext: preview ? undefined : onNextEpisode,
     onEpisodes: preview ? undefined : openEpisodes,
+    handoff: handoff.trigger,
   };
 
   return (
@@ -761,9 +772,9 @@ const isTouch = isMobile && !isTv;
                     style={{ touchAction: "none" }}>
                     <VideoSurface
                       ref={videoRef}
-                      media={media!} position={position}
+                      media={media!} position={position} initialHandoff={initialHandoff}
                       poster={fs ? undefined : posterUrl}
-                      autoPlay
+                      autoPlay={autoPlay}
                       active={active}
                       
                       muted={muted}
@@ -1026,6 +1037,7 @@ const isTouch = isMobile && !isTv;
 
       {isTv ? panel && active && <aside className="hg-tv-player-panel" role="dialog" aria-modal="true" aria-labelledby={panelTitle}>{panelContent}</aside> : isDesktop ? <aside aria-labelledby={panel ? panelTitle : undefined} aria-hidden={!panel} data-tv-modal={desktopTvMode && panel ? true : undefined} className={`desktop-dock-panel ${panel ? "is-open" : ""}`}><div className="desktop-dock-inner">{panelContent}</div></aside> : <Sheet open={!!panel && active} z="z-[60]" onClose={() => setPanel(null)}><div role="dialog" aria-modal="true" aria-labelledby={panelTitle} aria-hidden={!panel} className="hg-player-sheet flex flex-col">{panelContent}</div></Sheet>}
       </div>
+      {handoff.overlay}
       {hint&&<div role="status" className="absolute top-1/3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-black/70 text-white text-xs pointer-events-none">{hint}</div>}
       {controlsLocked && <PlaybackLock active={active} onUnlock={() => { setControlsLocked(false); wake(); }} />}
     </div>

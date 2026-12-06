@@ -118,6 +118,7 @@ pub fn run() {
             tv_remote_http::tv_remote_code,
             tv_remote_http::tv_remote_poll,
             tv_remote_http::tv_remote_finish,
+            tv_remote_http::tv_remote_handoff_update,
             tv_remote_http::tv_remote_decide,
             tv_remote_http::tv_remote_devices,
             tv_remote_http::tv_remote_manage,
