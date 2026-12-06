@@ -17,21 +17,14 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   const categoryCards='.hpp-category-page .category-listing .hpp-cards';
   await settings();
   if ((await dispatch({ action: "proxy.get", params: {} })).value.builtinAvailable) {
-    await page.evaluate(() => {
-      window.__HPP_TEST_PROXY_YAML__ = `
-proxies:
-  - { name: main, type: http, server: 127.0.0.1, port: 9 }
-proxy-groups:
-  - { name: Source, type: select, proxies: [main] }
-rules: ["MATCH,DIRECT"]
-`;
-    });
+    const links = Buffer.from("trojan://fixture@127.0.0.1:9?sni=edge.test#main").toString("base64");
+    await page.evaluate(data => { window.__HPP_TEST_PROXY_YAML__ = data; }, links);
     const openProxy = () => page.getByRole("button", { name: /代理访问/ }).click();
     const dialog = page.getByRole("dialog", { name: "代理访问", exact: true });
     await openProxy();
     await dialog.getByRole("button", { name: "内置代理", exact: true }).click();
-    await dialog.getByRole("button", { name: "导入 YAML", exact: true }).click();
-    await dialog.getByLabel("Source 节点", { exact: true }).selectOption("main");
+    await dialog.getByRole("button", { name: "导入文件", exact: true }).click();
+    await dialog.getByLabel("GLOBAL 节点", { exact: true }).selectOption("main");
     await dialog.getByLabel("默认选路", { exact: true }).selectOption("auto");
     await dialog.getByRole("button", { name: "保存代理", exact: true }).click();
     await dialog.waitFor({ state: "detached" });
@@ -40,11 +33,11 @@ rules: ["MATCH,DIRECT"]
     await openProxy();
     await dialog.getByRole("button", { name: "内置代理", exact: true, pressed: true }).waitFor();
     assert.equal(await dialog.getByLabel("默认选路", { exact: true }).inputValue(), "auto");
-    assert.equal(await dialog.getByLabel("Source 节点", { exact: true }).inputValue(), "main");
+    assert.equal(await dialog.getByLabel("GLOBAL 节点", { exact: true }).inputValue(), "main");
     await dialog.getByLabel("订阅地址", { exact: true }).fill(`${base}/proxy.yaml`);
     await dialog.getByRole("button", { name: "导入订阅", exact: true }).click();
     await dialog.getByRole("alert").filter({ hasText: "代理订阅必须使用 HTTPS" }).waitFor();
-    assert.equal((await dispatch({ action: "proxy.get", params: {} })).value.profile.nodes.Source, "main");
+    assert.equal((await dispatch({ action: "proxy.get", params: {} })).value.profile.nodes.GLOBAL, "main");
     await dialog.getByRole("button", { name: "关闭代理设置", exact: true }).click();
 
     await openPluginCenter(page);
@@ -62,7 +55,7 @@ rules: ["MATCH,DIRECT"]
       assert.equal(list.value.find(plugin => plugin.meta.id === "fixture.preferences").proxyMode, mode);
     }
     await settings();
-    report.passed.push("Proxy settings persist the built-in profile, fixed group node and automatic routing. Failed import keeps the saved profile and the plugin can override all proxy policies.");
+    report.passed.push("Proxy settings import Base64 node links and persist the fixed node and automatic routing. Failed import keeps the saved profile and the plugin can override all proxy policies.");
   }
   const tvModeOff = page.getByRole('button', { name: '电视模式', exact: true, pressed: false });
   const tvModeOn = page.getByRole('button', { name: '电视模式', exact: true, pressed: true });

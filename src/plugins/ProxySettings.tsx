@@ -96,7 +96,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (v: P
     </>}
     {draft?.source === "builtin" && <>
       {profile && <p>{profile.name}</p>}
-      <button disabled={disabled} onClick={() => void prepare("file")}>导入 YAML</button>
+      <button disabled={disabled} onClick={() => void prepare("file")}>导入文件</button>
       <label data-tv-fill-private>订阅地址<input aria-label="订阅地址" type="password" autoComplete="off" value={subscription}
         disabled={disabled} onChange={e => setSubscription(e.target.value)}/></label>
       <div className="hg-proxy-modes">

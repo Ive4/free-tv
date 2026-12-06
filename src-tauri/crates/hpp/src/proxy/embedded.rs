@@ -1,9 +1,12 @@
 use super::Builtin;
+use base64::{engine::general_purpose, Engine as _};
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use meow_common::{AdapterType, MeowError, Metadata, ProxyAdapter, ProxyConn};
-use meow_config::raw::RawConfig;
+use meow_config::{proxy_provider::ProxyProvider, raw::RawConfig, Config};
+use meow_proxy::SelectorGroup;
 use meow_tunnel::{tunnel::RouteTable, Tunnel};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     io,
     net::SocketAddr,
@@ -13,6 +16,96 @@ use std::{
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use url::Url;
+
+const LINK_GROUP: &str = "GLOBAL";
+
+fn share_link_input(contents: &str) -> Option<(Cow<'_, str>, usize)> {
+    fn count_links(text: &str) -> Option<usize> {
+        let mut count = 0;
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (scheme, _) = line.split_once("://")?;
+            if !scheme
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphabetic)
+                || !scheme
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+            {
+                return None;
+            }
+            count += 1;
+        }
+        (count != 0).then_some(count)
+    }
+
+    let text = contents.trim_start_matches('\u{feff}').trim();
+    if let Some(count) = count_links(text) {
+        return Some((Cow::Borrowed(text), count));
+    }
+    let compact: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    [
+        general_purpose::STANDARD,
+        general_purpose::STANDARD_NO_PAD,
+        general_purpose::URL_SAFE,
+        general_purpose::URL_SAFE_NO_PAD,
+    ]
+    .iter()
+    .find_map(|engine| {
+        let decoded = String::from_utf8(engine.decode(&compact).ok()?).ok()?;
+        let count = count_links(&decoded)?;
+        Some((Cow::Owned(decoded), count))
+    })
+}
+
+async fn install_link_group(
+    config: &mut Config,
+    links: &str,
+    expected: usize,
+) -> Result<(), String> {
+    // Only parse the bytes HGhub has already read. This provider has no fetchable URL.
+    let definition = serde_json::from_value(serde_json::json!({
+        "type": "http", "url": "about:blank"
+    }))
+    .expect("in-memory provider definition");
+    let provider = ProxyProvider::new(
+        LINK_GROUP,
+        &definition,
+        None,
+        config.general.ipv6,
+        true,
+        config.provider_dialer_registry.clone(),
+    )
+    .map_err(|_| "无法创建本地节点列表")?;
+    provider
+        .load_candidate_payload(links.as_bytes())
+        .await
+        .map_err(|_| "节点列表包含无效或当前内核不支持的链接")?;
+    let nodes = provider.proxies();
+    if nodes.len() != expected {
+        return Err(format!(
+            "节点列表有 {expected} 条链接，当前内核可读取 {} 条",
+            nodes.len()
+        ));
+    }
+    for node in &nodes {
+        if config
+            .proxies
+            .insert(node.name().into(), node.clone())
+            .is_some()
+        {
+            return Err("节点列表包含重复或保留的名称".into());
+        }
+    }
+    config.proxies.insert(
+        LINK_GROUP.into(),
+        Arc::new(SelectorGroup::new(LINK_GROUP, nodes)),
+    );
+    Ok(())
+}
 
 #[derive(Default)]
 struct Choices {
@@ -251,8 +344,20 @@ impl Engine {
     }
 
     pub(super) async fn build(profile: &Builtin) -> Result<Self, String> {
-        let raw = meow_config::parse_raw_yaml(&profile.yaml)
-            .map_err(|_| "无法读取 Clash/Mihomo YAML 配置")?;
+        let (raw, share_links) = match meow_config::parse_raw_yaml(&profile.contents) {
+            Ok(raw) => (raw, None),
+            Err(_) => {
+                let links = share_link_input(&profile.contents)
+                    .ok_or("无法读取代理配置，请选择 Clash/Mihomo YAML 或节点链接列表")?;
+                (
+                    RawConfig {
+                        mode: Some("global".into()),
+                        ..Default::default()
+                    },
+                    Some(links),
+                )
+            }
+        };
         if raw.proxy_providers.as_ref().is_some_and(|v| !v.is_empty())
             || raw.rule_providers.as_ref().is_some_and(|v| !v.is_empty())
         {
@@ -313,7 +418,7 @@ impl Engine {
             dns.store_fake_ip = Some(false);
             dns
         });
-        let groups = raw
+        let mut groups = raw
             .proxy_groups
             .as_ref()
             .into_iter()
@@ -347,9 +452,13 @@ impl Engine {
                 return Err("内置代理的 ECH 节点需要在 YAML 中提供 ECH 配置".into());
             }
         }
-        let config = meow_config::build_config(raw, None)
+        let mut config = meow_config::build_config(raw, None)
             .await
             .map_err(|_| "配置包含不支持的节点或规则，请检查配置")?;
+        if let Some((links, count)) = share_links {
+            install_link_group(&mut config, &links, count).await?;
+            groups.push(LINK_GROUP.into());
+        }
         let groups = groups
             .into_iter()
             .filter_map(|name| {

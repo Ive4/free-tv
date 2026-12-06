@@ -1417,6 +1417,7 @@ dependencies = [
  "md-5 0.10.6",
  "meow-common",
  "meow-config",
+ "meow-proxy",
  "meow-tunnel",
  "ndk-context",
  "once_cell",

@@ -32,7 +32,8 @@ pub const BUILTIN_AVAILABLE: bool = cfg!(all(feature = "builtin-proxy", any(targ
 pub(crate) struct Builtin {
     id: String,
     name: String,
-    yaml: String,
+    #[serde(rename = "yaml")]
+    contents: String,
     subscription: Option<String>,
     groups: Vec<Value>,
     nodes: BTreeMap<String, String>,
@@ -60,7 +61,7 @@ impl Builtin {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             name: self.name.clone(),
-            yaml: self.yaml.clone(),
+            contents: self.contents.clone(),
             subscription: self.subscription.clone(),
             groups: self.groups.clone(),
             nodes,
@@ -365,12 +366,12 @@ pub fn subscription() -> Option<String> {
     STATE.read().unwrap().config.profile.as_ref()?.subscription.clone()
 }
 
-pub async fn prepare(yaml: String, name: String, subscription: Option<String>) -> Result<Value, String> {
-    if yaml.len() > MAX_PROFILE_BYTES { return Err("代理配置超过 2 MiB".into()); }
+pub async fn prepare(contents: String, name: String, subscription: Option<String>) -> Result<Value, String> {
+    if contents.len() > MAX_PROFILE_BYTES { return Err("代理配置超过 2 MiB".into()); }
     #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
     {
         let mut draft = Builtin {
-            id: uuid::Uuid::new_v4().to_string(), name, yaml, subscription,
+            id: uuid::Uuid::new_v4().to_string(), name, contents, subscription,
             groups: Vec::new(), nodes: BTreeMap::new(), engine: Default::default(),
         };
         let engine = Box::pin(embedded::Engine::build(&draft)).await?;
@@ -382,7 +383,7 @@ pub async fn prepare(yaml: String, name: String, subscription: Option<String>) -
     }
     #[cfg(not(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android"))))]
     {
-        let _ = (yaml, name, subscription);
+        let _ = (contents, name, subscription);
         Err("当前平台未启用内置代理".into())
     }
 }

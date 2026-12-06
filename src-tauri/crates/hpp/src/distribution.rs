@@ -505,8 +505,8 @@ impl PluginManager {
             return Err(PluginError::new("NETWORK", format!("代理订阅下载失败：HTTP {}", result.json()["status"])));
         }
         let bytes = result.field("data").ok_or_else(|| PluginError::internal("代理订阅响应缺少内容"))?.bytes()?;
-        let yaml = String::from_utf8(bytes.to_vec()).map_err(|_| PluginError::invalid("代理订阅不是 UTF-8 YAML"))?;
-        crate::proxy::prepare(yaml, name, Some(url)).await.map_err(PluginError::invalid)
+        let contents = String::from_utf8(bytes.to_vec()).map_err(|_| PluginError::invalid("代理订阅不是 UTF-8 文本"))?;
+        crate::proxy::prepare(contents, name, Some(url)).await.map_err(PluginError::invalid)
     }
 
     pub(super) fn new_distribution_network(
