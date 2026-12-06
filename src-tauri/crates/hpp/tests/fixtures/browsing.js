@@ -30,6 +30,7 @@ export default function(hg) {
     search: {
       async search(args) {
         if (args.query === "slow") await new Promise(resolve => setTimeout(resolve, 600));
+        if (args.query === "empty" || (args.query === "empty-source" && meta.id.endsWith("-a"))) return { items: [], next: null };
         if (args.query === "partial" && meta.id.endsWith("-b")) throw new hg.PluginError("NETWORK", "虚构单源搜索失败");
         return page("search.search", args, "搜索" + args.query);
       },

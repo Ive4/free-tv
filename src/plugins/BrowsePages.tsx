@@ -247,8 +247,10 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
   }, [initialQuery]);
   useEffect(()=>{if(submitted)search(submitted);},[JSON.stringify(values)]);
   const hits=chosen.flatMap(p=>(pages[p.meta.id]?.items||[]).map(item=>({pluginId:p.meta.id,item}))),groups=mergeSearch(hits);
-  const visibleGroups=tab==="all"?groups:hits.filter(h=>h.pluginId===tab).map(h=>[h]);
-  const activeSources=tab==="all"?chosen:chosen.filter(p=>p.meta.id===tab);
+  const resultSources = chosen.filter(({ meta: { id } }) => busy[id] || pages[id]?.items.length);
+  const activeTab = chosen.length > 1 && !resultSources.some(plugin => plugin.meta.id === tab) ? "all" : tab;
+  const visibleGroups=activeTab==="all"?groups:hits.filter(h=>h.pluginId===activeTab).map(h=>[h]);
+  const activeSources=activeTab==="all"?chosen:chosen.filter(p=>p.meta.id===activeTab);
   const loading=activeSources.some(p=>busy[p.meta.id]);
   const submitting=query.trim()===submitted && chosen.some(p=>busy[p.meta.id]&&!pages[p.meta.id]);
   const popularSources = chosen.filter(plugin => trending[plugin.meta.id]?.length);
@@ -304,10 +306,10 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
             </li>)}</ul> : <p className="search-sources-hint">请在搜索范围中选择片源。</p>}
           </>}
       </aside></div>:<>
-        {chosen.length > 1 && <SourceStrip label="搜索结果来源" selectedId={tab}
-          items={[{ id: "all", label: "全部" }, ...chosen.map(plugin => {
+        {chosen.length > 1 && resultSources.length > 0 && <SourceStrip label="搜索结果来源" selectedId={activeTab}
+          items={[{ id: "all", label: "全部" }, ...resultSources.map(plugin => {
             const id = plugin.meta.id;
-            return { id, label: plugin.meta.name, detail: "· " + (busy[id] ? "加载中" : (pages[id]?.items.length ?? 0)) };
+            return { id, label: plugin.meta.name, detail: "· " + (busy[id] ? "加载中" : pages[id].items.length) };
           })]}
           onSelect={id => { setTab(id); setChoice(null); }}/>}
         <div className="refined-results-toolbar">
@@ -323,7 +325,7 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
         })}</Panel>:
           <SearchPosters viewMode={viewMode} groups={visibleGroups} plugins={searchSources} open={openGroup}/>}
         {!visibleGroups.length&&(loading?<div className="flex justify-center py-12"><div className="w-8 h-8 spinner" aria-label="正在搜索"/></div>:<div className="py-12 text-center text-mut"><ISearch size={26} className="mx-auto mb-3"/><p className="text-sm">没有找到相关内容</p><p className="text-xs text-dim mt-2">换个关键词或片源试试</p></div>)}
-        {activeSources.map(p=><section key={p.meta.id}><Notice error={errors[p.meta.id]||warnings[p.meta.id]||""}/>{errors[p.meta.id]&&<button className="text-primary text-xs py-3" onClick={()=>void load(p,submitted,epoch.current,failedCursors.current.get(p.meta.id))}>{tab==="all"?`重试 ${p.meta.name}`:"重试搜索"}</button>}{pages[p.meta.id]?.next&&<PageLoadMore next={pages[p.meta.id].next} busy={!!busy[p.meta.id]} error={errors[p.meta.id]||""} more={()=>void load(p,submitted,epoch.current,pages[p.meta.id].next||undefined)} label={`加载更多 · ${p.meta.name}`}/>}</section>)}
+        {activeSources.map(p=><section key={p.meta.id}><Notice error={errors[p.meta.id]||warnings[p.meta.id]||""}/>{errors[p.meta.id]&&<button className="text-primary text-xs py-3" onClick={()=>void load(p,submitted,epoch.current,failedCursors.current.get(p.meta.id))}>{activeTab==="all"?`重试 ${p.meta.name}`:"重试搜索"}</button>}{pages[p.meta.id]?.next&&<PageLoadMore next={pages[p.meta.id].next} busy={!!busy[p.meta.id]} error={errors[p.meta.id]||""} more={()=>void load(p,submitted,epoch.current,pages[p.meta.id].next||undefined)} label={`加载更多 · ${p.meta.name}`}/>}</section>)}
       </>}</div>
     </div>
   </div>;
