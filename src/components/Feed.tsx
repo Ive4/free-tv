@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useId, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setMobileOrientation } from "../orientation";
 import { isMobile } from "../environment";
 import { fmtTime } from "../format";
+import { playbackRates } from "../playbackRates";
 import { useStore } from "../store";
 import { PlaybackWindowActions } from "./DesktopChrome";
 import { Sheet } from "./ui";
@@ -11,7 +12,7 @@ import PlayerControls, { PlaybackButtons } from "./PlayerControls";
 import LoadingStatus from "./LoadingStatus";
 import PlaybackLock from "./PlaybackLock";
 import { registerBackHandler } from "../back";
-import { registerRemotePlayback, type PlaybackHandler } from "../remote/tvActions";
+import { registerRemotePlayback, type PlaybackHandler, type RemoteEpisode, type RemotePlayback } from "../remote/tvActions";
 import { useVerticalSwipe } from './useVerticalSwipe';
 import type { PreparedMedia } from "../plugins/client";
 import { IMore, IHeart, IHeartF, IPip, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
@@ -36,6 +37,18 @@ export interface FeedProps extends FeedPresentation {
   onPosition: (t: number, duration?: number) => void; onFailure: () => void;
   onPlaying?: () => void; onStopped?: () => void; onEnded?: () => void;
   onBuffer?: (seconds: number) => void; onWaiting?: () => void;
+  onRemoteAutoNext?: (enabled: boolean) => void;
+  onRemoteLibrary?: (kind: "favorite" | "track") => Promise<string>;
+  remoteEpisodes?: {
+    currentIndex?: number;
+    currentLabel: string;
+    items: RemoteEpisode[];
+    previous?: () => void;
+    next?: () => void;
+    select?: (index: number) => boolean;
+    jump?: (episode: number, season?: number) => boolean;
+    loadMore?: () => void;
+  };
 }
 
 function PlaybackLoading({ buffering = false }: { buffering?: boolean }) {
@@ -46,7 +59,7 @@ function PlaybackLoading({ buffering = false }: { buffering?: boolean }) {
 
 /** Restored from 5f88442 Feed: shared desktop chrome and mobile gestures.
  * Plugin adapters own metadata, sessions and persistence; this component owns presentation. */
-export default function Feed({media, position, active=true, live=false, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting,
+export default function Feed({media, position, active=true, live=false, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
  title="", author="", sourceName, onBeginPlayback, onChooseSource, poster:posterUrl, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
  playIntent=0, mode="full", onOpenDetail, panels={}, social, onPanelChange, onRemoteSources, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
   const store=useStore(), {muted,setMuted,volume,setVolume,isTv,desktopTvMode}=store;
@@ -76,12 +89,68 @@ const isTouch = isMobile && !isTv;
   }));
   const [controlsLocked, setControlsLocked] = useState(false);
   const [rate, setRate] = useState(1);
+  const [holdSpeed, setHoldSpeed] = useState(false);
+  const [speedLock, setSpeedLock] = useState(false);
+  const changeRate = (value: number) => {
+    setHoldSpeed(false);
+    setSpeedLock(false);
+    setRate(value);
+    videoRef.current?.rate(value);
+  };
+  const subtitles = media?.playback.subtitles?.filter(track => track.format === "vtt");
+  const chooseSubtitle = (index: number) => {
+    setSubtitle(index);
+    const element = videoRef.current?.el();
+    if (element) Array.from(element.textTracks).forEach((track, current) => { track.mode = current === index ? "showing" : "disabled"; });
+  };
   const [err, setErr] = useState("");
   /* 取播放地址失败后手动重试：递增即重新触发拉取 */
   const [panel, setPanel] = useState<SurfacePanel | null>(null);
+  const canControlEpisodes = active && !panel && !preparing && !controlsLocked;
+  const remoteCurrentIndex = remoteEpisodes?.currentIndex;
+  const remoteEpisodeLabel = remoteEpisodes?.currentLabel ?? "";
+  const remoteEpisodeItems = remoteEpisodes?.items;
+  const remotePrevious = !!(canControlEpisodes && remoteEpisodes?.previous);
+  const remoteNext = !!(canControlEpisodes && remoteEpisodes?.next);
+  const remoteSelectable = !!(canControlEpisodes && remoteEpisodes?.select);
+  const remoteMore = !!(canControlEpisodes && remoteEpisodes?.loadMore);
+  const remoteRate = active && !preparing ? rate : undefined;
+  const nowPlaying = useMemo<RemotePlayback | null>(() => remoteEpisodeItems && title ? {
+    id: crypto.randomUUID(), title, episodeLabel: remoteEpisodeLabel, currentIndex: remoteCurrentIndex,
+    previous: remotePrevious, next: remoteNext, selectable: remoteSelectable, more: remoteMore, rate: remoteRate, episodes: remoteEpisodeItems,
+  } : null, [title, remoteCurrentIndex, remoteEpisodeLabel, remoteEpisodeItems, remotePrevious, remoteNext, remoteSelectable, remoteMore, remoteRate]);
+  const remoteState = useRef<RemotePlayback | null>(null);
   const remotePlayback = useRef<PlaybackHandler>(() => "电视当前没有可操作的播放器。");
   useEffect(() => {
+    remoteState.current = nowPlaying;
     remotePlayback.current = async (action) => {
+      if (!active) return "电视当前没有可操作的视频。";
+      if (action.kind === "selectEpisode") {
+        return remoteSelectable && remoteEpisodes?.select?.(action.index) ? "已请求切换分集。" : "当前无法选择该分集。";
+      }
+      if (action.kind === "loadEpisodes") {
+        if (!remoteMore || !remoteEpisodes?.loadMore) return "当前没有更多可加载的分集。";
+        remoteEpisodes.loadMore();
+        return "正在加载更多分集。";
+      }
+      if (action.kind === "jumpEpisode") {
+        if (!remoteEpisodes || !panels.episodes || preparing || controlsLocked || (panel && panel !== "episodes")) return "电视当前无法选集。";
+        if (remoteEpisodes.jump?.(action.episode, action.season)) {
+          setPanel(null);
+          return "已请求切换分集。";
+        }
+        setPanel("episodes");
+        return "当前片源无法唯一匹配这一集，请在电视上选集。";
+      }
+      if (action.kind === "setAutoNext") {
+        if (!onRemoteAutoNext || preparing || !remoteEpisodes) return "电视当前没有可设置连播的分集。";
+        onRemoteAutoNext(action.enabled);
+        if (action.enabled && videoRef.current?.el()?.ended && remoteEpisodes.next) remoteEpisodes.next();
+        return action.enabled ? "本次观看已开启连播。" : "电视将在本集播完后停止。";
+      }
+      if (action.kind === "favorite" || action.kind === "track") {
+        return onRemoteLibrary?.(action.kind) ?? "电视当前没有可加入片库的作品。";
+      }
       const video = videoRef.current;
       const element = video?.el();
       if (!video || !element || element.readyState === 0) return "电视当前没有可操作的视频。";
@@ -94,11 +163,61 @@ const isTouch = isMobile && !isTv;
           catch { return "电视未能继续播放。"; }
           return "电视已继续播放。";
         case "seek":
+        case "seekTo":
+        case "restart":
+        case "skipIntro": {
           if (element.seekable.length === 0 || !Number.isFinite(element.duration)) return "当前视频不可调整进度。";
-          video.seek(element.currentTime + action.seconds);
-          return "已调整电视播放进度。";
+          let destination = 0;
+          if (action.kind === "seek") destination = element.currentTime + action.seconds;
+          if (action.kind === "seekTo") destination = action.seconds;
+          if (action.kind === "skipIntro") {
+            const intro = media?.playback.skip?.introEndSec;
+            if (typeof intro !== "number" || !Number.isFinite(intro) || intro <= 0 || intro >= element.duration) return "当前片源没有可用的片头标记。";
+            if (element.currentTime >= intro) return "电视已播过片头。";
+            destination = intro;
+          }
+          const seekable = element.seekable;
+          video.seek(Math.min(seekable.end(seekable.length - 1), Math.max(seekable.start(0), destination)));
+          if (action.kind === "restart") {
+            try { await element.play(); }
+            catch { return "已回到开头，电视未能继续播放。"; }
+            return "电视已从头播放。";
+          }
+          return action.kind === "skipIntro" ? "电视已跳过片头。" : `电视已跳到 ${fmtTime(element.currentTime)}。`;
+        }
+        case "setRate":
+          changeRate(action.rate);
+          return `电视已切到 ${action.rate}×。`;
+        case "setMuted":
+          setMuted(action.muted);
+          video.mute(action.muted);
+          return action.muted ? "电视已静音。" : "电视已开启声音。";
+        case "setSubtitle": {
+          if (action.mode === "off") {
+            chooseSubtitle(-1);
+            return "电视已关闭字幕。";
+          }
+          if (!subtitles?.length) return "当前视频没有可用字幕。";
+          const index = action.mode === "zh"
+            ? subtitles.findIndex(track => /^(?:zh|cmn|yue)(?:-|$)/iu.test(track.language ?? "") || /中文|简体|簡體|繁体|繁體|汉语|漢語|chinese/iu.test(track.label ?? ""))
+            : subtitle >= 0 && subtitle < subtitles.length ? subtitle : Math.max(0, subtitles.findIndex(track => track.default));
+          if (index < 0) return "当前视频没有中文字幕。";
+          chooseSubtitle(index);
+          return action.mode === "zh" ? "电视已打开中文字幕。" : "电视已打开字幕。";
+        }
+        case "playbackStatus":
+          if (action.query === "episode") {
+            const label = remoteEpisodeLabel || episodeLabel;
+            const name = title ? `「${title}」` : "当前视频";
+            return `电视正在观看${name}${label ? ` · ${label}` : ""}，进度 ${fmtTime(element.currentTime)}。`;
+          }
+          return Number.isFinite(element.duration) && element.duration > 0
+            ? `电视当前视频还剩 ${fmtTime(element.duration - element.currentTime)}。` : "当前视频没有固定的结束时间。";
         case "episode": {
-          const change = action.direction === "next" ? onNextEpisode : onPreviousEpisode;
+          const next = action.direction === "next";
+          const change = action.playback
+            ? (next ? remoteNext && remoteEpisodes?.next : remotePrevious && remoteEpisodes?.previous)
+            : (next ? onNextEpisode : onPreviousEpisode);
           if (!change || panel) return "当前无法切换分集。";
           change();
           return "已请求切换分集。";
@@ -115,9 +234,10 @@ const isTouch = isMobile && !isTv;
       }
     };
   });
+  const remoteRegistered = (isTv || desktopTvMode) && !!media && (active || !!nowPlaying);
   useEffect(() => {
-    if ((isTv || desktopTvMode) && active && media) return registerRemotePlayback(action => remotePlayback.current(action));
-  }, [active, media, isTv, desktopTvMode]);
+    if (remoteRegistered) return registerRemotePlayback(action => remotePlayback.current(action), () => remoteState.current);
+  }, [remoteRegistered]);
   const panelTitle = useId();
   useEffect(() => { if (panel && panel !== "more") onPanelChange?.(panel); }, [panel, onPanelChange]);
   const resumeAfterOverlay = useRef(false);
@@ -168,8 +288,6 @@ const isTouch = isMobile && !isTv;
   const [fullscreen, setFullscreen] = useState(false);
 
   /* —— 移动端手势 & 竖屏横片缩放 —— */
-  const [holdSpeed, setHoldSpeed] = useState(false);
-  const [speedLock, setSpeedLock] = useState(false);
   const [lockArmed, setLockArmed] = useState(false);
   const holdRef = useRef(false);
   const lockArmedRef = useRef(false);
@@ -299,14 +417,14 @@ const isTouch = isMobile && !isTv;
         {panels.playback && <button onClick={()=>setPanel("playback")}><ISettings size={22}/>画质与线路</button>}
         {panels.comments && <button onClick={()=>setPanel("comments")}><ICommentF size={22}/>评论</button>}
       </div>
-      <label>播放速度<select aria-label="播放速度" value={rate} onChange={e=>setRate(Number(e.target.value))}>{[.5,.75,1,1.25,1.5,2].map(v=><option key={v} value={v}>{v}×{v===1?" · 正常":""}</option>)}</select></label>
+      <label>播放速度<select aria-label="播放速度" value={rate} onChange={e=>changeRate(Number(e.target.value))}>{playbackRates.map(v=><option key={v} value={v}>{v}×{v===1?" · 正常":""}</option>)}</select></label>
       <label>音量<input aria-label="音量" type="range" min="0" max="1" step=".01" value={muted?0:volume} onChange={e=>{setMuted(false);setVolume(Number(e.target.value));}}/></label>
       {!isTv && <><button onClick={()=>{setPanel(null);void togglePip();}}><IPip size={19}/>画中画</button>
       <button onClick={()=>{setPanel(null);lockControls();}}><ILockF size={18}/>锁定播放控制</button></>}
       <details><summary>操作说明</summary><p>{isTv ? "方向键移动 · 确认键选择 · 确认进度条后用左右键快退或快进" : isDesktop ? "空格 播放/暂停 · ← → 快退/快进 · M 静音 · F 全屏 · E 选集" : "单击显示/隐藏控制 · 双击播放/暂停 · 横滑调整进度 · 长按临时倍速 · 双指缩放画面"}</p></details>
       {onBack&&<button onClick={onBack}><IBack size={19}/>退出播放</button>}
     </div> : panels[panel]}
-    {panel==="playback"&&media?.playback.subtitles?.some(t=>t.format==="vtt")&&<label className="flex flex-col gap-2 mt-4">字幕<select aria-label="字幕" value={subtitle} onChange={e=>{const n=Number(e.target.value);setSubtitle(n);const v=videoRef.current?.el();if(v)Array.from(v.textTracks).forEach((t,i)=>{t.mode=i===n?"showing":"disabled";});}}><option value={-1}>字幕关闭</option>{media.playback.subtitles.filter(t=>t.format==="vtt").map((t,i)=><option key={t.url} value={i}>{t.label||t.language||`字幕 ${i+1}`}</option>)}</select></label>}
+    {panel==="playback"&&!!subtitles?.length&&<label className="flex flex-col gap-2 mt-4">字幕<select aria-label="字幕" value={subtitle} onChange={e=>chooseSubtitle(Number(e.target.value))}><option value={-1}>字幕关闭</option>{subtitles.map((t,i)=><option key={t.url} value={i}>{t.label||t.language||`字幕 ${i+1}`}</option>)}</select></label>}
   </div></>;
   /* —— 双指捏合缩放 & 平移（Pinch-to-Zoom & Pan） —— */
   const cancelSingleGesture = () => {
@@ -895,7 +1013,7 @@ const isTouch = isMobile && !isTv;
           seekPreviewMedia={media && isDesktop && !isTv && !live ? media : undefined}
           seekPreviewReady={!waiting}
           onSeek={(t, source) => { videoRef.current?.seek(t, source); setTime(t); }}
-          onRate={(r) => { setRate(r); videoRef.current?.rate(r); }}
+          onRate={changeRate}
           onMute={() => setMuted((m) => !m)}
           onVolume={(v) => setVolume(v)}
           favorite={favorite} onFavorite={onFavorite}

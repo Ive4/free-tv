@@ -7,7 +7,7 @@ export interface AppRemotePage {
   name: string;
   smartCommands: boolean;
   speechEnabled: boolean;
-  request(path: string, body?: RemoteRequest): Promise<unknown>;
+  request(path: string, body?: RemoteRequest, playbackId?: string, episodePage?: number): Promise<unknown>;
   listPlugins(): Promise<{ id: string; name: string; version: string }[]>;
   parseIntent(input: string): SmartAction | null;
   voice(): Promise<string | null>;

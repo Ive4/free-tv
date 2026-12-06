@@ -2,24 +2,50 @@ import type { SmartAction } from "./intent";
 import type { ImportPreview } from "../plugins/PluginDistribution";
 
 export type TvDirection = "up" | "down" | "left" | "right";
-export type TvAction = SmartAction
+export type TvAction = Extract<SmartAction, { kind: "search" | "resumeHistory" }> | PlaybackAction
   | { kind: "move"; direction: TvDirection }
   | { kind: "confirm" | "back" }
   | { kind: "fill"; field: string; value: string; public: boolean }
   | { kind: "prepareImport"; locations: string[]; public: boolean }
   | { kind: "reviewPlugins"; preview: ImportPreview };
 
-export type PlaybackAction = Exclude<SmartAction, { kind: "search" }>;
+export type PlaybackAction = Exclude<SmartAction, { kind: "search" | "resumeHistory" | "episode" | "setRate" }>
+  | (Extract<SmartAction, { kind: "episode" | "setRate" }> & { playback?: string })
+  | { kind: "selectEpisode"; playback: string; index: number }
+  | { kind: "loadEpisodes"; playback: string };
 export type PlaybackHandler = (action: PlaybackAction) => string | Promise<string>;
 
-let playbackHandler: PlaybackHandler | undefined;
-export function registerRemotePlayback(handler: PlaybackHandler) {
-  playbackHandler = handler;
-  return () => { if (playbackHandler === handler) playbackHandler = undefined; };
+export type RemoteEpisode = { index: number; label: string; locked: boolean };
+export type RemotePlayback = {
+  id: string;
+  title: string;
+  episodeLabel: string;
+  currentIndex?: number;
+  previous: boolean;
+  next: boolean;
+  selectable: boolean;
+  more: boolean;
+  rate?: number;
+  episodes: RemoteEpisode[];
+};
+
+let playback: { execute: PlaybackHandler; read: () => RemotePlayback | null } | undefined;
+export function registerRemotePlayback(execute: PlaybackHandler, read: () => RemotePlayback | null) {
+  const registration = { execute, read };
+  playback = registration;
+  return () => { if (playback === registration) playback = undefined; };
+}
+
+export function currentRemotePlayback() {
+  if (document.querySelector("[data-tv-modal][data-tv-local]")) return null;
+  return playback?.read() ?? null;
 }
 
 export function remotePlayback(action: PlaybackAction) {
-  return playbackHandler?.(action) ?? "电视当前没有可操作的播放器。";
+  if ("playback" in action && action.playback && currentRemotePlayback()?.id !== action.playback) {
+    return "电视正在播放的内容已变化，请重新选择。";
+  }
+  return playback?.execute(action) ?? "电视当前没有可操作的播放器。";
 }
 
 export const tvTextInputs = "textarea, input:not([type]), input:is([type=text], [type=search], [type=url], [type=email], [type=password], [type=number], [type=tel])";

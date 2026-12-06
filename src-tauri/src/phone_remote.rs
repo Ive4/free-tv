@@ -106,7 +106,7 @@ pub enum PhoneCommand {
     Rename { id: String, remark: String },
     Forget { id: String, local_only: bool },
     LoadPage,
-    State,
+    State { playback: Option<Uuid>, page: Option<usize> },
     Action { id: u32, action: Action },
     TransferPlugins { id: u32, ids: Vec<String> },
     Disconnect,
@@ -741,12 +741,22 @@ impl PhoneRemote {
                     "speechEnabled": !profile.voice_disabled,
                 }))
             }
-            PhoneCommand::State | PhoneCommand::Action { .. } | PhoneCommand::TransferPlugins { .. } => {
+            PhoneCommand::State { .. } | PhoneCommand::Action { .. } | PhoneCommand::TransferPlugins { .. } => {
                 let session = client
                     .session
                     .as_ref()
                     .ok_or_else(|| error("disconnected", "请先连接电视。"))?;
                 let result = match command {
+                    PhoneCommand::State { playback, page } => {
+                        let mut path = "/v1/state".to_owned();
+                        if let Some(id) = playback {
+                            path.push_str(&format!("?playback={id}"));
+                            if let Some(page) = page {
+                                path.push_str(&format!("&page={page}"));
+                            }
+                        }
+                        session.request(&path, None).await
+                    }
                     PhoneCommand::Action { id, action } => {
                         session
                             .request("/v1/action", Some(json!({"id":id,"action":action})))
@@ -756,7 +766,7 @@ impl PhoneRemote {
                         let plugins = app.export_plugins(ids).await?;
                         session.request("/v1/plugin-transfer", Some(json!({"id":id,"plugins":plugins}))).await
                     }
-                    _ => session.request("/v1/state", None).await,
+                    _ => unreachable!(),
                 };
                 if matches!(&result, Err(err) if err.code == "offline") {
                     client.drop_unreachable_session();

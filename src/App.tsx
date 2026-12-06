@@ -17,6 +17,7 @@ import LivePage from "./plugins/LivePage";
 import ArticlePage, { ArticleList } from "./plugins/ArticlePage";
 import FeedPage from "./plugins/FeedPage";
 import type { SourceStart } from "./plugins/sourceMatching";
+import { normalizedTitle } from "./plugins/searchModel";
 import { pendingUpdates } from "./plugins/updateClient";
 import "./plugins/plugins.css";
 import "./plugins/shell.css";
@@ -79,6 +80,26 @@ function Application() {
         if (top?.kind === "remoteSearch") app.replace(page);
         else app.push(page);
         return "电视已接受搜索。";
+      }
+      case "resumeHistory": {
+        if (document.querySelector("[data-tv-modal][data-tv-local]")) return "请在电视上完成当前操作后再发送。";
+        const title = action.title === undefined ? undefined : normalizedTitle(action.title);
+        const history = host.library.flatMap(entry => {
+          const progress = entry.lastProgress;
+          const source = host.sources.find(source => source.meta.id === entry.pluginId);
+          return progress && source && (host.prefs.mature || !source.meta.mature) &&
+            (title === undefined || normalizedTitle(entry.item.title) === title) ? [{ entry, progress }] : [];
+        }).sort((a, b) => b.progress.at - a.progress.at);
+        if (title !== undefined && history.length > 1) return "找到多个同名观看记录，请在电视历史中选择来源。";
+        const match = history[0];
+        if (!match) return "没有找到可续播的本地观看记录。";
+        const { entry, progress: { playlistId, episodeId } } = match;
+        const page = { kind: "media", pluginId: entry.pluginId, mediaId: entry.mediaId, start: { playlistId, episodeId } } as const;
+        if (top?.kind === "media") {
+          await remotePlayback({ kind: "pause" });
+          app.replace(page);
+        } else app.push(page);
+        return `电视正在续播「${entry.item.title}」。`;
       }
       default: return remotePlayback(action);
     }

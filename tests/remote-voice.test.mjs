@@ -7,6 +7,7 @@ import { createServer } from "vite";
 test("phone remote voice", async t => {
   const vite = await createServer({
     server: { host: "127.0.0.1", port: 0, strictPort: false },
+    optimizeDeps: { noDiscovery: true, include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"] },
     plugins: [{
       name: "phone-voice-fixture",
       resolveId(id) { if (id === "virtual:phone-voice") return "\0" + id; },
@@ -65,7 +66,12 @@ test("phone remote voice", async t => {
           case "voiceStop": fixture.finish({ text: fixture.final }); break;
           case "voiceCancel": fixture.finish({ text: "" }); break;
           case "action": fixture.actions.push(command.action); return Promise.resolve({ message: "已发送" });
-          case "state": return Promise.resolve({ field: fixture.field ?? null });
+          case "state": return Promise.resolve({
+            field: fixture.field ?? null,
+            ...(fixture.playback && command.playback === fixture.playback.id ? {} : {
+              playback: fixture.playback && command.page === 1 ? fixture.playbackPageTwo : fixture.playback,
+            }),
+          });
         }
         return Promise.resolve();
       } };
@@ -80,6 +86,52 @@ test("phone remote voice", async t => {
     await page.getByRole("button", { name: "连接", exact: true }).click().catch(error => {
       if (pageErrors.length) throw new Error(pageErrors.join("\n"), { cause: error });
       throw error;
+    });
+    await t.test("the paired phone shows playback and selects a television episode", async () => {
+      const playing = page.getByRole("region", { name: "正在播放" });
+      const playback = {
+        id: "ba24eb95-2550-4b2e-83d4-196b8c22ccaa", title: "虚构剧集", episodeLabel: "第 1 集",
+        currentIndex: 1, previous: false, next: true, selectable: true, more: true, page: 0, pageSize: 50, total: 52,
+        rate: 1, rates: [0.5, 0.75, 1, 1.25, 1.5, 2],
+        episodes: [{ index: 1, label: "第 1 集", locked: false }, { index: 2, label: "第 2 集", locked: true }, { index: 5, label: "第 5 集", locked: false }],
+      };
+      assert.equal(await playing.count(), 0);
+      await page.evaluate(value => { window.fixture.playback = value; }, playback);
+      await playing.getByRole("heading", { name: playback.title }).waitFor({ timeout: 3500 });
+      assert(await playing.getByRole("button", { name: "上一集" }).isDisabled());
+      const speed = playing.getByRole("combobox", { name: "播放速度" });
+      assert.equal(await speed.inputValue(), "1");
+      await speed.selectOption("1.5");
+      await page.waitForFunction(() => window.fixture.actions.length > 0);
+      assert.deepEqual(await page.evaluate(() => window.fixture.actions.at(-1)), { kind: "setRate", rate: 1.5, playback: playback.id });
+
+      async function choose(name, action) {
+        const count = await page.evaluate(() => window.fixture.actions.length);
+        await playing.getByRole("button", { name, exact: true }).click();
+        await page.waitForFunction(length => window.fixture.actions.length > length, count);
+        assert.deepEqual(await page.evaluate(() => window.fixture.actions.at(-1)), action);
+      }
+
+      await choose("下一集", { kind: "episode", direction: "next", playback: playback.id });
+      await playing.getByRole("button", { name: "选集", exact: true }).click();
+      assert.equal(await playing.getByRole("button", { name: "第 1 集" }).getAttribute("aria-current"), "true");
+      assert(await playing.getByRole("button", { name: "第 2 集" }).isDisabled());
+      await choose("第 5 集", { kind: "selectEpisode", index: 5, playback: playback.id });
+
+      const next = { ...playback, id: "8492a21b-dad5-455d-86fe-51ccd70b4294", episodeLabel: "第 5 集", currentIndex: 5, previous: true, next: false, rate: 1.5 };
+      await page.evaluate(value => {
+        window.fixture.playback = value;
+        window.fixture.playbackPageTwo = { ...value, page: 1, episodes: [{ index: 51, label: "第 51 集", locked: false }] };
+      }, next);
+      await playing.locator('button[aria-current="true"]').filter({ hasText: "第 5 集" }).waitFor({ timeout: 3500 });
+      assert.equal(await speed.inputValue(), "1.5");
+      assert(await playing.getByRole("button", { name: "下一集" }).isDisabled());
+      await choose("上一集", { kind: "episode", direction: "previous", playback: next.id });
+      await playing.getByRole("combobox", { name: "分集范围" }).selectOption("1");
+      await choose("第 51 集", { kind: "selectEpisode", index: 51, playback: next.id });
+      await choose("加载更多分集", { kind: "loadEpisodes", playback: next.id });
+      await page.evaluate(() => { window.fixture.playback = null; window.fixture.actions = []; });
+      await playing.waitFor({ state: "hidden", timeout: 3500 });
     });
     const voice = page.getByRole("button", { name: "语音", exact: true });
     await voice.waitFor();

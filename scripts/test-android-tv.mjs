@@ -73,7 +73,7 @@ async function assertCoverFocus(button, coverSelector) {
   }, coverSelector), [true, "none", "solid", "-3px"]);
 }
 
-export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, root, report }) {
+export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, root, report, voiceOnly = false }) {
   const page = await browser.newPage({ userAgent: androidAgent + " HGhubTV", viewport: { width: 1280, height: 720 } });
   await connectPage(page);
   await page.addInitScript(() => {
@@ -120,6 +120,12 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
     const bridge = window.__TAURI_INTERNALS__;
     const invoke = bridge.invoke.bind(bridge);
     let generation = 0;
+    let pending = null;
+    let finishPlaybackAction;
+    window.sendRemotePlaybackAction = action => new Promise(resolve => {
+      pending = { ticket: crypto.randomUUID(), action };
+      finishPlaybackAction = resolve;
+    });
     bridge.invoke = (command, args) => {
       if (command === "hpp_manage" && args.action === "cache.state") {
         return Promise.resolve(cache);
@@ -135,7 +141,16 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
         return Promise.resolve();
       }
       if (command === "tv_remote_devices") return Promise.resolve([]);
-      if (command === "tv_remote_poll") return Promise.resolve({ connection: null, approval: null, phones: [], pending: null });
+      if (command === "tv_remote_poll") {
+        if (args.playback) window.testTvPlayback = args.playback.current;
+        const reply = { connection: null, approval: null, phones: [], pending, playbackId: window.testTvPlayback?.id ?? null };
+        pending = null;
+        return Promise.resolve(reply);
+      }
+      if (command === "tv_remote_finish") {
+        finishPlaybackAction(args.message);
+        return Promise.resolve();
+      }
       if (command === "tv_remote_code") {
         if (!args.visible) {
           delete document.documentElement.dataset.testPairCode;
@@ -187,6 +202,11 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await remoteDialog.getByRole("button", { name: "关闭", exact: true }).click();
   await page.waitForFunction(() => !document.documentElement.dataset.testPairCode, undefined, { timeout: 4000 });
   await remote.getByText("已关闭", { exact: true }).waitFor();
+
+  await remote.click();
+  await remoteSwitch.click();
+  await remoteDialog.getByRole("switch", { name: "允许手机遥控", checked: true }).waitFor();
+  await remoteDialog.getByRole("button", { name: "关闭", exact: true }).click();
 
   const code = (await readFile(join(root, "tests/fixtures/plugin-local.js"), "utf8")).replaceAll("__FIXTURE_BASE__", base);
   assert((await dispatch({ action: "import", params: { code } })).ok);
@@ -325,12 +345,108 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await press("Escape");
   await focused(episodes);
   await press("Enter");
+  const previousSource = await player.locator("video").evaluate(element => element.currentSrc);
   await panel.getByRole("button", { name: "HLS 清单", exact: true }).focus();
   await press("Enter");
   await player.locator(".hg-watch-title").getByText(/HLS 清单/).waitFor();
-  await page.waitForFunction(() => document.querySelector(".mode-full video")?.currentTime > 0.2);
+  await page.waitForFunction(previous => {
+    const video = document.querySelector(".mode-full video");
+    return video?.currentSrc && video.currentSrc !== previous && video.currentTime > 0.2;
+  }, previousSource);
   if (await panel.isVisible()) await press("Escape");
+  const currentPlayback = async label => {
+    const state = await page.waitForFunction(text => window.testTvPlayback?.selectable && window.testTvPlayback.episodeLabel.includes(text) && window.testTvPlayback, label, { timeout: 8000 }).catch(async cause => {
+      const detail = await page.evaluate(() => ({
+        playback: window.testTvPlayback && { episode: window.testTvPlayback.episodeLabel, selectable: window.testTvPlayback.selectable },
+        panel: document.querySelector('.mode-full [role="dialog"]')?.textContent?.trim().slice(0, 60),
+        playing: !!document.querySelector(".mode-full video")?.currentSrc,
+      }));
+      throw new Error(`Waiting for ${label}: ${JSON.stringify(detail)}`, { cause });
+    });
+    const playback = await state.jsonValue();
+    await state.dispose();
+    return playback;
+  };
+  const hls = await currentPlayback("HLS 清单");
+  assert(hls.previous);
+  const ordinary = hls.episodes.find(episode => episode.label.includes("普通视频"));
+  assert(ordinary);
+  const sendPlayback = action => page.evaluate(value => window.sendRemotePlaybackAction(value), action);
+  assert.match(await sendPlayback({ kind: "selectEpisode", playback: hls.id, index: ordinary.index }), /切换分集/);
+  await player.locator(".hg-watch-title").getByText(/普通视频/).waitFor();
+  const updated = await currentPlayback("普通视频");
+  assert.notEqual(updated.id, hls.id);
+  assert.match(await sendPlayback({ kind: "episode", direction: "next", playback: hls.id }), /内容已变化/);
+  await page.waitForFunction(() => document.querySelector(".mode-full video")?.readyState > 0);
+  assert.match(await sendPlayback({ kind: "episode", direction: "next", playback: updated.id }), /切换分集/);
+  await currentPlayback("HLS 清单");
+  report.passed.push("TV publishes current episodes, selects the requested episode, rejects stale controls, and advances playback");
+  if (voiceOnly) {
+    const video = player.locator("video");
+    const tvAction = async (action, expected) => assert.match(await sendPlayback(action), expected);
+    await tvAction({ kind: "jumpEpisode", season: 1, episode: 1 }, /切换分集/);
+    await currentPlayback("普通视频");
+    await page.waitForFunction(() => document.querySelector(".mode-full video")?.seekable.length > 0);
+    await tvAction({ kind: "pause" }, /暂停/);
+    await tvAction({ kind: "seekTo", seconds: 2 }, /0:02/);
+    await tvAction({ kind: "seek", seconds: -1 }, /0:01/);
+    await tvAction({ kind: "seekTo", seconds: 0 }, /0:00/);
+    await tvAction({ kind: "skipIntro" }, /跳过片头/);
+    assert.equal(await video.evaluate(element => element.currentTime), 1);
+    await tvAction({ kind: "skipIntro" }, /已播过片头/);
+    await tvAction({ kind: "playbackStatus", query: "episode" }, /普通视频/);
+    await tvAction({ kind: "playbackStatus", query: "remaining" }, /还剩 0:0[45]/);
+    await tvAction({ kind: "setRate", rate: 1.5 }, /1\.5×/);
+    assert.equal(await video.evaluate(element => element.playbackRate), 1.5);
+    await page.waitForFunction(() => window.testTvPlayback?.rate === 1.5);
+    const rateState = await currentPlayback("普通视频");
+    assert.equal(rateState.rate, 1.5);
+    await tvAction({ kind: "setRate", rate: 1, playback: rateState.id }, /1×/);
+    assert.equal(await video.evaluate(element => element.playbackRate), 1);
+    await tvAction({ kind: "setMuted", muted: true }, /静音/);
+    assert.equal(await video.evaluate(element => element.muted), true);
+    await tvAction({ kind: "setMuted", muted: false }, /开启声音/);
+    assert.equal(await video.evaluate(element => element.muted), false);
+    await tvAction({ kind: "setSubtitle", mode: "zh" }, /中文字幕/);
+    assert.equal(await video.evaluate(element => Array.from(element.textTracks).find(track => track.language === "zh-Hans")?.mode), "showing");
+    await tvAction({ kind: "setSubtitle", mode: "off" }, /关闭字幕/);
+    assert.equal(await video.evaluate(element => Array.from(element.textTracks).some(track => track.mode === "showing")), false);
+    await tvAction({ kind: "favorite" }, /本地收藏/);
+    await tvAction({ kind: "favorite" }, /本地收藏/);
+    await tvAction({ kind: "track" }, /本地追更/);
+    const owned = (await dispatch({ action: "library.list" })).value.find(entry => entry.pluginId === "fixture.local" && entry.mediaId === "one");
+    assert(owned?.favorite && owned.tracking);
+    await tvAction({ kind: "jumpEpisode", season: 9, episode: 1 }, /请在电视上选集/);
+    await panel.waitFor();
+    await press("Escape");
+    await tvAction({ kind: "restart" }, /从头播放/);
+    await tvAction({ kind: "setAutoNext", enabled: true }, /开启连播/);
+    await tvAction({ kind: "setAutoNext", enabled: false }, /本集播完后停止/);
+    await tvAction({ kind: "seekTo", seconds: 6 }, /已跳到/);
+    await page.waitForFunction(() => document.querySelector(".mode-full video")?.ended);
+    await currentPlayback("普通视频");
+    await tvAction({ kind: "setAutoNext", enabled: true }, /开启连播/);
+    const resumed = await currentPlayback("HLS 清单");
+    await press("Escape");
+    await page.waitForFunction(() => window.testTvPlayback === null);
+    const saved = await dispatch({ action: "library.progress.set", params: {
+      pluginId: "fixture.local", mediaId: "one", playlistId: "main", episodeId: "hls", positionSec: 2, durationSec: 6,
+    } });
+    assert(saved.ok);
+    await page.evaluate(() => window.dispatchEvent(new Event("hpp.changed")));
+    await tvAction({ kind: "resumeHistory", title: resumed.title }, /正在续播/);
+    await currentPlayback("HLS 清单");
+    await page.waitForFunction(() => document.querySelector(".mode-full video")?.currentTime >= 1.9);
+    await press("Escape");
+    await page.waitForFunction(() => window.testTvPlayback === null);
+    await tvAction({ kind: "resumeHistory" }, /正在续播/);
+    await currentPlayback("HLS 清单");
+    report.passed.push("TV voice actions select exact episodes, seek and restart, skip a marked intro, set speed and subtitles, report playback, save to the local library, stop and resume autoplay, and resume saved history");
+    await page.close();
+    return;
+  }
   await press("Escape");
+  await page.waitForFunction(() => window.testTvPlayback === null);
   await focused(work);
 
   const item = { id: "one", title: "合成影像 · HGhub", cover: `${base}/cover.svg` };

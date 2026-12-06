@@ -132,6 +132,33 @@ fn browser_fill_requires_public_content_and_keeps_the_original_text() {
 }
 
 #[test]
+fn voice_actions_are_app_only_and_keep_omitted_playback_arguments() {
+    use super::tv_remote::validate_action;
+    use serde_json::{json, Value};
+
+    for input in [
+        json!({"kind":"resumeHistory"}),
+        json!({"kind":"jumpEpisode","episode":8.0}),
+        json!({"kind":"seekTo","seconds":0}),
+        json!({"kind":"setRate","rate":1.5}),
+        json!({"kind":"setSubtitle","mode":"zh"}),
+        json!({"kind":"skipIntro"}),
+        json!({"kind":"setAutoNext","enabled":false}),
+        json!({"kind":"playbackStatus","query":"remaining"}),
+        json!({"kind":"favorite"}),
+        json!({"kind":"track"}),
+    ] {
+        let action: Action = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(validate_action(&action, true), Ok(()));
+        assert_eq!(validate_action(&action, false), Err(RemoteError::Unsupported));
+        let output: Value = serde_json::to_value(&action).unwrap();
+        assert_eq!(output, input);
+    }
+    let unsupported = Action::SetRate { rate: 3.0, playback: None };
+    assert_eq!(validate_action(&unsupported, true), Err(RemoteError::Invalid));
+}
+
+#[test]
 fn takeover_consent_cannot_disconnect_a_later_session() {
     let now = Instant::now();
     let mut remote = RemoteSessions::default();

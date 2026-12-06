@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { registerBackHandler } from "../back";
-import { activeRemoteField, type TvAction } from "./tvActions";
+import { activeRemoteField, currentRemotePlayback, type TvAction } from "./tvActions";
 import "./tv-remote.css";
 
 type PairCode = { svg: string; validForMs: number };
@@ -10,7 +10,7 @@ type Connection = Peer & { id: string; startedAt: number };
 type Approval = { id: string; name: string; shortId: string; code: string };
 type Phone = { id: string; name: string; blocked: boolean; changedAt: number; lastConnectedAt: number | null };
 type TvStatus = { connection: Connection | null; approval: Approval | null; phones: Phone[] };
-type Poll = TvStatus & { pending: { ticket: string; action: TvAction } | null };
+type Poll = TvStatus & { playbackId: string | null; pending: { ticket: string; action: TvAction } | null };
 const emptyStatus: TvStatus = { connection: null, approval: null, phones: [] };
 const remotePreference = "hghub.tvRemoteEnabled";
 
@@ -40,14 +40,18 @@ export function useTvRemote(isTv: boolean, execute: (action: TvAction) => string
     if (!isTv || !enabled) return;
     let disposed = false;
     let timer: number;
+    let publishedPlayback: string | null = null;
     async function poll() {
       try {
         const target = activeRemoteField();
+        const current = currentRemotePlayback();
         const result = await invoke<Poll>("tv_remote_poll", {
           field: target ? { id: target.id, label: target.label, appOnly: target.appOnly } : null,
+          playback: (current?.id ?? null) === publishedPlayback ? null : { current },
         });
         if (disposed) return;
-        const { pending, ...details } = result;
+        const { pending, playbackId, ...details } = result;
+        publishedPlayback = playbackId ?? null;
         setStatus(current => JSON.stringify(current) === JSON.stringify(details) ? current : details);
         setError("");
         if (pending) {

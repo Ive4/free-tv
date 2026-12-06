@@ -10,12 +10,17 @@ const SESSION_IDLE: Duration = Duration::from_secs(45);
 const ACTION_TTL: Duration = Duration::from_secs(5);
 const HISTORY_LIMIT: usize = 32;
 pub const PLUGIN_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
+pub const PLAYBACK_RATES: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
     Search {
         query: String,
+    },
+    ResumeHistory {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     Fill {
         field: String,
@@ -40,11 +45,49 @@ pub enum Action {
     Seek {
         seconds: i32,
     },
+    SeekTo { seconds: u32 },
+    Restart,
     Episode {
         direction: EpisodeDirection,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        playback: Option<Uuid>,
     },
+    SelectEpisode { playback: Uuid, index: u32 },
+    JumpEpisode {
+        episode: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        season: Option<u32>,
+    },
+    LoadEpisodes { playback: Uuid },
     Episodes,
     Sources,
+    SetRate {
+        rate: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        playback: Option<Uuid>,
+    },
+    SetMuted { muted: bool },
+    SetSubtitle { mode: SubtitleChoice },
+    SkipIntro,
+    SetAutoNext { enabled: bool },
+    PlaybackStatus { query: PlaybackQuery },
+    Favorite,
+    Track,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SubtitleChoice {
+    Off,
+    On,
+    Zh,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybackQuery {
+    Episode,
+    Remaining,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -133,12 +176,38 @@ pub fn validate_action(action: &Action, encrypted: bool) -> Result<(), RemoteErr
         }
         Action::Pause
         | Action::Resume
+        | Action::SeekTo { .. }
+        | Action::Restart
         | Action::Episode { .. }
+        | Action::LoadEpisodes { .. }
         | Action::Episodes
         | Action::Sources
+        | Action::SetMuted { .. }
+        | Action::SetSubtitle { .. }
+        | Action::SkipIntro
+        | Action::SetAutoNext { .. }
+        | Action::PlaybackStatus { .. }
+        | Action::Favorite
+        | Action::Track
             if encrypted =>
         {
             Ok(())
+        }
+        Action::SelectEpisode { index, .. } if encrypted => {
+            if *index > 0 { Ok(()) } else { Err(RemoteError::Invalid) }
+        }
+        Action::ResumeHistory { title } if encrypted => {
+            if title.as_ref().is_none_or(|title| !title.trim().is_empty() && title.len() <= 1024) {
+                Ok(())
+            } else {
+                Err(RemoteError::Invalid)
+            }
+        }
+        Action::JumpEpisode { episode, .. } if encrypted => {
+            if episode.is_finite() && *episode >= 0.0 { Ok(()) } else { Err(RemoteError::Invalid) }
+        }
+        Action::SetRate { rate, .. } if encrypted => {
+            if PLAYBACK_RATES.contains(rate) { Ok(()) } else { Err(RemoteError::Invalid) }
         }
         Action::Search { .. } | Action::Fill { .. } => Err(RemoteError::Invalid),
         _ => Err(RemoteError::Unsupported),

@@ -36,7 +36,7 @@ p { margin: 0; color: var(--muted); font-size: .875rem; line-height: 1.5; overfl
 #connect { margin-top: 1rem; }
 #takeover { display: grid; gap: .75rem; margin-top: 1rem; }
 #takeover h2 { font-size: 1.125rem; margin: 0; }
-button, input, textarea {
+button, input, textarea, select {
   font: inherit;
   color: inherit;
   background: var(--input);
@@ -55,13 +55,44 @@ button.primary {
   box-shadow: var(--hg-button-rim, var(--button-rim));
   font-weight: 650;
 }
-button:focus-visible, input[type=checkbox]:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+button:focus-visible, input[type=checkbox]:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 input:not([type=checkbox]):focus, textarea:focus { outline: 2px solid var(--hg-input-focus, rgba(255, 255, 255, .5)); outline-offset: 2px; }
 input, textarea { font-size: 1rem; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 input[type=search] { flex: 1; min-width: 0; width: 0; }
 textarea { display: block; width: 100%; resize: vertical; overflow-wrap: anywhere; }
 textarea.masked-draft { -webkit-text-security: disc; }
+
+#now-playing {
+  display: grid;
+  gap: .375rem;
+  padding: .75rem;
+  border: 1px solid var(--border);
+  border-radius: .75rem;
+  background: var(--surface);
+}
+#playing-title { margin: 0; font-size: 1rem; line-height: 1.4; overflow-wrap: anywhere; }
+#playing-episode:empty { display: none; }
+.remote-episode-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .375rem; margin-top: .25rem; }
+.remote-episode-actions > button { min-width: 0; padding-inline: .25rem; }
+#show-episodes[aria-expanded=true] { border-color: var(--accent); }
+#playback-speed { display: flex; align-items: center; justify-content: space-between; gap: .75rem; color: var(--muted); font-size: .875rem; }
+#playback-rate { min-width: 7rem; }
+#episode-picker { display: grid; gap: .5rem; margin-top: .25rem; }
+#episode-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .375rem;
+  max-height: 13rem;
+  padding: .125rem;
+  margin: 0;
+  min-width: 0;
+  border: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#episode-choices > button { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+#episode-choices > [aria-current=true] { border-color: var(--accent); opacity: 1; }
 
 .remote-navigation {
   display: grid;

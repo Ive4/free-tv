@@ -82,6 +82,7 @@ try {
     if (url.pathname === "/search") { type = "application/json"; body = Buffer.from(JSON.stringify({ items: [{ id: "one", title: "合成影像 · HGhub", type: "short", cover: `${base}/cover.svg`, episodeCount: 3 }], next: null })); }
     else if (url.pathname === "/cover.svg") { type = "image/svg+xml"; body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#173b50"/><circle cx="220" cy="160" r="120" fill="#245e78"/><text x="35" y="340" fill="#b9e8ff" font-size="42">HGhub</text><text x="35" y="380" fill="#7babbf" font-size="17">LOCAL FIXTURE</text></svg>'); }
     else if (url.pathname === "/clip.mp4") { body = clip; type = "video/mp4"; }
+    else if (url.pathname === "/test-en.vtt" || url.pathname === "/test-zh.vtt") { body = Buffer.from("WEBVTT\n\n00:00.000 --> 00:06.000\nFixture subtitle\n"); type = "text/vtt"; }
     else if (url.pathname === "/hls/init.mp4") { body = initialization; type = "video/mp4"; }
     else if (url.pathname === "/hls/segment.m4s") { body = fragment; type = "video/mp4"; }
     else if (url.pathname === "/hls/list.m3u8") { type = "application/vnd.apple.mpegurl"; body = Buffer.from('#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:7\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6.1,\nsegment.m4s\n#EXT-X-ENDLIST\n'); }
@@ -105,8 +106,8 @@ try {
   if (process.argv.includes("--desktop-remote-navigation")) {
     await testDesktopRemoteNavigation({ browser, connectPage, dispatch, base, ui, root, report });
     assert.deepEqual(errors, []);
-  } else if (process.argv.includes("--android-tv")) {
-    await testAndroidTv({ browser, connectPage, dispatch, base, ui, root, report });
+  } else if (process.argv.includes("--android-tv") || process.argv.includes("--tv-voice-actions")) {
+    await testAndroidTv({ browser, connectPage, dispatch, base, ui, root, report, voiceOnly: process.argv.includes("--tv-voice-actions") });
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--phone-remote")) {
     await testPhoneRemote({ browser, connectPage, dispatch, ui, root, report });

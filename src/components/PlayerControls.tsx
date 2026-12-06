@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { fmtTime } from "../format";
+import { playbackRates } from "../playbackRates";
 import { registerBackHandler } from "../back";
 import { useSeekInput } from "../useSeekInput";
 import type { PreparedMedia } from "../plugins/client";
@@ -130,7 +131,7 @@ export default function PlayerControls({
               {speedOpen && (
                 <div className="player-speed-menu" role="menu" data-tv-modal={isTv || undefined}>
                   <span className="player-menu-title">播放速度</span>
-                  {[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => (
+                  {playbackRates.map((v) => (
                     <button key={v} role="menuitemradio" aria-checked={rate === v} onClick={() => { onRate(v); setSpeedOpen(false); }}>
                       <span>{v === 1 ? "正常" : `${v}x`}</span>{rate === v && <ICheck size={14} />}
                     </button>

@@ -56,3 +56,53 @@ test("English and mixed speech drive the same remote actions", () => {
     assert.equal(parseRemoteIntent(phrase), null, phrase);
   }
 });
+
+test("spoken episodes and positions target the current playback", () => {
+  const cases = [
+    ["看下一集", { kind: "episode", direction: "next" }],
+    ["看第八集", { kind: "jumpEpisode", episode: 8 }],
+    ["播放第二季第三集", { kind: "jumpEpisode", season: 2, episode: 3 }],
+    ["看第12.5集", { kind: "jumpEpisode", episode: 12.5 }],
+    ["Play episode three of season two", { kind: "jumpEpisode", season: 2, episode: 3 }],
+    ["快进两分三十秒", { kind: "seek", seconds: 150 }],
+    ["退回一分半", { kind: "seek", seconds: -90 }],
+    ["刚才没听清，倒回十秒", { kind: "seek", seconds: -10 }],
+    ["Rewind one minute and thirty seconds", { kind: "seek", seconds: -90 }],
+    ["跳到十二分三十秒", { kind: "seekTo", seconds: 750 }],
+    ["跳到 1:02:03", { kind: "seekTo", seconds: 3723 }],
+    ["这集从头播", { kind: "restart" }],
+    ["回到开头", { kind: "seekTo", seconds: 0 }],
+    ["搜索《第八集》", { kind: "search", query: "第八集" }],
+    ["看《第十二秒》", { kind: "search", query: "第十二秒" }],
+  ];
+  for (const [phrase, action] of cases) assert.deepEqual(parseRemoteIntent(phrase), action, phrase);
+  for (const phrase of ["快进两分十秒三分", "快进一小时多十秒", "跳到 1:99", "别切下一集"]) {
+    assert.equal(parseRemoteIntent(phrase), null, phrase);
+  }
+});
+
+test("viewing commands distinguish settings, history, status, and library additions", () => {
+  const cases = [
+    ["切到一点五倍", { kind: "setRate", rate: 1.5 }],
+    ["恢复正常速度", { kind: "setRate", rate: 1 }],
+    ["Set playback speed to 1.25x", { kind: "setRate", rate: 1.25 }],
+    ["打开中文字幕", { kind: "setSubtitle", mode: "zh" }],
+    ["关字幕", { kind: "setSubtitle", mode: "off" }],
+    ["打开字幕", { kind: "setSubtitle", mode: "on" }],
+    ["静音", { kind: "setMuted", muted: true }],
+    ["恢复声音", { kind: "setMuted", muted: false }],
+    ["接着看上次那部", { kind: "resumeHistory" }],
+    ["接着看《繁花》", { kind: "resumeHistory", title: "繁花" }],
+    ["跳过片头", { kind: "skipIntro" }],
+    ["这一集播完就停", { kind: "setAutoNext", enabled: false }],
+    ["继续连播", { kind: "setAutoNext", enabled: true }],
+    ["这集还剩多久", { kind: "playbackStatus", query: "remaining" }],
+    ["我看到第几集了", { kind: "playbackStatus", query: "episode" }],
+    ["收藏这部", { kind: "favorite" }],
+    ["追更这部", { kind: "track" }],
+  ];
+  for (const [phrase, action] of cases) assert.deepEqual(parseRemoteIntent(phrase), action, phrase);
+  for (const phrase of ["不要静音", "我想知道怎么追更这部", "切到三倍速", "收藏这部然后追更"]) {
+    assert.equal(parseRemoteIntent(phrase), null, phrase);
+  }
+});

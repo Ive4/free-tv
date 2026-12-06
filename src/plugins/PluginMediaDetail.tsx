@@ -59,10 +59,12 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   const [detailRound, setDetailRound] = useState(0);
   const [needsDetail, setNeedsDetail] = useState(start ? start.playlistId !== undefined : !entryEpisodeId || !previewing);
   const [episodePage, setEpisodePage] = useState(0);
+  const remoteAutoNext = useRef<boolean | undefined>(undefined);
   const playbackRequested = previewing || fullPlayback;
   const leavePlayback = () => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     if (isMobile) void setMobileOrientation(false).catch(() => {});
+    remoteAutoNext.current = undefined;
     setDetailOpen(false); setFullPlayback(false); app.setFs(false); app.setClean(false); app.setTheater(false);
     if (!previewing) onBack?.();
   };
@@ -233,6 +235,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
         if (!options?.resolverRoute && !options?.external) throw preparedResult.reason;
       }
       if (reason === 'play') {
+        if (remoteAutoNext.current === false && (current.current?.ep.id !== ep.id || current.current?.playlistId !== listId)) remoteAutoNext.current = undefined;
         position.current = savedResult.value?.positionSec ?? proposedPosition ?? 0; refreshed.current = false;
         progress.select(ep.id, position.current);
         current.current = { ep, playlistId: listId };
@@ -341,24 +344,28 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     }
   };
   const currentList = detail?.playlists.find(p => p.id === playlist);
-  const toggleTracking = async () => {
-    if (!detail || trackingBusy) return;
+  const setTracking = async (enabled: boolean, preferredId = playlist) => {
+    if (trackingBusy) return false;
+    if (enabled === !!entry?.tracking) return true;
     setTrackingBusy(true);
     try {
-      if (entry?.tracking) await host.put(plugin.meta.id, detail, { tracking: false });
+      const target = detail ?? await metadataRequest.read<MediaDetail>(plugin, 'media.getDetail', { id: mediaId });
+      if (!viewActive.current) return false;
+      if (!enabled) await host.put(plugin.meta.id, target, { tracking: false });
       else {
-        await syncTracking(metadataRequest, { pluginId: plugin.meta.id, detail, preferredId: playlist, enable: true });
+        await syncTracking(metadataRequest, { pluginId: plugin.meta.id, detail: target, preferredId, enable: true });
         await host.refreshLibrary();
       }
-    } catch (cause) { setError(pluginError(cause)); }
+      return true;
+    } catch (cause) { setError(pluginError(cause)); return false; }
     finally { setTrackingBusy(false); }
   };
-  const more = async () => {
-    if (!currentList?.next) return; setBusy(true);
+  const more = async (list = currentList) => {
+    if (!list?.next) return; setBusy(true);
     const cacheGeneration = metadataCacheGeneration();
     try {
-      const result = await metadataRequest.read<Page<Episode>>(plugin, 'media.listEpisodes', { mediaId, playlistId: playlist, cursor: currentList.next, limit: 100 });
-      mergeDetail(cacheGeneration, d => ({ ...d, playlists: d.playlists.map(p => p.id === playlist ? { ...p, episodes: [...p.episodes, ...result.items.filter(e => !p.episodes.some(old => old.id === e.id))], next: result.next } : p) }));
+      const result = await metadataRequest.read<Page<Episode>>(plugin, 'media.listEpisodes', { mediaId, playlistId: list.id, cursor: list.next, limit: 100 });
+      mergeDetail(cacheGeneration, d => ({ ...d, playlists: d.playlists.map(p => p.id === list.id && p.next === list.next ? { ...p, episodes: [...p.episodes, ...result.items.filter(e => !p.episodes.some(old => old.id === e.id))], next: result.next === list.next ? null : result.next } : p) }));
     } catch (e) { setError(pluginError(e)); } finally { setBusy(false); }
   };
   const chooseList = (id: string) => {
@@ -375,7 +382,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   const previousEpisode = currentList?.episodes[(currentList?.episodes.findIndex(e=>e.id===episode?.id) ?? 0)-1];
   const nextEpisode = currentList?.episodes[(currentList?.episodes.findIndex(e=>e.id===episode?.id) ?? -1)+1];
   const prepareNext = () => {
-    if (!active || document.hidden || !fullPlayback || detailOpen || busy || !playing.current || !currentList || !session.current || current.current?.playlistId !== currentList.id || current.current?.ep.id !== episode?.id || bufferAhead.current < Math.min(12, durationRef.current > 0 ? Math.max(2,durationRef.current-position.current-.2) : 12)) return;
+    if (!active || document.hidden || !fullPlayback || detailOpen || busy || remoteAutoNext.current === false || !playing.current || !currentList || !session.current || current.current?.playlistId !== currentList.id || current.current?.ep.id !== episode?.id || bufferAhead.current < Math.min(12, durationRef.current > 0 ? Math.max(2,durationRef.current-position.current-.2) : 12)) return;
     if (!nextEpisode && currentList.next && plugin.methods.includes('media.listEpisodes')) {
       const cursor = currentList.next, listId = currentList.id;
       if (pagePending.current === JSON.stringify([listId, cursor])) return;
@@ -397,31 +404,34 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     }, durationRef.current > 0 && durationRef.current - position.current < 60);
   };
   const advancing = useRef(false);
-  const advanceEpisode = async (direction: number) => {
-    if (busy || advancing.current || !active || !episode || !currentList) return;
+  const advanceEpisode = async (direction: number, list = currentList, from = episode) => {
+    if (busy || advancing.current || !active || !from || !list) return;
     advancing.current = true;
     try {
-      let target = direction > 0 ? nextEpisode : previousEpisode;
-      if (!target && direction > 0 && currentList.next && plugin.methods.includes('media.listEpisodes')) {
+      let target = list.episodes[list.episodes.findIndex(ep => ep.id === from.id) + direction];
+      if (!target && direction > 0 && list.next && plugin.methods.includes('media.listEpisodes')) {
         setBusy(true);
         const cacheGeneration = metadataCacheGeneration();
-        const result = await metadataRequest.read<Page<Episode>>(plugin, 'media.listEpisodes', { mediaId, playlistId: currentList.id, cursor: currentList.next, limit: 100 });
-        const added = result.items.filter(e => !currentList.episodes.some(old => old.id === e.id));
-        mergeDetail(cacheGeneration, d => ({ ...d, playlists: d.playlists.map(p => p.id === currentList.id ? { ...p, episodes: [...p.episodes, ...added], next: result.next === currentList.next ? null : result.next } : p) }));
+        const result = await metadataRequest.read<Page<Episode>>(plugin, 'media.listEpisodes', { mediaId, playlistId: list.id, cursor: list.next, limit: 100 });
+        const added = result.items.filter(e => !list.episodes.some(old => old.id === e.id));
+        mergeDetail(cacheGeneration, d => ({ ...d, playlists: d.playlists.map(p => p.id === list.id ? { ...p, episodes: [...p.episodes, ...added], next: result.next === list.next ? null : result.next } : p) }));
         target = added[0];
       }
       if (!viewActive.current) return;
-      if (target && !target.locked) await play(target);
+      if (target && !target.locked) {
+        setPlaylist(list.id);
+        await play(target, "play", list.id);
+      }
       else if (target?.locked) setError(target.lockReason || '该分集暂不可播放');
     } catch (e) { if ((e as { code?: string }).code !== 'CANCELLED') setError(pluginError(e)); }
     finally { advancing.current = false; setBusy(false); }
   };
   const refresh = () => { const c=current.current; if(c){refreshed.current=false;attempted.current.clear();void play(c.ep,"refresh",c.playlistId);} };
-  const beginEpisode = (ep: Episode) => {
+  const beginEpisode = (ep: Episode, listId = playlist || undefined) => {
     setPlayIntent(v=>v+1);
     setFullPlayback(true); setDetailOpen(false); autoStarted.current = true;
-    if (current.current?.ep.id === ep.id && current.current.playlistId === (playlist || undefined) && media) return;
-    void play(ep);
+    if (current.current?.ep.id === ep.id && current.current.playlistId === listId && media) return;
+    void play(ep, "play", listId);
   };
   const beginPlayback = () => {
     setPlayIntent(v=>v+1);
@@ -448,6 +458,42 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     ? updatedEpisodes !== undefined && updatedEpisodes !== totalEpisodes ? `已更新 ${updatedEpisodes} / 共 ${totalEpisodes} 集` : `共 ${totalEpisodes} 集`
     : updatedEpisodes !== undefined ? `已更新 ${updatedEpisodes} 集`
     : displayList ? `已加载 ${displayList.episodes.length} 集` : "";
+  const remoteTv = app.isTv || app.desktopTvMode;
+  const playingEpisode = current.current?.ep;
+  const playingList = remoteTv ? detail?.playlists.find(list => list.id === current.current?.playlistId) : undefined;
+  const remoteEpisodeItems = useMemo(() => (playingList?.episodes ?? []).map((ep, offset) => {
+    const season = ep.season === undefined ? "" : detail?.seasons?.find(s => s.number === ep.season)?.label ?? (ep.season ? `第 ${ep.season} 季` : "特别篇");
+    const number = ep.label || String(ep.episodeNumber ?? ep.index);
+    const label = /^\d+(?:\.\d+)?$/.test(number) ? `第 ${number} 集` : number;
+    return { index: offset + 1, label: season ? `${season} · ${label}` : label, locked: !!ep.locked };
+  }), [playingList?.episodes, detail?.seasons]);
+  const playingOffset = playingList?.episodes.findIndex(ep => ep.id === playingEpisode?.id) ?? -1;
+  const playingPrevious = playingList?.episodes[playingOffset - 1];
+  const playingNext = playingList?.episodes[playingOffset + 1];
+  const canLoadMore = !!playingList?.next && plugin.methods.includes("media.listEpisodes");
+  const selectPlayingEpisode = (target: Episode | undefined) => {
+    if (!playingList || !target || target.locked || busy) return false;
+    setPlaylist(playingList.id);
+    beginEpisode(target, playingList.id);
+    return true;
+  };
+  const remoteEpisodes = remoteTv && fullPlayback && active && !detailOpen && playingEpisode && canPlay ? {
+    currentIndex: playingOffset >= 0 ? playingOffset + 1 : undefined,
+    currentLabel: remoteEpisodeItems[playingOffset]?.label ?? playingEpisode.label ?? "",
+    items: remoteEpisodeItems,
+    previous: !busy && playingPrevious && !playingPrevious.locked ? () => void advanceEpisode(-1, playingList, playingEpisode) : undefined,
+    next: !busy && playingOffset >= 0 && (playingNext ? !playingNext.locked : canLoadMore) ? () => void advanceEpisode(1, playingList, playingEpisode) : undefined,
+    select: !busy && playingList ? (index: number) => selectPlayingEpisode(playingList.episodes[index - 1]) : undefined,
+    jump: (number: number, season = playingEpisode.season) => {
+      if (!playingList || busy) return false;
+      const matches = playingList.episodes.filter(ep => ep.episodeNumber === number && (season === undefined || season === ep.season));
+      if (matches.length === 1 && selectPlayingEpisode(matches[0])) return true;
+      setPlaylist(playingList.id);
+      setEpisodePage(0);
+      return false;
+    },
+    loadMore: !busy && canLoadMore ? () => void more(playingList) : undefined,
+  } : undefined;
   const episodesPanel = <div className="hg-episode-picker"><div className="hg-section-title"><h3>选集</h3><span>{episodeSummary}</span></div>
     {(detail?.playlists.length || 0) > 1 && <div className="hpp-playlists" aria-label="播放列表">{detail?.playlists.map(p=><button key={p.id} aria-pressed={p.id===playlist} className={p.id===playlist?"selected":""} disabled={busy} onClick={()=>chooseList(p.id)}>{p.label||p.id}</button>)}</div>}
     {displayList && displayList.episodes.length > 50 && <div className="hg-episode-ranges" aria-label="分集范围">{Array.from({length:Math.ceil(displayList.episodes.length/50)},(_,i)=><button key={i} aria-pressed={episodePage===i} onClick={()=>setEpisodePage(i)}>{i*50+1}–{Math.min((i+1)*50,displayList.episodes.length)}</button>)}</div>}
@@ -463,14 +509,30 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     <button disabled={busy||!detail} onClick={()=>setSwitching(true)}>换源</button>
     {choices?.resolverRoute && <ResolverChooser key={choices.resolverRoute.host} route={choices.resolverRoute} busy={busy||!active} select={(resolverId,resolverHost)=>{const c=current.current;return c?play(c.ep,"switch",c.playlistId,{...selection.current,resolverId,resolverHost,resolverStreamIndex:0}):Promise.resolve(undefined);}}/>}</div></>;
   const detailPanel=displayedDetail?<><div className="legacy-detail-summary">{poster&&<img src={poster} alt=""/>}<div><h2>{displayedDetail.title}</h2><p>{plugin.meta.name}</p>{displayedDetail.score!==undefined&&<strong>{displayedDetail.score.toFixed(1)} 分</strong>}<p>{episodeSummary}</p></div></div><h3>简介</h3><p className="hpp-description">{displayedDetail.description||"暂无简介"}</p>
-    <button disabled={trackingBusy || !detail} onClick={()=>void toggleTracking()}>{entry?.tracking?"取消追更":"追更"}</button>
+    <button disabled={trackingBusy || !detail} onClick={()=>void setTracking(!entry?.tracking)}>{entry?.tracking?"取消追更":"追更"}</button>
     {resume&&detail&&<button disabled={busy} onClick={()=>{const list=detail.playlists.find(p=>p.id===resume.playlistId),ep=list?.episodes.find(e=>e.id===resume.episodeId);if(list&&ep){setPlaylist(list.id);void play(ep,"play",list.id);}else setError("上次分集暂未加载，请加载对应播放列表后选集。");}}>继续观看 · {Math.floor(resume.positionSec)} 秒</button>}
     {active&&detail&&<MediaInteractions plugin={plugin} detail={detail}/>}<button onClick={manage}>管理此插件</button></>:<p>{error||"正在读取作品…"}</p>;
   const favoriteAction = () => { if (item) void host.put(plugin.meta.id,item,{favorite:!entry?.favorite}).catch(e=>setError(pluginError(e))); };
+  const remoteLibraryAction = async (kind: "favorite" | "track") => {
+    if (!item || !current.current || busy || !viewActive.current) return "电视当前没有可加入片库的作品。";
+    if (kind === "track") return await setTracking(true, current.current.playlistId) ? "已加入本地追更。" : "电视未能加入追更，请查看电视上的提示。";
+    if (!entry?.favorite) {
+      try { await host.put(plugin.meta.id, item, { favorite: true }); }
+      catch (cause) { return `收藏失败，${pluginError(cause)}`; }
+    }
+    return "已加入本地收藏。";
+  };
   return <div className={`legacy-media-page ${fullPlayback ? "hg-watching" : previewing ? "hg-discovering" : "hg-detail-entry"}`}>
     {active && !busy && choices?.external && <div className="absolute inset-x-4 top-4 z-50"><ExternalPlayback key={choices.external.url} target={choices.external}/></div>}
     {playbackRequested &&
     <PluginPlayer {...presentation} playIntent={playIntent} mode={fullPlayback ? "full" : presentation.mode} onBeginPlayback={beginPlayback} sourceName={plugin.meta.name} onOpenDetail={openDetail} media={canPlay?media:null} preparing={busy && (transitioning.current || !media)} active={active && !detailOpen && !transitioning.current} position={position.current} error={error} onRetry={refresh}
+      remoteEpisodes={remoteEpisodes}
+      onRemoteLibrary={fullPlayback ? remoteLibraryAction : undefined}
+      onRemoteAutoNext={enabled => {
+        remoteAutoNext.current = enabled;
+        if (enabled) prepareNext();
+        else prefetch.clear();
+      }}
       previousPreview={fullPlayback ? previousEpisode ? {title:previousEpisode.label || '上一集',poster} : undefined : presentation.previousPreview}
       nextPreview={fullPlayback ? nextEpisode ? {title:nextEpisode.label || '下一集',poster} : undefined : presentation.nextPreview}
       onPanelChange={panel=>{if(panel==='detail'||panel==='episodes')setNeedsDetail(true);}}
@@ -488,14 +550,26 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       onWaiting={()=>{playing.current=false;prefetch.stopWarm();}}
       onPlaying={()=>{if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;playing.current=true;progress.playing();prepareNext();}}
       onStopped={()=>{playing.current=false;prefetch.stopWarm();if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;progress.pause();void save().catch(e=>setError(pluginError(e)));}}
-      onEnded={()=>{if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;progress.end();void save(true).catch(()=>{});if(active&&host.prefs.autoNext){if(fullPlayback)void advanceEpisode(1);else presentation.onNext?.();}}} onFailure={failed}/>}
+      onEnded={()=>{
+        if(transitioning.current || (media?.sessionId!==session.current?.sessionId || media?.version!==session.current?.version))return;
+        progress.end(); void save(true).catch(()=>{});
+        const override = remoteAutoNext.current;
+        if (override === false) {
+          playing.current = false;
+          remoteAutoNext.current = undefined;
+        }
+        if (active && (override ?? host.prefs.autoNext)) {
+          if (fullPlayback) void advanceEpisode(1);
+          else presentation.onNext?.();
+        }
+      }} onFailure={failed}/>}
     {detailOpen && active && <MediaDetailSheet item={displayedDetail || entryItem || null} poster={poster} source={plugin.meta.name}
       favorite={!!entry?.favorite} onFavorite={favoriteAction} onClose={()=>{setDetailOpen(false);if(!previewing&&!fullPlayback)onBack?.();}}
       onPlay={beginPlayback} busy={busy || !canPlay || !detail || (!media && !currentList?.episodes.some(ep=>!ep.locked) && !currentList?.next)}
       playLabel={busy ? "正在准备…" : episode ? `继续${episode.label || `第 ${episode.index} 集`}` : resume ? "继续观看" : "立即播放"}
       error={error} onRetry={()=>{setError("");setDetailRound(v=>v+1);}}>
       {episodesPanel}
-      {detail && <div className="hg-detail-secondary"><button aria-pressed={!!entry?.tracking} disabled={trackingBusy} onClick={()=>void toggleTracking()}>{entry?.tracking ? "已追更" : "追更这部作品"}</button><details><summary>更多作品信息</summary><MediaInteractions plugin={plugin} detail={detail}/><button onClick={manage}>管理此片源</button></details></div>}
+      {detail && <div className="hg-detail-secondary"><button aria-pressed={!!entry?.tracking} disabled={trackingBusy} onClick={()=>void setTracking(!entry?.tracking)}>{entry?.tracking ? "已追更" : "追更这部作品"}</button><details><summary>更多作品信息</summary><MediaInteractions plugin={plugin} detail={detail}/><button onClick={manage}>管理此片源</button></details></div>}
     </MediaDetailSheet>}
     {switching&&detail&&active&&<SourceSwitcher plugin={plugin} detail={detail} previousEpisode={current.current?.ep} getPosition={()=>position.current} beforeSwitch={save} onConfirm={onSwitch} onClose={()=>setSwitching(false)}/>}
   </div>;

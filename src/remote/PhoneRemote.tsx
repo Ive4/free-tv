@@ -39,7 +39,8 @@ type PhoneCommand =
   | { kind: "smart" | "voicePreference"; enabled: boolean }
   | { kind: "action"; id: number; action: TvAction }
   | { kind: "transferPlugins"; id: number; ids: string[] }
-  | { kind: "pairStatus" | "cancelPair" | "loadPage" | "state" | "disconnect" | "scanCamera" | "voiceStatus" | "voiceModelDownload" | "voiceModelProgress" | "voicePrepare" | "voiceListen" | "voiceProgress" | "voiceStop" | "voiceCancel" | "voiceSettings" };
+  | { kind: "state"; playback?: string; page?: number }
+  | { kind: "pairStatus" | "cancelPair" | "loadPage" | "disconnect" | "scanCamera" | "voiceStatus" | "voiceModelDownload" | "voiceModelProgress" | "voicePrepare" | "voiceListen" | "voiceProgress" | "voiceStop" | "voiceCancel" | "voiceSettings" };
 
 function command<T>(command: PhoneCommand) {
   return invoke<T>("phone_remote", { command });
@@ -363,8 +364,8 @@ function RemoteControl({ tv, onBack, onClose, openSmart }: {
       root.replaceChildren(cssNode, document.importNode(content, true));
       controller = mountRemote(root, {
         name: tv.name, smartCommands, speechEnabled: false,
-        request(path, body) {
-          if (path === "state") return command({ kind: "state" });
+        request(path, body, playbackId, episodePage) {
+          if (path === "state") return command({ kind: "state", playback: playbackId, page: episodePage });
           if (path === "disconnect") return command({ kind: "disconnect" });
           if (path === "action" && body) {
             const { id, action } = body;
@@ -565,9 +566,12 @@ function VoiceDialog({ mode, setMode, close }: {
 
 const commandExamples = [
   { label: "搜索作品", chinese: ["帮我找一下火影忍者"], english: ["Search for Naruto"] },
-  { label: "暂停与继续", chinese: ["暂停", "继续播放"], english: ["Pause playback", "Resume playback"] },
-  { label: "快进与快退", chinese: ["快进三十秒", "退回十秒"], english: ["Fast forward 30 seconds", "Go back 10 seconds"] },
-  { label: "切集与选集", chinese: ["上一集", "下一集", "打开选集"], english: ["Previous episode", "Next episode", "Show episodes"] },
+  { label: "暂停与续播", chinese: ["暂停", "继续播放", "接着看上次那部"], english: ["Pause playback", "Resume playback", "Resume what I was watching"] },
+  { label: "进度与片头", chinese: ["快进两分三十秒", "倒回十秒", "跳到十二分三十秒", "这集从头播", "跳过片头"], english: ["Fast forward two minutes and thirty seconds", "Jump to 12:30", "Restart this episode", "Skip intro"] },
+  { label: "切集与选集", chinese: ["上一集", "看下一集", "看第八集", "播放第二季第三集", "打开选集"], english: ["Previous episode", "Next episode", "Play episode eight", "Play episode three of season two", "Show episodes"] },
+  { label: "倍速、字幕与声音", chinese: ["切到一点五倍", "恢复正常速度", "打开中文字幕", "关闭字幕", "静音", "恢复声音"], english: ["Set playback speed to 1.5x", "Normal speed", "Show Chinese subtitles", "Turn subtitles off", "Mute", "Unmute"] },
+  { label: "连播与播放状态", chinese: ["这一集播完就停", "继续连播", "看到第几集了", "这集还剩多久"], english: ["Stop after this episode", "Resume autoplay", "What episode is this", "How much time is left"] },
+  { label: "本地片库", chinese: ["收藏这部", "追更这部"], english: ["Favorite this show", "Follow this show"] },
   { label: "打开换源", chinese: ["换个片源"], english: ["Switch sources"] },
 ];
 

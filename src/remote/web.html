@@ -46,6 +46,21 @@ SOFTWARE.
       </div>
     </form>
     <section id="controls" hidden>
+      <section id="now-playing" aria-label="正在播放" hidden>
+        <h2 id="playing-title"></h2>
+        <p id="playing-episode"></p>
+        <div class="remote-episode-actions" role="group" aria-label="切换分集">
+          <button type="button" id="previous-episode">上一集</button>
+          <button type="button" id="show-episodes" aria-expanded="false" aria-controls="episode-picker">选集</button>
+          <button type="button" id="next-episode">下一集</button>
+        </div>
+        <label id="playback-speed" hidden>倍速<select id="playback-rate" aria-label="播放速度"></select></label>
+        <div id="episode-picker" hidden>
+          <select id="episode-page" aria-label="分集范围" hidden></select>
+          <fieldset id="episode-choices" aria-label="分集"></fieldset>
+          <button type="button" id="load-episodes" hidden>加载更多分集</button>
+        </div>
+      </section>
       <div class="remote-navigation" role="group" aria-label="手动遥控">
         <div class="dpad">
           <button type="button" data-move="up" aria-label="上"><svg class="remote-icon" data-icon="ChevronUpIcon" aria-hidden="true" viewBox="0 0 24 24"><path d="M17.9998 15C17.9998 15 13.5809 9.00001 11.9998 9C10.4187 8.99999 5.99985 15 5.99985 15"/></svg></button>

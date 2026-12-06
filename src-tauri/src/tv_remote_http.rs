@@ -4,13 +4,13 @@ use crate::{
     tv_pairing::{Decision, PairError, PairRequest, Pairings, PhoneRecord, Prompt},
     tv_remote::{
         connect_context, validate_action, Action, Connection, Peer, Pending, RemoteError,
-        RemoteSessions, CODE_TTL, PLUGIN_TRANSFER_BYTES,
+        RemoteSessions, CODE_TTL, PLAYBACK_RATES, PLUGIN_TRANSFER_BYTES,
     },
     tv_remote_tls::{self as tls, Proof, TlsBinding},
 };
 use axum::{
     body::to_bytes,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, RawQuery, Request, State},
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -68,6 +68,7 @@ struct Control {
     sessions: RemoteSessions,
     pairings: Pairings,
     field: Option<Field>,
+    playback: Option<Playback>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -77,6 +78,54 @@ pub struct Field {
     label: String,
     #[serde(default)]
     app_only: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Playback {
+    id: Uuid,
+    title: String,
+    episode_label: String,
+    current_index: Option<u32>,
+    previous: bool,
+    next: bool,
+    selectable: bool,
+    more: bool,
+    rate: Option<f64>,
+    episodes: Vec<RemoteEpisode>,
+}
+
+const EPISODES_PER_PAGE: usize = 50;
+
+impl Playback {
+    fn page(&self, requested: Option<usize>) -> serde_json::Value {
+        let pages = self.episodes.len().div_ceil(EPISODES_PER_PAGE);
+        let current = self.episodes.iter().position(|episode| Some(episode.index) == self.current_index);
+        let page = requested.unwrap_or_else(|| current.unwrap_or_default() / EPISODES_PER_PAGE)
+            .min(pages.saturating_sub(1));
+        let start = page * EPISODES_PER_PAGE;
+        let end = (start + EPISODES_PER_PAGE).min(self.episodes.len());
+        json!({
+            "id": self.id, "title": self.title, "episodeLabel": self.episode_label,
+            "currentIndex": self.current_index, "previous": self.previous, "next": self.next,
+            "selectable": self.selectable, "more": self.more,
+            "rate": self.rate, "rates": PLAYBACK_RATES,
+            "page": page, "total": self.episodes.len(), "pageSize": EPISODES_PER_PAGE,
+            "episodes": &self.episodes[start..end],
+        })
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct RemoteEpisode {
+    index: u32,
+    label: String,
+    locked: bool,
+}
+
+#[derive(Deserialize)]
+pub struct PlaybackUpdate {
+    current: Option<Playback>,
 }
 
 #[derive(Serialize)]
@@ -93,6 +142,8 @@ pub struct PollReply {
     approval: Option<Prompt>,
     phones: Vec<PhoneRecord>,
     pending: Option<Pending>,
+    #[serde(rename = "playbackId")]
+    playback_id: Option<Uuid>,
 }
 
 #[cfg(not(target_os = "android"))]
@@ -171,6 +222,7 @@ pub async fn tv_remote_start(
         inner: SyncMutex::new(Control {
             sessions: RemoteSessions::default(),
             field: None,
+            playback: None,
             pairings,
         }),
     });
@@ -272,17 +324,22 @@ pub async fn tv_remote_code(
 pub async fn tv_remote_poll(
     remote: tauri::State<'_, TvRemote>,
     field: Option<Field>,
+    playback: Option<PlaybackUpdate>,
 ) -> Result<PollReply, String> {
     let guard = remote.0.lock().await;
     let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
     let mut control = server.state.inner.lock().unwrap();
     control.field = field;
+    if let Some(update) = playback {
+        control.playback = update.current;
+    }
     let now = Instant::now();
     Ok(PollReply {
         connection: control.sessions.connection(now),
         approval: control.pairings.pending(now),
         phones: control.pairings.records(),
         pending: control.sessions.take(now),
+        playback_id: control.playback.as_ref().map(|playing| playing.id),
     })
 }
 
@@ -677,6 +734,7 @@ async fn snapshot(
     State(state): State<Arc<HttpState>>,
     headers: HeaderMap,
     binding: Option<Extension<TlsBinding>>,
+    RawQuery(query): RawQuery,
 ) -> Result<impl IntoResponse, HttpError> {
     let encrypted = binding.is_some();
     if !encrypted {
@@ -686,7 +744,25 @@ async fn snapshot(
     control
         .sessions
         .check_transport(token(&headers)?, encrypted, Instant::now())?;
-    Ok(no_store(json!({"field": &control.field, "version": 1, "pluginTransfer": encrypted})))
+    let mut reply = json!({"field": &control.field, "version": 1, "pluginTransfer": encrypted});
+    if encrypted {
+        let mut known = None;
+        let mut page = None;
+        for (name, value) in url::form_urlencoded::parse(query.as_deref().unwrap_or("").as_bytes()) {
+            match name.as_ref() {
+                "playback" => known = value.parse::<Uuid>().ok(),
+                "page" => page = value.parse::<usize>().ok(),
+                _ => {}
+            }
+        }
+        if let Some(known) = known {
+            if control.playback.as_ref().map(|playing| playing.id) != Some(known) {
+                reply["playback"] = control.playback.as_ref()
+                    .map_or(serde_json::Value::Null, |playing| playing.page(page));
+            }
+        }
+    }
+    Ok(no_store(reply))
 }
 
 #[derive(Deserialize)]
@@ -879,6 +955,25 @@ mod tests {
         signature::{self, KeyPair},
     };
 
+    fn sample_playback() -> Playback {
+        Playback {
+            id: Uuid::new_v4(),
+            title: "虚构剧集".into(),
+            episode_label: "第 51 集".into(),
+            current_index: Some(51),
+            previous: true,
+            next: true,
+            selectable: true,
+            more: false,
+            rate: Some(1.5),
+            episodes: (1..=53).map(|index| RemoteEpisode {
+                index,
+                label: format!("第 {index} 集"),
+                locked: false,
+            }).collect(),
+        }
+    }
+
     #[tokio::test]
     async fn app_pairing_is_bound_to_the_authenticated_tls_connection() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -895,6 +990,7 @@ mod tests {
             inner: SyncMutex::new(Control {
                 sessions: RemoteSessions::default(),
                 field: None,
+                playback: None,
                 pairings: Pairings::load(storage.path().join("devices.json")).unwrap(),
             }),
         });
@@ -1017,6 +1113,25 @@ mod tests {
             state.inner.lock().unwrap().sessions.check(&browser_token, Instant::now()),
             Err(RemoteError::Disconnected)
         );
+        let playback = sample_playback();
+        let playback_id = playback.id;
+        state.inner.lock().unwrap().playback = Some(playback);
+        let read_state = async |path: String| -> serde_json::Value {
+            let reply = tls::request(app_address, &tv_id, Method::GET, &path, Some(token), |_| Ok(Bytes::new()))
+                .await.unwrap();
+            assert_eq!(reply.status, StatusCode::OK);
+            serde_json::from_slice(&reply.body).unwrap()
+        };
+        let current = read_state(format!("/v1/state?playback={}", Uuid::nil())).await;
+        assert_eq!(current["playback"]["title"], "虚构剧集");
+        assert_eq!(current["playback"]["rate"], 1.5);
+        assert_eq!(current["playback"]["rates"], json!(PLAYBACK_RATES));
+        assert_eq!(current["playback"]["page"], 1);
+        assert_eq!(current["playback"]["episodes"][0]["index"], 51);
+        let previous = read_state(format!("/v1/state?playback={}&page=0", Uuid::nil())).await;
+        assert_eq!(previous["playback"]["episodes"].as_array().unwrap().len(), 50);
+        let unchanged = read_state(format!("/v1/state?playback={playback_id}")).await;
+        assert!(unchanged.get("playback").is_none());
         let page = tls::request(app_address, &tv_id, Method::GET, "/", Some(token), |_| {
             Ok(Bytes::new())
         })
@@ -1143,6 +1258,7 @@ mod tests {
             inner: SyncMutex::new(Control {
                 sessions: RemoteSessions::default(),
                 field: None,
+                playback: None,
                 pairings: Pairings::load(storage.path().join("devices.json")).unwrap(),
             }),
         });
@@ -1201,6 +1317,15 @@ mod tests {
                 .bearer_auth(token)
                 .json(&json!({ "id": id, "action": payload }))
         };
+        let playback = sample_playback();
+        let playback_id = playback.id;
+        state.inner.lock().unwrap().playback = Some(playback);
+        let browser_state: serde_json::Value = client
+            .get(format!("{origin}/v1/state?playback={}", Uuid::nil()))
+            .bearer_auth(token).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert!(browser_state.get("playback").is_none());
+        let select_episode = json!({"kind": "selectEpisode", "playback": playback_id, "index": 1});
+        assert_eq!(action(1, select_episode).send().await.unwrap().status(), StatusCode::FORBIDDEN);
         let links = ["https://example.org/资源/A.js?Name=%2F", "https://example.org/list"];
         let addresses = json!({"kind":"prepareImport","locations":links,"public":true});
         let contains_private = json!({"kind":"prepareImport","locations":[links[0],"https://example.org/?TOKEN=private"],"public":true});

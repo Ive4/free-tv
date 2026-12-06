@@ -5,6 +5,16 @@ export function mountRemote(root, app) {
   const disconnect = byId("disconnect");
   const status = byId("status");
   const feedback = byId("feedback");
+  const nowPlaying = byId("now-playing");
+  const previousEpisode = byId("previous-episode");
+  const nextEpisode = byId("next-episode");
+  const playbackSpeed = byId("playback-speed");
+  const playbackRate = byId("playback-rate");
+  const showEpisodes = byId("show-episodes");
+  const episodePicker = byId("episode-picker");
+  const episodePage = byId("episode-page");
+  const episodeChoices = byId("episode-choices");
+  const loadEpisodes = byId("load-episodes");
   const text = byId("text");
   const publicAddress = byId("public");
   const bind = byId("bind");
@@ -23,6 +33,9 @@ export function mountRemote(root, app) {
   let token;
   let connected = !!app;
   let field;
+  let playback;
+  let loadingEpisodePage = false;
+  const unknownPlayback = "00000000-0000-0000-0000-000000000000";
   let boundField;
   let privateDraft = false;
   let actionId = 0;
@@ -37,8 +50,8 @@ export function mountRemote(root, app) {
     // Private browser contexts may disable session storage.
   }
 
-  async function request(path, body) {
-    if (app) return app.request(path, body);
+  async function request(path, body, playbackId, page) {
+    if (app) return app.request(path, body, playbackId, page);
     const headers = { Accept: "application/json" };
     if (token) headers.Authorization = "Bearer " + token;
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -55,6 +68,53 @@ export function mountRemote(root, app) {
     return data;
   }
 
+  function renderEpisodes() {
+    const pageCount = Math.ceil(playback.total / playback.pageSize);
+    episodePage.hidden = !(pageCount > 1);
+    if (pageCount > 1) {
+      episodePage.replaceChildren(...Array.from({ length: pageCount }, (_, page) => {
+        const start = page * playback.pageSize;
+        return new Option(`${start + 1}–${Math.min(start + playback.pageSize, playback.total)}`, String(page));
+      }));
+      episodePage.value = String(playback.page);
+    }
+    const buttons = document.createDocumentFragment();
+    for (const episode of playback.episodes) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = episode.label;
+      button.dataset.episodeIndex = String(episode.index);
+      button.disabled = episode.locked || episode.index === playback.currentIndex;
+      if (episode.index === playback.currentIndex) button.setAttribute("aria-current", "true");
+      buttons.append(button);
+    }
+    episodeChoices.replaceChildren(buttons);
+  }
+
+  function updatePlayback(next) {
+    if (playback?.id === next?.id && playback?.page === next?.page) return;
+    if (playback?.title !== next?.title) {
+      episodePicker.hidden = true;
+      showEpisodes.setAttribute("aria-expanded", "false");
+    }
+    playback = next;
+    nowPlaying.hidden = !next;
+    if (!next) {
+      episodeChoices.replaceChildren();
+      return;
+    }
+    byId("playing-title").textContent = next.title;
+    byId("playing-episode").textContent = next.episodeLabel;
+    playbackSpeed.hidden = next.rate == null || !next.rates?.length;
+    if (!playbackSpeed.hidden) {
+      if (!playbackRate.options.length) {
+        playbackRate.replaceChildren(...next.rates.map(rate => new Option(rate === 1 ? "1× · 正常" : `${rate}×`, String(rate))));
+      }
+      playbackRate.value = String(next.rate);
+    }
+    if (!episodePicker.hidden) renderEpisodes();
+  }
+
   function updateControls() {
     const stale = !!field && text.value !== "" && field.id !== boundField;
     const appOnly = !app && field?.appOnly;
@@ -66,6 +126,14 @@ export function mountRemote(root, app) {
     bind.hidden = !stale || !!appOnly;
     sendText.disabled = busy || !field || stale || !!appOnly || !text.value.trim() || (!app && !publicAddress.checked);
     if (app) {
+      previousEpisode.disabled = busy || !playback?.previous;
+      nextEpisode.disabled = busy || !playback?.next;
+      playbackRate.disabled = busy || playback?.rate == null;
+      showEpisodes.disabled = !playback?.episodes.length && !playback?.more;
+      episodeChoices.disabled = busy || loadingEpisodePage || !playback?.selectable;
+      episodePage.disabled = loadingEpisodePage;
+      loadEpisodes.hidden = !playback?.more || (playback.page + 1) * playback.pageSize < playback.total;
+      loadEpisodes.disabled = busy || loadingEpisodePage;
       const selected = pluginChoices.filter(choice => choice.checked).length;
       allPlugins.checked = selected > 0 && selected === pluginChoices.length;
       allPlugins.indeterminate = selected > 0 && selected < pluginChoices.length;
@@ -81,6 +149,7 @@ export function mountRemote(root, app) {
     token = undefined;
     connected = false;
     field = undefined;
+    if (app) updatePlayback(null);
     clearTimeout(timer);
     if (privateDraft) text.value = "";
     controls.hidden = true;
@@ -110,11 +179,15 @@ export function mountRemote(root, app) {
   async function refresh() {
     if (!connected || lifetime.signal.aborted) return;
     try {
-      const snapshot = await request("state");
+      const knownPlayback = app ? playback?.id ?? unknownPlayback : undefined;
+      const snapshot = await request("state", undefined, knownPlayback, episodePicker.hidden ? undefined : playback?.page);
       if (!connected || lifetime.signal.aborted) return;
       field = snapshot.field;
       if (!text.value) boundField = field?.id;
-      if (app) appTransfer.hidden = snapshot.pluginTransfer !== true;
+      if (app) {
+        appTransfer.hidden = snapshot.pluginTransfer !== true;
+        if ("playback" in snapshot) updatePlayback(snapshot.playback);
+      }
       updateControls();
       status.textContent = app ? "已连接" : "已连接电视";
     } catch (error) {
@@ -241,6 +314,41 @@ export function mountRemote(root, app) {
     disconnect.hidden = false;
     byId("public-note").hidden = true;
     publicAddress.closest("label").hidden = true;
+    listen(previousEpisode, "click", () => void send({ kind: "episode", direction: "previous", playback: playback.id }));
+    listen(nextEpisode, "click", () => void send({ kind: "episode", direction: "next", playback: playback.id }));
+    listen(playbackRate, "change", () => {
+      const rate = Number(playbackRate.value);
+      playbackRate.value = String(playback.rate);
+      void send({ kind: "setRate", rate, playback: playback.id });
+    });
+    listen(showEpisodes, "click", () => {
+      episodePicker.hidden = !episodePicker.hidden;
+      showEpisodes.setAttribute("aria-expanded", String(!episodePicker.hidden));
+      if (!episodePicker.hidden) {
+        renderEpisodes();
+        episodeChoices.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+      }
+    });
+    listen(episodePage, "change", async () => {
+      const shown = playback;
+      loadingEpisodePage = true;
+      updateControls();
+      try {
+        const snapshot = await request("state", undefined, unknownPlayback, Number(episodePage.value));
+        if (playback === shown && snapshot.playback?.id === shown.id) updatePlayback(snapshot.playback);
+      } catch (error) {
+        if (connected && !lifetime.signal.aborted && !disconnected(error)) feedback.textContent = error?.message || "无法读取分集。";
+      } finally {
+        loadingEpisodePage = false;
+        if (playback) episodePage.value = String(playback.page);
+        updateControls();
+      }
+    });
+    listen(episodeChoices, "click", event => {
+      const button = event.target.closest("button[data-episode-index]");
+      if (button) void send({ kind: "selectEpisode", index: Number(button.dataset.episodeIndex), playback: playback.id });
+    });
+    listen(loadEpisodes, "click", () => void send({ kind: "loadEpisodes", playback: playback.id }));
     const list = byId("transfer-list");
     listen(appTransfer, "toggle", async () => {
       if (!appTransfer.open || loadingPlugins) return;

@@ -21,7 +21,7 @@ export default function(hg) {
         if(episodeId==="unsupported")return {streams:[{url:base+"/unsupported.mpd",format:"dash",label:"不可用格式"},{url:base+"/clip.mp4",format:"progressive",label:"可用备用流"}]};
         if(episodeId==="page")return {streams:[{kind:"page",url:base+"/watch/one",serverId:serverId||"source-main"}],servers:[{id:"source-main",label:"源主线"},{id:"source-backup",label:"源备用"}]};
         const url=base+(episodeId==="hls"?"/hls/list.m3u8":"/clip.mp4"),format=episodeId==="hls"?"hls":"progressive";
-        return {servers:[{id:"source-main",label:"源主线"},{id:"source-backup",label:"源备用"}],streams:[
+        return {skip:{introEndSec:1},subtitles:[{url:base+"/test-en.vtt",format:"vtt",language:"en"},{url:base+"/test-zh.vtt",format:"vtt",language:"zh-Hans"}],servers:[{id:"source-main",label:"源主线"},{id:"source-backup",label:"源备用"}],streams:[
           {url,format,serverId:serverId||"source-main",label:"720p",height:720,codec:"h264"},
           {url,format,serverId:serverId||"source-main",label:"1080p",height:1080,codec:"h264"}
         ]};
