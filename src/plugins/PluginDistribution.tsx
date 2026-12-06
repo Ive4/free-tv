@@ -75,7 +75,7 @@ export default function PluginDistribution({ plugins, reload, active, importResu
 }) {
   const request = usePluginRequests();
   const host = useHost();
-  const { pluginImport: { start, cancel, running, result } } = host;
+  const { pluginImport: { start, cancel, retryFailed, running, result } } = host;
   const [kind, setKind] = useState<ReadKind>("auto");
   const [location, setLocation] = useState(() => remoteImport?.kind === "locations" ? remoteImport.locations.join("\n") : "");
   const [code, setCode] = useState("");
@@ -223,11 +223,17 @@ export default function PluginDistribution({ plugins, reload, active, importResu
     </section>}
     {result && <section className="hpp-distribution-results" aria-label="插件导入结果">
       <div className="hpp-section-title"><h3 ref={resultsTitle} tabIndex={-1}>导入结果</h3>
-        {result.stage === "complete" && result.installed.length > 0 && <div className="hpp-distribution-buttons"><button type="button" onClick={onViewInstalled}>查看已安装</button></div>}
+        {result.stage === "complete" && (result.retry || result.installed.length > 0) && <div className="hpp-distribution-buttons">
+          {result.retry && <button type="button" className="primary" onClick={retryFailed}>重试失败项（{result.retry.selected.length}）</button>}
+          {result.installed.length > 0 && <button type="button" onClick={onViewInstalled}>查看已安装</button>}
+        </div>}
       </div>
-      {result.stage === "failed" ? <p className="hpp-danger">{result.message}</p> : result.items.map(item => <p key={item.key} className={item.error || item.plugin?.error ? "hpp-danger" : "hpp-muted"}>
-        {item.plugin?.meta.name || item.id || "文件"} · {item.error ? item.error.message : item.plugin?.error ? `已安装，初始化失败：${item.plugin.error.message}` : item.plugin?.enabled ? "已安装并启用" : "已安装，未启用"}
-      </p>)}
+      {result.stage === "failed" ? <p className="hpp-danger">{result.message}</p> : <>
+        {result.retryError && <p className="hpp-danger" role="alert">{result.retryError}</p>}
+        {result.items.map(item => <p key={item.key} className={item.error || item.plugin?.error ? "hpp-danger" : "hpp-muted"}>
+          {item.plugin?.meta.name || item.name || item.id || "文件"} · {item.error ? item.error.message : item.plugin?.error ? `已安装，初始化失败：${item.plugin.error.message}` : item.plugin?.enabled ? "已安装并启用" : "已安装，未启用"}
+        </p>)}
+      </>}
     </section>}
     {!!updates.length && <section className="hpp-distribution-results" aria-label="插件更新检查结果"><h3>更新检查</h3>{updates.map((item, i) => <p className={item.status === "failed" ? "hpp-danger" : "hpp-muted"} key={item.id + i}>
       {plugins.find(p => p.meta.id === item.id)?.meta.name || item.id} · {item.error?.message || (item.status === "available" ? "有新版本，可在上方选择安装" : item.status === "noSource" ? "没有更新地址" : "已是最新版本")}

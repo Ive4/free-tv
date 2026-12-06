@@ -206,7 +206,7 @@ export default class extends Extension {
     ]);
     assert.equal((await dispatch({ action: "list", params: {} })).value.length, 1);
     report.passed.push("One paste and one save for mixed subscription lists, blank lines, duplicate URLs and partial read errors, with subscriptions persisted before plugin installation");
-    await preview.getByRole("checkbox", { name: "仅安装，暂不启用", exact: true }).uncheck();
+    await preview.getByRole("checkbox", { name: "仅安装，暂不启用", exact: true }).check();
     let releaseDownload;
     delayedDownloads.set(miruScript, new Promise(resolve => { releaseDownload = resolve; }));
     const rail = page.getByRole("navigation", { name: "主导航" });
@@ -224,23 +224,54 @@ export default class extends Extension {
     }
     await toast.getByRole("status").getByText("成功 2 项 · 失败 1 项", { exact: true }).waitFor();
     assert.equal(await page.getByRole("textbox", { name: "搜索所有插件" }).inputValue(), "Miru");
-    await toast.getByRole("button", { name: "查看结果", exact: true }).click();
+    await toast.getByRole("button", { name: "查看并重试", exact: true }).click();
     const importResult = page.getByRole("region", { name: "插件导入结果", exact: true });
-    await importResult.getByText(/HTTP 404/).waitFor();
+    const retryImport = importResult.getByRole("button", { name: "重试失败项（1）", exact: true });
+    await retryImport.waitFor({ timeout: 5000 });
+    await importResult.getByText(/Miru 缺失夹具 · .*HTTP 404/).waitFor();
+    const beforeRetry = (await dispatch({ action: "list", params: {} })).value;
+    const retryStart = distributionRequests.length;
+    const missingScript = "/distribution/miru/repo/fixture.missing.js";
+    await retryImport.click({ timeout: 5000 });
+    await toast.getByRole("status").getByText("成功 2 项 · 失败 1 项", { exact: true }).waitFor();
+    assert.deepEqual(distributionRequests.slice(retryStart).map(request => request.path), [missingScript]);
+
+    distributionFiles.set(missingScript, distributionFiles.get(miruScript)
+      .replace("@package fixture.video", "@package fixture.missing")
+      .replace("@name Miru 影视夹具", "@name Miru 缺失夹具")
+      .replace("Miru 合成影像", "Miru 重试成功影像"));
+    delayedDownloads.set(missingScript, new Promise(resolve => { releaseDownload = resolve; }));
+    try {
+      await retryImport.click();
+      await importProgress.getByText("已处理 0 / 1", { exact: true }).waitFor();
+      await rail.getByRole("button", { name: "搜索", exact: true }).click();
+    } finally {
+      delayedDownloads.delete(missingScript);
+      releaseDownload();
+    }
+    await toast.getByRole("status").getByText("成功 3 项 · 失败 0 项", { exact: true }).waitFor();
+    assert.deepEqual(distributionRequests.slice(retryStart).map(request => request.path), [missingScript, missingScript]);
+    const afterRetry = (await dispatch({ action: "list", params: {} })).value;
+    assert.equal(afterRetry.length, beforeRetry.length + 1);
+    for (const plugin of beforeRetry) {
+      assert.equal(afterRetry.find(item => item.meta.id === plugin.meta.id).revision, plugin.revision);
+    }
+    await toast.getByRole("button", { name: "查看结果", exact: true }).click();
+    await importResult.getByText("Miru 缺失夹具 · 已安装，未启用", { exact: true }).waitFor();
+    assert.equal(await retryImport.count(), 0);
     await importResult.getByRole("button", { name: "查看已安装", exact: true }).click();
     await page.getByRole("button", { name: "查看 Miru 影视夹具 的设置与日志", exact: true }).waitFor();
     assert.equal(await installedFilter.inputValue(), "");
-    report.passed.push("Batch import shows live counts, survives navigation during a blocked download, reports partial failure in a global toast, and immediately reveals newly installed sources");
+    report.passed.push("Batch import and failed-item retries survive navigation, preserve install-only mode and successful revisions, and update the cumulative result and installed list");
     const miruSwitch = page.getByRole("switch", { name: "启用 Miru 影视夹具", exact: true });
-    const enabledTrack = await miruSwitch.evaluate(node => getComputedStyle(node, "::before").backgroundColor);
-    await miruSwitch.click();
     await page.getByRole("switch", { name: "启用 Miru 影视夹具", exact: true, checked: false }).waitFor();
-    assert.notEqual(await miruSwitch.evaluate(node => getComputedStyle(node, "::before").backgroundColor), enabledTrack);
+    const disabledTrack = await miruSwitch.evaluate(node => getComputedStyle(node, "::before").backgroundColor);
     await miruSwitch.click();
     await page.getByRole("switch", { name: "启用 Miru 影视夹具", exact: true, checked: true }).waitFor();
+    assert.notEqual(await miruSwitch.evaluate(node => getComputedStyle(node, "::before").backgroundColor), disabledTrack);
     report.passed.push("Enabled and disabled plugin switches have distinct tracks and preserve their checked states");
     await importTab(page);
-    await importResult.getByText("Miru 影视夹具 · 已安装并启用", { exact: true }).waitFor();
+    await importResult.getByText("Miru 影视夹具 · 已安装，未启用", { exact: true }).waitFor();
     await address.fill(miruUrl);
     await read.click();
     await preview.getByRole("checkbox", { name: "选择 Miru 缺失夹具" }).uncheck();
@@ -253,7 +284,8 @@ export default class extends Extension {
       delayedDownloads.delete(miruScript);
       releaseDownload();
     }
-    assert.equal((await dispatch({ action: "list", params: {} })).value.length, 3);
+    assert.equal(await retryImport.count(), 0);
+    assert.equal((await dispatch({ action: "list", params: {} })).value.length, 4);
     report.passed.push("An explicit cancellation stops the active import and reports the cancelled count without removing installed sources");
     await rail.getByRole("button", { name: "搜索", exact: true }).click();
     await page.getByRole("textbox", { name: "搜索所有插件" }).fill("Miru");

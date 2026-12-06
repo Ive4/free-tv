@@ -19,12 +19,14 @@ export default function PluginImportToast({ result, onView }: { result: ImportRe
           <strong>插件导入失败</strong>
           <p>{result.message}</p>
         </> : <>
-          <strong>插件导入完成</strong>
-          <p>成功 {result.succeeded} 项 · 失败 {result.failed} 项{result.cancelled > 0 && ` · 已取消 ${result.cancelled} 项`}</p>
+          <strong>{result.retryError ? "插件重试失败" : "插件导入完成"}</strong>
+          <p>{result.retryError || <>成功 {result.succeeded} 项 · 失败 {result.failed} 项{result.cancelled > 0 && ` · 已取消 ${result.cancelled} 项`}</>}</p>
         </>)}
       </div>
       {visible && <>
-        <button type="button" className="hpp-import-toast-action" onClick={() => { onView(result.id); setDismissed(result.id); }}>查看结果</button>
+        <button type="button" className="hpp-import-toast-action" onClick={() => { onView(result.id); setDismissed(result.id); }}>
+          {result.stage === "complete" && result.retry ? "查看并重试" : "查看结果"}
+        </button>
         <button type="button" className="hpp-import-toast-close" aria-label="关闭导入通知" onClick={() => setDismissed(result.id)}><IClose size={16}/></button>
       </>}
     </div>

@@ -163,12 +163,23 @@ pub struct SubscriptionPreview {
 pub struct ImportOutcome {
     pub key: String,
     pub id: String,
+    pub name: String,
     pub plugin: Option<PluginInfo>,
     pub error: Option<PluginError>,
 }
 #[derive(Serialize)]
 pub struct ImportReport {
     pub items: Vec<ImportOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<ImportRetry>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportRetry {
+    token: String,
+    selected: Vec<String>,
+    allow_downgrade: bool,
+    install_only: bool,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -276,15 +287,23 @@ impl Distribution {
         updates_only: bool,
         subscriptions: Vec<SubscriptionPreview>,
     ) -> ImportPreview {
-        let token = uuid::Uuid::new_v4().to_string();
-        let preview = ImportPreview {
-            token: token.clone(),
+        let preview_items = items.iter().map(|c| c.info.clone()).collect();
+        let token = self.stage_pending(items, updates_only, subscriptions.clone());
+        ImportPreview {
+            token,
             name,
             description,
-            items: items.iter().map(|c| c.info.clone()).collect(),
+            items: preview_items,
             updates_only,
-            subscriptions: subscriptions.clone(),
-        };
+            subscriptions,
+        }
+    }
+    fn stage_pending(
+        &self,
+        items: Vec<Candidate>,
+        updates_only: bool,
+        subscriptions: Vec<SubscriptionPreview>,
+    ) -> String {
         let mut pending = self.pending.lock().unwrap();
         pending.retain(|_, p| p.created.elapsed() < Duration::from_secs(900));
         // Keep staged code bounded; lists contain references and download only selected entries.
@@ -311,8 +330,9 @@ impl Distribution {
                 break;
             }
         }
+        let token = uuid::Uuid::new_v4().to_string();
         pending.insert(
-            token,
+            token.clone(),
             Pending {
                 created: Instant::now(),
                 items,
@@ -320,7 +340,7 @@ impl Distribution {
                 subscriptions,
             },
         );
-        preview
+        token
     }
 }
 
@@ -1401,12 +1421,14 @@ impl PluginManager {
             }
             staged.remove(token).unwrap()
         };
+        let updates_only = pending.updates_only;
         let candidates = pending
             .items
-            .iter()
+            .into_iter()
             .filter(|c| selected.contains(&c.info.key))
             .collect::<Vec<_>>();
         let mut items = Vec::with_capacity(candidates.len());
+        let mut failed_candidates = Vec::new();
         let mut progress = ImportProgress {
             total: candidates.len(),
             completed: 0,
@@ -1423,7 +1445,7 @@ impl PluginManager {
                 if let Some(e) = &candidate.info.error {
                     return Err(e.clone());
                 }
-                let code = self.candidate_code(candidate, &op.cancel).await?;
+                let code = self.candidate_code(&candidate, &op.cancel).await?;
                 let meta = Self::inspect_document(&code).await?;
                 if candidate
                     .expected
@@ -1444,8 +1466,8 @@ impl PluginManager {
                     code,
                     origin.map(|origin| origin.manifest.as_ref().unwrap_or(&origin.location).clone()),
                     origin.cloned(),
-                    !pending.updates_only && allow_downgrade,
-                    if pending.updates_only {
+                    !updates_only && allow_downgrade,
+                    if updates_only {
                         None
                     } else {
                         Some(!install_only)
@@ -1461,21 +1483,36 @@ impl PluginManager {
                 Ok(p) => (Some(p), None),
                 Err(e) => (None, Some(e)),
             };
-            if !error.as_ref().is_some_and(|error| error.code == "CANCELLED") {
+            let cancelled = error.as_ref().is_some_and(|error| error.code == "CANCELLED");
+            if !cancelled {
                 progress.completed += 1;
                 if error.is_some() || plugin.as_ref().is_some_and(|plugin| plugin.error.is_some()) {
                     progress.failed += 1;
                 }
             }
+            let can_retry = !cancelled && error.is_some() && candidate.info.error.is_none();
             items.push(ImportOutcome {
                 key: candidate.info.key.clone(),
                 id: candidate.info.id.clone(),
+                name: candidate.info.name.clone(),
                 plugin,
                 error,
             });
+            if can_retry {
+                failed_candidates.push(candidate);
+            }
         }
-        self.discard_import(token);
-        Ok(ImportReport { items })
+        let retry = (!failed_candidates.is_empty()).then(|| {
+            let selected = failed_candidates.iter().map(|c| c.info.key.clone()).collect();
+            let token = self.distribution.stage_pending(failed_candidates, updates_only, vec![]);
+            ImportRetry {
+                token,
+                selected,
+                allow_downgrade,
+                install_only,
+            }
+        });
+        Ok(ImportReport { items, retry })
     }
     fn update_origin(entry: &IndexEntry) -> Option<PluginOrigin> {
         if let Some(url) = &entry.meta.update_url {

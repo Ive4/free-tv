@@ -74,6 +74,7 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 单个失败不影响其余，结束后汇总结果。已保存为订阅的列表，可在插件页顶部一键刷新。
 默认开启新插件的单项开关，也可选择仅安装。导入到已关闭的组时，成员要等整组开启后才会加载。导入成功和初始化成功分别显示。
 确认后在后台导入，切换页面时继续运行。「导入与订阅」显示正在处理的插件、完成数、成功数及失败数，可主动取消。取消会保留已经安装的插件。导入结束后，当前页面的 Toast 汇报成功、失败及取消数量，并可打开导入结果。导入结果立即加入「已安装」，界面清空来源筛选并展开本次涉及的分组。
+安装失败时，Toast 提供「查看并重试」。在导入结果中点击「重试失败项」，宿主按原来的安装选项在后台重试未安装成功的条目，并更新原批次的结果。重试数据在当前会话中临时保留，失效时提示重新读取。文件已安装但初始化失败时，可在该插件详情重试初始化。
 初始化中的插件不参与业务来源选择；需要人工处理时可直接进入详情页，不要求先搜索来触发加载。
 导入的 TVBox 采集接口和 JS Spider 使用同一来源列表、分类、搜索、播放器和本地片库。
 导入的 Kazumi 规则可从搜索进入统一选集和播放器，使用同一本地片库。包含 [`hghubCatalog`](01-plugin-file.md#分类目录扩展) 的规则也在分类页显示片源、栏目和作品。
@@ -270,6 +271,7 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 | `plugin_list()` | 插件清单：元信息、启用状态、初始化状态、来源、可用能力及具体方法、缺少的必需能力 |
 | `plugin_import(source)` | 导入：本地路径、URL、粘贴的源码、插件列表 |
 | `hpp_manage("distribution.preview", { kind, locations?, content?, requestId })` | 内部读取预览。使用地址列表或粘贴内容，`kind` 支持 `auto`，条目返回识别后的类型 |
+| `hpp_manage("distribution.apply", { token, selected, allowDowngrade, installOnly, requestId })` | 安装所选预览条目，返回 `items` 及可选的 `retry`。`retry` 包含失败条目的一次性 `token`、`selected` 和原来的安装选项。界面用这些参数和新的 `requestId` 发起重试 |
 | `hpp_manage("distribution.progress", { requestId })` | 查询同一导入请求的处理数量、失败数量和当前条目。导入结束后返回 `null`，最终结果由导入请求返回 |
 | `hpp_manage("subscriptions.save", { token, locations })` | 保存当前预览中的一个或多个远程列表，按地址合并并一次写入。也可用 `location` 保存单个地址 |
 | `plugin_set_enabled(id, enabled)` / `plugin_remove(id)` | 开关与移除 |
