@@ -185,3 +185,65 @@ fn takeover_consent_cannot_disconnect_a_later_session() {
     );
     assert_eq!(remote.check(&second, now), Ok(()));
 }
+use serde_json::json;
+
+fn handoff_action() -> Action {
+    serde_json::from_value(json!({
+        "kind": "startPlaybackHandoff",
+        "target": { "pluginId": "fixture.local", "mediaId": "one", "playlistId": "main",
+            "episodeId": "paged-actual", "positionSec": 1450.0 }
+    })).expect("a handoff accepts exact identifiers and the original playhead")
+}
+
+fn handoff_peer() -> Peer {
+    Peer::App { install: "test-install".into(), name: "Test phone".into() }
+}
+
+#[test]
+fn handoff_requires_paired_app_and_accepts_exact_position() {
+    let action = handoff_action();
+    assert_eq!(serde_json::to_value(&action).unwrap()["target"]["positionSec"], 1450.0);
+    assert_eq!(super::tv_remote::validate_action(&action, false), Err(RemoteError::Unsupported));
+    assert_eq!(super::tv_remote::validate_action(&action, true), Ok(()));
+    for (name, value) in [("playlistId", json!("")), ("episodeId", json!("a".repeat(257))),
+        ("positionSec", json!(-1)), ("positionSec", json!("NaN")), ("mediaUrl", json!("https://fixture.invalid"))] {
+        let mut payload = serde_json::to_value(&action).unwrap();
+        payload["target"][name] = value;
+        assert!(serde_json::from_value::<Action>(payload)
+            .map_or(true, |action| super::tv_remote::validate_action(&action, true).is_err()));
+    }
+}
+
+#[test]
+fn handoff_replay_cancels_and_expires_without_dispatching_twice() {
+    use super::tv_remote_handoff::PlaybackHandoffEvent;
+    let now = Instant::now();
+    let mut remote = RemoteSessions::default();
+    let token = remote.start(handoff_peer(), now);
+    let connection = remote.connection(now).unwrap().id;
+    remote.submit(&token, 1, handoff_action(), now).unwrap();
+    let pending = remote.take(now).unwrap();
+    remote.finish(pending.ticket, "received".into());
+    let receipt = serde_json::to_value(remote.handoff_status(1, now)).unwrap();
+    assert_eq!(receipt["requestId"], 1);
+    remote.submit(&token, 1, handoff_action(), now).unwrap();
+    assert!(remote.take(now).is_none());
+    assert!(remote.update_handoff(connection, 1, PlaybackHandoffEvent::Confirm, now));
+    let expired = serde_json::to_value(remote.handoff_status(1, now + Duration::from_secs(30))).unwrap();
+    assert_eq!(expired, json!({"requestId":1, "phase":"cancelled", "reason":"timedOut"}));
+    assert!(remote.active_handoff(now + Duration::from_secs(30)).is_none());
+}
+
+#[test]
+fn handoff_old_connection_cannot_finish_new_request() {
+    use super::tv_remote_handoff::PlaybackHandoffEvent;
+    let now = Instant::now();
+    let mut remote = RemoteSessions::default();
+    remote.start(handoff_peer(), now);
+    let old = remote.connection(now).unwrap().id;
+    let token = remote.start(handoff_peer(), now);
+    remote.submit(&token, 1, handoff_action(), now).unwrap();
+    remote.take(now).unwrap();
+    assert!(!remote.update_handoff(old, 1, PlaybackHandoffEvent::Start, now));
+    assert_eq!(serde_json::to_value(remote.handoff_status(1, now)).unwrap()["phase"], "resolving");
+}
