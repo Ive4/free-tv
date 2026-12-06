@@ -233,7 +233,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await stacked.getByRole("button", { name: /查看 本地虚构影院 的设置与日志/ }).click();
   await auditTvButtons(page, report, "插件中心 · 插件详情", stacked);
   await press("Escape");
-  await stacked.getByRole("button", { name: "导入插件", exact: true }).click();
+  await stacked.getByRole("button", { name: "导入与订阅", exact: true }).click();
   await auditTvButtons(page, report, "插件中心 · 导入与订阅", stacked);
   await press("Escape");
   await press("Escape");

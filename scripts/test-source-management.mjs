@@ -48,6 +48,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   const groupButton = page.getByRole("button", { name: "虚构 HGhub 合集", exact: true });
   assert.equal(await groupButton.count(), 1, "Sources from one manifest form one collapsed group");
   await page.getByText(base + "/distribution/box.json", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "复制地址", exact: true }).count(), 0);
   const groupSwitch = page.getByRole("switch", { name: "启用 虚构 HGhub 合集 插件组", exact: true });
   const singletonSwitch = page.getByRole("switch", { name: "启用 虚构 TVBox 订阅 插件组", exact: true });
   assert.equal(await groupSwitch.count(), 1, "A manifest group has its own switch");
@@ -58,6 +59,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   const groupDetail = page.getByRole("region", { name: "分组详情" });
   assert(await groupDetail.isVisible(), "Selecting a group opens its details");
   await groupDetail.getByRole("heading", { name: "虚构 HGhub 合集", exact: true }).waitFor();
+  await groupDetail.getByRole("button", { name: "复制地址", exact: true }).waitFor();
   await groupDetail.getByRole("button", { name: /^虚构好片库/ }).click();
   const pluginDetail = page.getByRole("region", { name: "插件详情" });
   await pluginDetail.getByRole("button", { name: "检测来源", exact: true }).click();
@@ -115,6 +117,8 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   let invalid = (await host("list", {})).find(p => p.meta.id === "fixture.health-gone");
   assert.equal(invalid.sourceInvalid, true);
   assert.equal(invalid.enabled, true);
+  const stateFilter = page.getByRole("combobox", { name: "片源状态", exact: true });
+  assert.equal(await stateFilter.inputValue(), "invalid");
   await page.getByRole("button", { name: "撤销标记", exact: true }).click();
   await mark.waitFor();
   assert.equal((await host("list", {})).find(p => p.meta.id === invalid.meta.id).sourceInvalid, false);
@@ -200,7 +204,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   assert.equal(invalid.sourceInvalid, true, "Reimport keeps the explicit invalid state");
   assert.equal(invalid.sourceCheck, undefined);
   await openPluginCenter(page);
-  await page.getByRole("navigation", { name: "片源状态" }).getByRole("button", { name: "无效", exact: true }).click();
+  await stateFilter.selectOption("invalid");
   await page.getByRole("button", { name: "查看 虚构旧片库 的设置与日志", exact: true }).click();
   await pluginDetail.getByRole("button", { name: "复测来源", exact: true }).click();
   const restore = pluginDetail.getByRole("button", { name: "恢复启用", exact: true });
