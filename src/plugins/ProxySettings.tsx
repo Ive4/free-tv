@@ -20,7 +20,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (v: P
   const { sources } = useHost(), ref = useRef<HTMLDialogElement>(null), pending = useRef(false);
   const [draft, setDraft] = useState<ProxyConfig | null>(null);
   const [busy, setBusy] = useState<"" | "test" | "save">(""), [error, setError] = useState("");
-  const [probe, setProbe] = useState<Probe | null>(null), [visible, setVisible] = useState(false);
+  const [probe, setProbe] = useState<Probe | null>(null);
   const targets = sources.flatMap(p => p.endpoint ? [{ id: p.meta.id, name: p.meta.name, url: p.endpoint.url }] : []);
   const [target, setTarget] = useState(targets[0]?.url || "");
   const close = () => { if(!pending.current)onClose(); };
@@ -53,8 +53,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (v: P
       {(["system", "custom"] as const).map(source => <button key={source} disabled={disabled} aria-pressed={draft?.source === source} onClick={() => edit({ source })}>{labels[source]}</button>)}
     </div>
     {draft?.source === "custom" && <>
-      <label data-tv-fill-private>代理地址<input aria-label="代理地址" type={visible?"text":"password"} autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:7890" value={draft.url} disabled={disabled} onChange={e => edit({ url: e.target.value })}/></label>
-      <button className="hg-proxy-reveal" disabled={disabled} onClick={() => setVisible(v => !v)}>{visible ? "隐藏地址" : "显示地址"}</button>
+      <label data-tv-fill-private>代理地址<input aria-label="代理地址" type="text" autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:7890" value={draft.url} disabled={disabled} onChange={e => edit({ url: e.target.value })}/></label>
       <p>支持 HTTP、HTTPS、SOCKS。使用电脑上的代理时，请填写电脑的局域网地址。</p>
     </>}
     <div className="hg-proxy-default"><span>默认使用代理</span><Toggle label="默认使用代理" on={draft?.enabled === true} disabled={disabled} onChange={enabled => edit({ enabled })}/></div>
