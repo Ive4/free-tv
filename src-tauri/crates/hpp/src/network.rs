@@ -1,6 +1,7 @@
 use crate::{
     model::Meta,
     network_policy,
+    proxy::{self, PluginMode, Route},
     store::{atomic_write, now},
     wire::Transfer,
     PluginError, Result,
@@ -62,6 +63,7 @@ impl CookieJars {
 pub struct Network {
     pub meta: Meta,
     pub strict_override: Option<bool>,
+    proxy_mode: Mutex<PluginMode>,
     jar: Mutex<CookieJars>,
     jar_path: PathBuf,
     gate: Arc<tokio::sync::Semaphore>,
@@ -127,6 +129,7 @@ impl Network {
         Ok(Self {
             meta,
             strict_override: strict,
+            proxy_mode: Default::default(),
             jar: Mutex::new(jar),
             jar_path,
             gate: Arc::new(tokio::sync::Semaphore::new(6)),
@@ -142,6 +145,13 @@ impl Network {
     pub fn strict(&self) -> bool {
         self.strict_override
             .unwrap_or_else(network_policy::strict_security)
+    }
+    pub(crate) fn set_proxy_mode(&self, mode: PluginMode) {
+        *self.proxy_mode.lock().unwrap() = mode;
+    }
+
+    pub(crate) fn proxy_route(&self) -> Route {
+        proxy::route(*self.proxy_mode.lock().unwrap())
     }
     pub fn target(&self, raw: &str) -> Result<Url> {
         crate::model::url(raw, self.meta.allow_insecure_http, false)?;
@@ -415,11 +425,11 @@ impl Network {
     }
     // A pool is bound to validated DNS answers and the effective network policy.
     // Revalidate periodically; never reuse a pool across proxy/security changes.
-    async fn client(&self, target: &Url, cancel: &CancellationToken) -> Result<reqwest::Client> {
+    async fn client(&self, route: &Route, target: &Url, cancel: &CancellationToken) -> Result<reqwest::Client> {
         let strict = self.strict();
         let key = format!(
             "{}:{}:{}",
-            crate::proxy::generation(),
+            route.cache_key(),
             strict,
             target.origin().ascii_serialization()
         );
@@ -443,7 +453,7 @@ impl Network {
             .pool_max_idle_per_host(6)
             .user_agent("HGhub/HPP-dev")
             .resolve_to_addrs(target.host_str().unwrap(), &addrs);
-        let client = crate::proxy::configure(builder, &crate::proxy::snapshot())
+        let client = proxy::configure(builder, route)
             .map_err(|e| PluginError::new("NETWORK", e))?
             .build()
             .map_err(|_| PluginError::new("NETWORK", "无法创建 HTTP 客户端"))?;
@@ -470,7 +480,7 @@ impl Network {
         queue: Queue,
         cancel: &CancellationToken,
     ) -> Result<Response> {
-        self.request_with_validator(raw, method, headers, body, cookies, follow, queue, cancel, None).await
+        self.request_with_validator(&self.proxy_route(), raw, method, headers, body, cookies, follow, queue, cancel, None).await
     }
 
     pub(crate) fn cache_target(&self, raw: &str, headers: &HeaderMap) -> Option<Url> {
@@ -508,6 +518,7 @@ impl Network {
 
     pub(crate) async fn request_with_validator(
         &self,
+        route: &Route,
         raw: &str,
         method: Method,
         headers: HeaderMap,
@@ -527,6 +538,7 @@ impl Network {
                 explicit.remove("cookie");
             }
             let mut outgoing = self.outgoing(
+                route.clone(),
                 target.clone(),
                 method.clone(),
                 explicit.clone(),
@@ -557,6 +569,7 @@ impl Network {
     ) -> Result<Transfer> {
         use crate::disk_cache::Metadata;
 
+        let route = self.proxy_route();
         let v = p.json();
         let effective = headers(&v["headers"])?;
         let mut target = self.target(v["url"].as_str()
@@ -597,7 +610,7 @@ impl Network {
             let headers = effective.iter().map(|(name, value)| (name.as_str(), value.as_bytes()))
                 .collect::<std::collections::BTreeMap<_, _>>();
             let max_bytes = v["maxBytes"].as_u64().unwrap_or(2 * 1024 * 1024).clamp(1, 8 * 1024 * 1024);
-            Some(json!([crate::proxy::generation(), self.strict(), target.as_str(),
+            Some(json!([route.cache_key(), self.strict(), target.as_str(),
                 headers, credentials, v["redirect"], max_bytes, v["responseType"], v["charset"], ttl_ms]).to_string())
         } else {
             None
@@ -621,7 +634,7 @@ impl Network {
         let validator = old.as_ref().and_then(|old| old.metadata.validator());
         let mut attempt = 0;
         loop {
-            let result = self.fetch_once(&p, target.clone(), cancel.clone(), validator.clone(), force).await;
+            let result = self.fetch_once(&route, &p, target.clone(), cancel.clone(), validator.clone(), force).await;
             let failed = match &result {
                 Err(error) => matches!(error.code.as_str(), "NETWORK" | "TIMEOUT"),
                 Ok(response) => response.status.is_server_error(),
@@ -711,6 +724,7 @@ impl Network {
 
     async fn fetch_once(
         self: &Arc<Self>,
+        route: &Route,
         p: &Transfer,
         target: Url,
         cancel: CancellationToken,
@@ -774,6 +788,7 @@ impl Network {
                 .clamp(1, 8 * 1024 * 1024) as usize;
             self
                 .buffered(
+                    route,
                     target,
                     method,
                     headers,

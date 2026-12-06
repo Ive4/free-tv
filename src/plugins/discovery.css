@@ -74,7 +74,7 @@
   background: var(--p-s1);
   box-shadow: var(--hg-panel-rim);
 }
-.discovery-page.hpp-category-page .hpp-content-entries button > svg { margin-left: auto; flex-shrink: 0; }
+.discovery-page.hpp-category-page .hpp-content-entries button > .hg-icon { margin-left: auto; flex-shrink: 0; }
 .discovery-page.hpp-category-page .hpp-content-entries button strong { overflow-wrap: anywhere; }
 .category-tree-loading { grid-column: 2; }
 .category-loading-label { margin: 0 0 12px; font-size: 13px; }
@@ -118,4 +118,10 @@
 
 .discovery-page.refined-mobile.hpp-library-page .hpp-local-library:not(.library-history) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (min-width: 600px) {
+  .discovery-page.refined-mobile.hpp-library-page .hpp-local-library:not(.library-history) {
+    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  }
 }

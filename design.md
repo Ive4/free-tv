@@ -15,7 +15,8 @@ HGhub 的主要任务是找片、播放、选集和续播。海报和视频提�
 | 次要文字 | `--p-mut`、`--p-dim` | `#c5c5c5`、`#a0a0a0` | `#5c5c5c`、`#646464` |
 | 主操作与选中按钮 | `--hg-button-glass`、`--hg-button-rim` | 半透明灰底、白字 | 浅灰玻璃底、深色字 |
 | 次要按钮与下拉框 | `--hg-quiet-button-glass`、`--hg-quiet-button-rim` | 低亮度灰玻璃 | 低对比浅灰玻璃 |
-| 开关与强调色 | `--p-primary`、`--p-on-primary` | `#f5f5f5`、`#151515` | `#202020`、`#ffffff` |
+| 强调色 | `--p-primary`、`--p-on-primary` | `#f5f5f5`、`#151515` | `#202020`、`#ffffff` |
+| 开启的开关 | `--p-toggle-on` | `#30d158`，白色滑块 | `#34c759`，白色滑块 |
 | 键盘焦点 | `--hg-focus` | `#6be8f7` | `#12677d` |
 
 - 搜索范围、分类目录、片库工具栏、设置分组和插件面板用实底、1 px 的 `--surface-border` 边框与 `--hg-panel-rim` 内高光区分层级。

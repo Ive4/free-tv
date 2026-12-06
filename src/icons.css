@@ -1,0 +1,12 @@
+.hg-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  line-height: 0;
+  vertical-align: middle;
+}
+
+.hg-icon > div { display: contents; }
+.hg-icon svg { flex: none; stroke-width: var(--hg-icon-stroke); }
+.hg-icon-filled svg { fill: currentColor; }

@@ -13,7 +13,8 @@ interface ImportItem {
   key: string; id: string; name: string; description: string; version: string; source: string;
   installedVersion?: string; error?: PluginFailure; kind?: ImportKind;
 }
-interface Preview { token: string; name: string; description: string; items: ImportItem[]; updatesOnly: boolean; subscriptions: (Omit<Subscription, "id" | "kind"> & { kind: ImportKind })[] }
+export interface ImportPreview { token: string; name: string; description: string; items: ImportItem[]; updatesOnly: boolean; subscriptions: (Omit<Subscription, "id" | "kind"> & { kind: ImportKind })[] }
+export type RemoteImport = { kind: "locations"; locations: string[] } | { kind: "preview"; preview: ImportPreview };
 interface ImportProgress { total: number; completed: number; failed: number; currentName: string }
 interface UpdateStatus { id: string; status: "current" | "available" | "failed" | "noSource"; error?: PluginFailure }
 type ReadKind = ImportKind | "auto";
@@ -68,21 +69,24 @@ function ImportProgressPanel({ task, onCancel }: { task: ActiveImport; onCancel:
   </section>;
 }
 
-export default function PluginDistribution({ plugins, reload, active, importResultId, onViewInstalled }: {
+export default function PluginDistribution({ plugins, reload, active, importResultId, remoteImport, onViewInstalled }: {
   plugins: InstalledPlugin[]; reload: () => Promise<void>;
-  active: boolean; importResultId?: string; onViewInstalled: () => void;
+  active: boolean; importResultId?: string; remoteImport?: RemoteImport; onViewInstalled: () => void;
 }) {
   const request = usePluginRequests();
   const host = useHost();
   const { pluginImport: { start, cancel, running, result } } = host;
   const [kind, setKind] = useState<ReadKind>("auto");
-  const [location, setLocation] = useState(""), [code, setCode] = useState("");
-  const [preview, setPreview] = useState<Preview | null>(null), [selected, setSelected] = useState<string[]>([]);
+  const [location, setLocation] = useState(() => remoteImport?.kind === "locations" ? remoteImport.locations.join("\n") : "");
+  const [code, setCode] = useState("");
+  const [preview, setPreview] = useState<ImportPreview | null>(() => remoteImport?.kind === "preview" ? remoteImport.preview : null);
+  const [selected, setSelected] = useState<string[]>(() => preview?.items.filter(item => !item.error).map(item => item.key) ?? []);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [downgrade, setDowngrade] = useState(false), [installOnly, setInstallOnly] = useState(false);
   const [updates, setUpdates] = useState<UpdateStatus[]>([]);
   const [directoryFiles, setDirectoryFiles] = useState<{ name: string; location: string }[]>([]);
-  const token = useRef<string | null>(null);
+  const token = useRef<string | null>(preview?.token ?? null);
+  const mounted = useRef(false);
   const previewTitle = useRef<HTMLHeadingElement>(null);
   const resultsTitle = useRef<HTMLHeadingElement>(null);
   const focusedResult = useRef<string | null>(null);
@@ -94,8 +98,17 @@ export default function PluginDistribution({ plugins, reload, active, importResu
     focusedResult.current = importResultId;
     resultsTitle.current?.focus();
   }, [active, importResultId, result?.id]);
-  useEffect(() => () => { if (token.current) void pluginCommand("distribution.discard", { token: token.current }).catch(() => {}); }, []);
-  const replacePreview = (next: Preview | null, changedOnly = false) => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      // StrictMode repeats effect setup when a received preview is already staged.
+      queueMicrotask(() => {
+        if (!mounted.current && token.current) void pluginCommand("distribution.discard", { token: token.current }).catch(() => {});
+      });
+    };
+  }, []);
+  const replacePreview = (next: ImportPreview | null, changedOnly = false) => {
     if (token.current && token.current !== next?.token) void pluginCommand("distribution.discard", { token: token.current }).catch(() => {});
     token.current = next?.token || null; setPreview(next); setSelected(next?.items.filter(i => !i.error && (!changedOnly || newer(i.version, i.installedVersion))).map(i => i.key) || []);
   };
@@ -115,7 +128,7 @@ export default function PluginDistribution({ plugins, reload, active, importResu
     if ("locations" in input && !input.locations.length) return;
     replacePreview(null);
     setUpdates([]);
-    replacePreview(await request<Preview>("distribution.preview", { kind, ...input }));
+    replacePreview(await request<ImportPreview>("distribution.preview", { kind, ...input }));
   };
   const apply = () => {
     if (!preview || !start({ token: preview.token, selected, allowDowngrade: downgrade, installOnly })) return;
@@ -221,12 +234,12 @@ export default function PluginDistribution({ plugins, reload, active, importResu
     </p>)}</section>}
     <section className="hpp-subscriptions" aria-label="插件订阅"><div className="hpp-section-title"><h2><IList size={18}/>插件订阅</h2><span>{host.updates.subscriptions.length} 个列表</span></div>
       {host.updates.subscriptions.length ? host.updates.subscriptions.map(subscription => <div className="hpp-subscription" key={subscription.id}><div><strong>{subscription.name}</strong><small>{subscription.location}</small>{subscription.description && <p>{subscription.description}</p>}</div>
-        <button disabled={busy} onClick={() => void run(async () => { setUpdates([]); replacePreview(await request<Preview>("subscriptions.refresh", { id: subscription.id }), true); })}>刷新订阅 · {subscription.name}</button>
+        <button disabled={busy} onClick={() => void run(async () => { setUpdates([]); replacePreview(await request<ImportPreview>("subscriptions.refresh", { id: subscription.id }), true); })}>刷新订阅 · {subscription.name}</button>
         <button disabled={busy} onClick={() => void run(async () => { await request("subscriptions.remove", { id: subscription.id }); await host.refreshUpdates(); })}>取消订阅 · {subscription.name}</button></div>) : <p className="hpp-muted">远程来源列表可在导入预览中保存为订阅。</p>}
     </section>
     <section className="hpp-update-queue" aria-label="插件更新队列"><div className="hpp-section-title"><h2><IRefresh size={18}/>插件更新</h2>
         <button disabled={busy || !plugins.length} onClick={() => void run(async () => {
-          const result = await request<{ preview: Preview; statuses: UpdateStatus[] }>("updates.check", { ids: plugins.map(p => p.meta.id) });
+          const result = await request<{ preview: ImportPreview; statuses: UpdateStatus[] }>("updates.check", { ids: plugins.map(p => p.meta.id) });
           replacePreview(result.preview.items.length ? result.preview : null); if (!result.preview.items.length) void pluginCommand("distribution.discard", { token: result.preview.token });
           setUpdates(result.statuses);
         })}>检查插件更新</button>

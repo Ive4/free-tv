@@ -22,7 +22,8 @@ import { registerBackHandler } from "../back";
 import { setMobileOrientation } from "../orientation";
 import { isMobile } from "../environment";
 import MediaDetailSheet from "./MediaDetailSheet";
-import { contentSnapshot, peekMetadata, storeMetadata } from './metadataCache';
+import { IActivity } from "../icons";
+import { contentSnapshot, metadataCacheGeneration, peekMetadata, storeMetadata } from './metadataCache';
 import { syncTracking, trackingPlaylist } from "./tracking";
 
 /** Only explicit season/episode identities can suggest alignment. Never infer from index. */
@@ -38,7 +39,18 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   const app = useStore();
   const viewActive = useRef(active); viewActive.current = active;
   const host = useHost(), request = usePluginRequests(), metadataRequest = usePluginRequests();
-  const [detail, setDetail] = useState<MediaDetail | null>(() => peekMetadata<MediaDetail>(plugin, 'media.getDetail', { id: mediaId }) || null), [error, setError] = useState("");
+  const [detailState, setDetailState] = useState<{ detail: MediaDetail; cacheGeneration: number | null } | null>(() => {
+    const detail = peekMetadata<MediaDetail>(plugin, 'media.getDetail', { id: mediaId });
+    return detail ? { detail, cacheGeneration: metadataCacheGeneration() } : null;
+  });
+  const detail = detailState?.detail ?? null;
+  const [error, setError] = useState("");
+  const mergeDetail = (cacheGeneration: number, merge: (detail: MediaDetail) => MediaDetail) => {
+    setDetailState(current => current && {
+      detail: merge(current.detail),
+      cacheGeneration: current.cacheGeneration === cacheGeneration ? cacheGeneration : null,
+    });
+  };
   const [snapshot, setSnapshot] = useState<MediaDetail | null>(null);
   const previewing = presentation.mode === "preview" || presentation.mode === "feed";
   const [playIntent, setPlayIntent] = useState(0);
@@ -97,8 +109,15 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     const clear = () => prefetch.clear();
     const hidden = () => { if (document.hidden) clear(); };
     const success = onPluginAuthSuccess(clear), failure = onPluginAuthFailure(clear);
-    window.addEventListener('hpp.changed', clear); document.addEventListener('visibilitychange', hidden);
-    return () => { clear(); success(); failure(); window.removeEventListener('hpp.changed', clear); document.removeEventListener('visibilitychange', hidden); };
+    window.addEventListener('hpp.changed', clear);
+    window.addEventListener('hpp.proxy.changed', clear);
+    document.addEventListener('visibilitychange', hidden);
+    return () => {
+      clear(); success(); failure();
+      window.removeEventListener('hpp.changed', clear);
+      window.removeEventListener('hpp.proxy.changed', clear);
+      document.removeEventListener('visibilitychange', hidden);
+    };
   }, [prefetch, environmentKey]);
   useEffect(() => { if (!active || !fullPlayback || detailOpen) prefetch.clear(); }, [active, fullPlayback, detailOpen, prefetch]);
   const canPlay = plugin.enabled && ["ready", "unloaded"].includes(plugin.status);
@@ -112,10 +131,15 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     await latestHost.current.refreshLibrary();
   };
   const saveRef = useRef(save); saveRef.current = save;
-  useEffect(() => { if (detail) storeMetadata(plugin, 'media.getDetail', { id: mediaId }, detail, true); }, [detail]);
+  useEffect(() => {
+    if (detailState?.cacheGeneration === metadataCacheGeneration()) {
+      storeMetadata(plugin, 'media.getDetail', { id: mediaId }, detailState.detail, true);
+    }
+  }, [detailState]);
   useEffect(() => {
     if (!needsDetail) return;
     let live = true;
+    const cacheGeneration = metadataCacheGeneration();
     void metadataRequest.read<MediaDetail>(plugin, 'media.getDetail', { id: mediaId }, detailRound > 0,
       saved => {
         if (!live) return;
@@ -133,7 +157,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
         }
       }).then(d => {
       if (!live) return;
-      setDetail(d);
+      setDetailState({ detail: d, cacheGeneration });
       const liveList = d.playlists.find(p => p.episodes.some(ep => ep.id === current.current?.ep.id));
       const chosenList = liveList || d.playlists.find(p => p.id === entry?.lastProgress?.playlistId) || d.playlists[0];
       setPlaylist(chosenList?.id || "");
@@ -244,6 +268,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     if (!detail) return;
     startedFromSource.current = true;
     let live = true;
+    const cacheGeneration = metadataCacheGeneration();
     void (async () => {
       let list = detail.playlists.find(p => p.id === start.playlistId);
       const cursors = new Set<string>();
@@ -258,7 +283,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       const ep = list?.episodes.find(e => e.id === start.episodeId);
       if (!list || !ep || ep.locked) { setError("候选分集已变化或不可播放，请重新选择分集。"); return; }
       const loadedList = list;
-      setDetail(old => old && ({ ...old, playlists: old.playlists.map(p => p.id === loadedList.id ? loadedList : p) }));
+      mergeDetail(cacheGeneration, old => ({ ...old, playlists: old.playlists.map(p => p.id === loadedList.id ? loadedList : p) }));
       setPlaylist(list.id); void play(ep, "play", list.id, selection.current, start.positionSec);
     })().catch(e => { if (live) setError(pluginError(e)); });
     return () => { live = false; };
@@ -270,6 +295,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     if (previewing && entryEpisodeId) { void play({ id: entryEpisodeId, index: 1 }, "play", undefined); return; }
     if (!detail) return;
     let live = true;
+    const cacheGeneration = metadataCacheGeneration();
     void (async () => {
       const resume = entry?.lastProgress;
       let list = detail.playlists.find(p => p.id === resume?.playlistId) || detail.playlists[0];
@@ -285,7 +311,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       }
       if (!live) return;
       const loaded = list;
-      setDetail(old=>old && ({...old,playlists:old.playlists.map(p=>p.id===loaded.id?loaded:p)}));
+      mergeDetail(cacheGeneration, old => ({ ...old, playlists: old.playlists.map(p => p.id === loaded.id ? loaded : p) }));
       const first=list.episodes.find(e=>e.id===wanted) || list.episodes[0];
       setPlaylist(list.id);
       if (!first || first.locked) { setError(first?.lockReason || "请选择可播放的分集"); return; }
@@ -329,9 +355,10 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   };
   const more = async () => {
     if (!currentList?.next) return; setBusy(true);
+    const cacheGeneration = metadataCacheGeneration();
     try {
       const result = await metadataRequest.read<Page<Episode>>(plugin, 'media.listEpisodes', { mediaId, playlistId: playlist, cursor: currentList.next, limit: 100 });
-      setDetail(d => d ? { ...d, playlists: d.playlists.map(p => p.id === playlist ? { ...p, episodes: [...p.episodes, ...result.items.filter(e => !p.episodes.some(old => old.id === e.id))], next: result.next } : p) } : d);
+      mergeDetail(cacheGeneration, d => ({ ...d, playlists: d.playlists.map(p => p.id === playlist ? { ...p, episodes: [...p.episodes, ...result.items.filter(e => !p.episodes.some(old => old.id === e.id))], next: result.next } : p) }));
     } catch (e) { setError(pluginError(e)); } finally { setBusy(false); }
   };
   const chooseList = (id: string) => {
@@ -353,8 +380,9 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       const cursor = currentList.next, listId = currentList.id;
       if (pagePending.current === JSON.stringify([listId, cursor])) return;
       pagePending.current = JSON.stringify([listId, cursor]);
+      const cacheGeneration = metadataCacheGeneration();
       void metadataRequest.read<Page<Episode>>(plugin, 'media.listEpisodes', { mediaId, playlistId: listId, cursor, limit: 100 }).then(page => {
-        setDetail(d => d && ({ ...d, playlists: d.playlists.map(p => p.id !== listId || p.next !== cursor ? p : {
+        mergeDetail(cacheGeneration, d => ({ ...d, playlists: d.playlists.map(p => p.id !== listId || p.next !== cursor ? p : {
           ...p, next: page.next === cursor ? null : page.next,
           episodes: [...p.episodes, ...page.items.filter(e => !p.episodes.some(old => old.id === e.id))],
         }) }));
@@ -376,9 +404,10 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       let target = direction > 0 ? nextEpisode : previousEpisode;
       if (!target && direction > 0 && currentList.next && plugin.methods.includes('media.listEpisodes')) {
         setBusy(true);
+        const cacheGeneration = metadataCacheGeneration();
         const result = await metadataRequest.read<Page<Episode>>(plugin, 'media.listEpisodes', { mediaId, playlistId: currentList.id, cursor: currentList.next, limit: 100 });
         const added = result.items.filter(e => !currentList.episodes.some(old => old.id === e.id));
-        setDetail(d => d && ({ ...d, playlists: d.playlists.map(p => p.id === currentList.id ? { ...p, episodes: [...p.episodes, ...added], next: result.next === currentList.next ? null : result.next } : p) }));
+        mergeDetail(cacheGeneration, d => ({ ...d, playlists: d.playlists.map(p => p.id === currentList.id ? { ...p, episodes: [...p.episodes, ...added], next: result.next === currentList.next ? null : result.next } : p) }));
         target = added[0];
       }
       if (!viewActive.current) return;
@@ -422,7 +451,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   const episodesPanel = <div className="hg-episode-picker"><div className="hg-section-title"><h3>选集</h3><span>{episodeSummary}</span></div>
     {(detail?.playlists.length || 0) > 1 && <div className="hpp-playlists" aria-label="播放列表">{detail?.playlists.map(p=><button key={p.id} aria-pressed={p.id===playlist} className={p.id===playlist?"selected":""} disabled={busy} onClick={()=>chooseList(p.id)}>{p.label||p.id}</button>)}</div>}
     {displayList && displayList.episodes.length > 50 && <div className="hg-episode-ranges" aria-label="分集范围">{Array.from({length:Math.ceil(displayList.episodes.length/50)},(_,i)=><button key={i} aria-pressed={episodePage===i} onClick={()=>setEpisodePage(i)}>{i*50+1}–{Math.min((i+1)*50,displayList.episodes.length)}</button>)}</div>}
-    {[...new Set(pagedEpisodes.map(e=>e.season))].map(season=><section key={season??"none"}>{season!==undefined&&<h4>{detail?.seasons?.find(s=>s.number===season)?.label||`第 ${season} 季`}</h4>}<div className="hpp-episodes">{pagedEpisodes.filter(e=>e.season===season).map(ep=><button key={ep.id} title={ep.lockReason||ep.title} className={highlighted===ep.id?"selected":""} aria-label={ep.label||`第 ${ep.index} 集`} aria-pressed={highlighted===ep.id} disabled={busy||ep.locked||!canPlay} onClick={()=>beginEpisode(ep)}><span>{ep.episodeNumber??ep.index}</span>{highlighted===ep.id&&<i aria-hidden="true">▮▮▮</i>}{ep.locked&&<small>不可用</small>}</button>)}</div></section>)}
+    {[...new Set(pagedEpisodes.map(e=>e.season))].map(season=><section key={season??"none"}>{season!==undefined&&<h4>{detail?.seasons?.find(s=>s.number===season)?.label||`第 ${season} 季`}</h4>}<div className="hpp-episodes">{pagedEpisodes.filter(e=>e.season===season).map(ep=><button key={ep.id} title={ep.lockReason||ep.title} className={highlighted===ep.id?"selected":""} aria-label={ep.label||`第 ${ep.index} 集`} aria-pressed={highlighted===ep.id} disabled={busy||ep.locked||!canPlay} onClick={()=>beginEpisode(ep)}><span>{ep.episodeNumber??ep.index}</span>{highlighted===ep.id&&<i aria-hidden="true"><IActivity size={12}/></i>}{ep.locked&&<small>不可用</small>}</button>)}</div></section>)}
     {!detail && !!snapshotList?.episodes.length && <div className="hpp-episodes">{snapshotList.episodes.slice(episodePage * 50, (episodePage + 1) * 50).map(ep =>
       <button key={ep.id} disabled aria-label={ep.label || `第 ${ep.index} 集`}><span>{ep.episodeNumber ?? ep.index}</span></button>)}</div>}
     {!displayList?.episodes.length && <p className="hg-episode-empty">{detail ? "暂无分集，可尝试其他播放列表" : "正在读取分集…"}</p>}

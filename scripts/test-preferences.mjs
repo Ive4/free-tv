@@ -16,8 +16,15 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   const settings=()=>openSettings(page);
   const categoryCards='.hpp-category-page .category-listing .hpp-cards';
   await settings();
+  const tvModeOff = page.getByRole('button', { name: '电视模式', exact: true, pressed: false });
+  const tvModeOn = page.getByRole('button', { name: '电视模式', exact: true, pressed: true });
+  await tvModeOff.click();
+  await page.waitForFunction(() => window.__HPP_TEST_WINDOW_COMMANDS__.includes('tv_remote_start'));
+  await tvModeOn.click();
+  await tvModeOff.waitFor({ timeout: 3000 });
   await page.getByRole('button', { name: '打开缓存设置' }).click();
-  const cache = page.getByRole('region', { name: '缓存设置' });
+  const cacheDialog = page.getByRole('dialog', { name: '缓存设置', exact: true });
+  const cache = cacheDialog.getByRole('region', { name: '缓存设置' });
   const images = cache.getByRole('spinbutton', { name: '图片缓存上限' });
   const video = cache.getByRole('spinbutton', { name: '视频数据缓存上限' });
   await images.waitFor();
@@ -32,7 +39,13 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   await images.fill(imagesLimit);
   await cache.getByRole('button', { name: '保存', exact: true }).first().click();
   await cache.getByRole('status').filter({ hasText: '图片缓存上限已保存' }).waitFor();
-  await cache.getByRole('button', { name: '返回设置' }).click();
+  await cache.getByRole('button', { name: '关闭缓存设置' }).click();
+  await cacheDialog.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: '打开缓存设置' }).click();
+  await cacheDialog.waitFor();
+  await page.keyboard.press('Escape');
+  await cacheDialog.waitFor({ state: 'detached' });
+  assert(await page.getByRole('button', { name: '打开缓存设置' }).evaluate(button => button === document.activeElement));
   const startupMute = page.getByRole('button', { name: '启动时静音', exact: true });
   assert.equal(await startupMute.getAttribute('aria-pressed'), 'false');
   await startupMute.click();
@@ -55,6 +68,8 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   assert.deepEqual(calls.filter(c=>c.params?.method==='feed.list'||c.action==='media.prepare').map(c=>c.action), [],
     'non-home startup does not request homepage media');
   await settings();
+  await tvModeOff.waitFor({ timeout: 3000 });
+  assert.equal(await page.evaluate(() => localStorage.getItem('hpp.desktopTvMode')), 'false');
   assert.equal(await startupMute.getAttribute('aria-pressed'), 'true');
   await startupMute.click();
   assert.equal(await rememberWindow.getAttribute('aria-pressed'), 'true');

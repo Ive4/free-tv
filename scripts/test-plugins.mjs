@@ -109,7 +109,7 @@ try {
     await testAndroidTv({ browser, connectPage, dispatch, base, ui, root, report });
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--phone-remote")) {
-    await testPhoneRemote({ browser, connectPage, ui, root, report });
+    await testPhoneRemote({ browser, connectPage, dispatch, ui, root, report });
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--preferences")) {
     await testPreferences({ page, browser, dispatch, base, ui, output, report });

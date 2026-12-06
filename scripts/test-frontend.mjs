@@ -19,6 +19,50 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await page.getByRole("button", { name: "重新加载插件", exact: true }).click();
   await emptyHome.waitFor();
 
+  const navigation = page.getByRole("navigation", { name: "主导航", exact: true });
+  assert.equal(await navigation.locator("button > .hg-icon svg").count(), 5);
+  const settingsIcon = navigation.getByRole("button", { name: "设置", exact: true });
+  const hoverPosition = { x: 8, y: (await settingsIcon.boundingBox()).height / 2 };
+  const iconFrames = (icon = settingsIcon.locator(".hg-icon")) => icon.evaluate(async icon => {
+    const frames = [];
+    for (let frame = 0; frame < 18; frame++) {
+      await new Promise(requestAnimationFrame);
+      frames.push(Array.from(icon.querySelectorAll("svg, svg *"), element => {
+        const style = getComputedStyle(element);
+        return [style.transform, style.opacity, style.strokeDashoffset].join("/");
+      }).join("|"));
+    }
+    return new Set(frames).size;
+  });
+  await settingsIcon.hover({ position: hoverPosition });
+  assert(await iconFrames() > 1, "Hovering the button outside its icon plays the Huge animation");
+  await page.mouse.move(0, 0);
+  await settingsIcon.focus();
+  await iconFrames();
+  assert.equal(await iconFrames(), 1, "Keyboard focus keeps icons still");
+  await settingsIcon.click();
+  const appearanceRow = page.locator("[data-icon-trigger]").filter({ has: page.getByText("深色外观", { exact: true }) });
+  const appearanceIcon = appearanceRow.locator(".hg-icon");
+  assert.equal(await appearanceIcon.getAttribute("data-icon"), "Moon01Icon");
+  assert.equal(await page.locator(".settings-appearance > section").evaluate(panel => getComputedStyle(panel).gridTemplateColumns.split(" ").length), 3);
+  await appearanceRow.getByText("深色外观", { exact: true }).hover();
+  assert(await iconFrames(appearanceIcon) > 1, "Settings icons animate when their row is hovered");
+  const motionLevel = page.getByRole("combobox", { name: "界面动效", exact: true });
+  await motionLevel.selectOption("off");
+  await settingsIcon.hover({ position: hoverPosition });
+  await iconFrames();
+  assert.equal(await iconFrames(), 1, "Turning motion off keeps icons still on hover");
+  await appearanceRow.getByText("深色外观", { exact: true }).hover();
+  assert.equal(await iconFrames(appearanceIcon), 1, "Turning motion off also keeps settings icons still");
+  await motionLevel.selectOption("medium");
+  await page.mouse.move(0, 0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await settingsIcon.hover({ position: hoverPosition });
+  assert.equal(await iconFrames(), 1, "System reduced motion keeps icons still on hover");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.getByRole("button", { name: "返回", exact: true }).click();
+  report.passed.push("Huge icons render in navigation, animate from the whole button and respect keyboard focus, motion off and reduced motion");
+
   const fixture = (id, name) => `export const meta={id:${JSON.stringify(id)},name:${JSON.stringify(name)},version:"1.0.0",protocol:1,allowInsecureHttp:true,description:"原创本地影像与分类，用于界面验收",defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
     export default hg=>{
       const categories=[{id:"short",label:"短剧"},{id:"animation",label:"漫剧"},{id:"travel",label:"旅行"}];

@@ -35,6 +35,12 @@ struct HarmonyPlatform {
 }
 
 impl PhonePlatform for HarmonyPlatform {
+    async fn export_plugins(&self, ids: Vec<String>) -> Result<Value, String> {
+        let manager = self.plugin_manager().await.map_err(|error| error.message)?;
+        let files = manager.export_plugin_files(&ids).await.map_err(|error| error.message)?;
+        Ok(json!(files))
+    }
+
     async fn storage(&self) -> Result<PathBuf, String> {
         Ok(self.storage.clone())
     }
@@ -88,6 +94,14 @@ impl PhonePlatform for HarmonyPlatform {
     }
 }
 
+impl HarmonyPlatform {
+    async fn plugin_manager(&self) -> hghub_hpp::Result<&Arc<PluginManager>> {
+        HOST.get_or_try_init(|| async {
+            PluginManager::open(self.storage.join("hpp")).map(Arc::new)
+        }).await
+    }
+}
+
 #[derive(Deserialize)]
 struct Request {
     platform: HarmonyPlatform,
@@ -120,9 +134,7 @@ async fn dispatch(request: Request) -> Result<Value, Value> {
     match request.command {
         Command::Remote { command } => REMOTE.execute(&platform, command).await.map_err(|error| json!(error)),
         Command::Plugin { action, params } => {
-            let manager = HOST.get_or_try_init(|| async {
-                PluginManager::open(platform.storage.join("hpp")).map(Arc::new)
-            }).await.map_err(|error| json!(error))?;
+            let manager = platform.plugin_manager().await.map_err(|error| json!(error))?;
             hghub_hpp::ipc::dispatch(manager, action, params).await.map_err(|error| json!(error))
         }
         Command::Boot {} => Ok(json!({ "strict_security": network_policy::strict_security(), "remember_window": false })),

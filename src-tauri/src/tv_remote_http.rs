@@ -1,19 +1,22 @@
 use crate::{
+    plugins::PluginHost,
     remote_platform::TvEndpoint,
     tv_pairing::{Decision, PairError, PairRequest, Pairings, PhoneRecord, Prompt},
     tv_remote::{
         connect_context, validate_action, Action, Connection, Peer, Pending, RemoteError,
-        RemoteSessions, CODE_TTL,
+        RemoteSessions, CODE_TTL, PLUGIN_TRANSFER_BYTES,
     },
     tv_remote_tls::{self as tls, Proof, TlsBinding},
 };
 use axum::{
-    extract::{DefaultBodyLimit, State},
+    body::to_bytes,
+    extract::{DefaultBodyLimit, Request, State},
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
     Extension, Json, Router,
 };
+use hghub_hpp::{manager::PluginTransferFile, PluginError, PluginManager};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::net::SocketAddr;
@@ -56,6 +59,8 @@ struct HttpState {
     origin: String,
     app_address: SocketAddr,
     tv_id: String,
+    plugins: Arc<PluginManager>,
+    plugin_transfer: Mutex<()>,
     inner: SyncMutex<Control>,
 }
 
@@ -112,6 +117,7 @@ fn tv_address() -> Result<IpAddr, String> {
 pub async fn tv_remote_start(
     app: tauri::AppHandle,
     remote: tauri::State<'_, TvRemote>,
+    host: tauri::State<'_, PluginHost>,
     refresh: Option<bool>,
 ) -> Result<Option<String>, String> {
     let mut service = remote.0.lock().await;
@@ -160,6 +166,8 @@ pub async fn tv_remote_start(
         origin: format!("http://{address}"),
         app_address,
         tv_id,
+        plugins: host.manager(&app).await.map_err(|error| error.message)?.clone(),
+        plugin_transfer: Mutex::new(()),
         inner: SyncMutex::new(Control {
             sessions: RemoteSessions::default(),
             field: None,
@@ -380,6 +388,7 @@ fn app_router(state: Arc<HttpState>) -> Router {
         .route("/v1/forget", post(app_forget))
         .route("/v1/state", get(snapshot))
         .route("/v1/action", post(action))
+        .route("/v1/plugin-transfer", post(plugin_transfer))
         .route("/v1/disconnect", post(disconnect))
         .layer(DefaultBodyLimit::max(24_576))
         .with_state(state)
@@ -677,7 +686,7 @@ async fn snapshot(
     control
         .sessions
         .check_transport(token(&headers)?, encrypted, Instant::now())?;
-    Ok(no_store(json!({"field": &control.field, "version": 1})))
+    Ok(no_store(json!({"field": &control.field, "version": 1, "pluginTransfer": encrypted})))
 }
 
 #[derive(Deserialize)]
@@ -698,7 +707,7 @@ async fn action(
     }
     validate_action(&input.action, encrypted)?;
     let now = Instant::now();
-    let mut result = {
+    let result = {
         let mut control = state.inner.lock().unwrap();
         let token = token(&headers)?;
         control.sessions.check_transport(token, encrypted, now)?;
@@ -716,6 +725,50 @@ async fn action(
             .sessions
             .submit(token, input.id, input.action, now)?
     };
+    Ok(action_receipt(result).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginTransferRequest {
+    id: u32,
+    plugins: Vec<PluginTransferFile>,
+}
+
+async fn plugin_transfer(
+    State(state): State<Arc<HttpState>>,
+    Extension(_binding): Extension<TlsBinding>,
+    request: Request,
+) -> Result<impl IntoResponse, HttpError> {
+    let token = token(request.headers())?.to_owned();
+    state.inner.lock().unwrap().sessions.check_transport(
+        &token, true, Instant::now(),
+    )?;
+    let transfer = state.plugin_transfer.try_lock().map_err(|_| RemoteError::Busy)?;
+    let bytes = to_bytes(request.into_body(), PLUGIN_TRANSFER_BYTES)
+        .await
+        .map_err(|_| HttpError::PluginTransfer(PluginError::invalid(
+            "无法读取插件包，请每次发送不超过 16 MiB 的插件",
+        )))?;
+    let input: PluginTransferRequest = serde_json::from_slice(&bytes)
+        .map_err(|_| RemoteError::Invalid)?;
+    drop(bytes);
+    let create_preview = state.plugins.prepare_plugin_transfer(input.plugins)
+        .await
+        .map_err(HttpError::PluginTransfer)?;
+    let result = {
+        let now = Instant::now();
+        let mut control = state.inner.lock().unwrap();
+        control.sessions.check_transport(&token, true, now)?;
+        control.sessions.submit_with(&token, input.id, now, || Action::ReviewPlugins {
+            preview: json!(create_preview()),
+        })?
+    };
+    drop(transfer);
+    Ok(action_receipt(result).await)
+}
+
+async fn action_receipt(mut result: tokio::sync::watch::Receiver<Option<String>>) -> impl IntoResponse {
     let received = tokio::time::timeout(
         Duration::from_secs(5),
         result.wait_for(|value| value.is_some()),
@@ -727,10 +780,10 @@ async fn action(
             .expect("the receipt predicate requires a message"),
         _ => "电视未确认操作结果。".into(),
     };
-    Ok((
+    (
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({"message": message})),
-    ))
+    )
 }
 
 async fn disconnect(
@@ -755,6 +808,7 @@ enum HttpError {
     BadProof,
     Pair(PairError),
     Remote(RemoteError),
+    PluginTransfer(PluginError),
 }
 
 impl From<PairError> for HttpError {
@@ -778,6 +832,7 @@ impl IntoResponse for HttpError {
                 "手机身份校验失败。",
                 "invalidProof",
             ),
+            Self::PluginTransfer(error) => (StatusCode::BAD_REQUEST, error.message.as_str(), "pluginTransfer"),
             Self::Pair(error) => {
                 let (status, code) = match error {
                     PairError::NeedsApproval => (StatusCode::FORBIDDEN, "needsApproval"),
@@ -835,6 +890,8 @@ mod tests {
             origin: String::new(),
             app_address,
             tv_id: tv_id.clone(),
+            plugins: Arc::new(PluginManager::open(storage.path().join("hpp")).unwrap()),
+            plugin_transfer: Mutex::new(()),
             inner: SyncMutex::new(Control {
                 sessions: RemoteSessions::default(),
                 field: None,
@@ -1002,6 +1059,48 @@ mod tests {
         };
         let (receipt, ()) = tokio::join!(send, tv);
         assert_eq!(receipt.unwrap().status, StatusCode::OK);
+        let sender = PluginManager::open(storage.path().join("phone-hpp")).unwrap();
+        let plugin = include_str!("../../examples/plugin-hello.js");
+        let local_path = storage.path().join("phone-only.js");
+        std::fs::write(&local_path, plugin).unwrap();
+        sender.import_code(plugin.into(), Some(local_path.to_string_lossy().into_owned()), false).await.unwrap();
+        let exported = sender.export_plugin_files(&["example.hello".into()]).await.unwrap();
+        let files = serde_json::to_value(exported).unwrap();
+        assert_eq!(files[0], json!({"id":"example.hello", "name":"虚构示例", "version":"1.0.0", "code":plugin}));
+        let transfer = |token| {
+            tls::request(app_address, &tv_id, Method::POST, "/v1/plugin-transfer", token, |_| {
+                Ok(Bytes::from(json!({"id":2,"plugins":files}).to_string()))
+            })
+        };
+        assert_eq!(transfer(None).await.unwrap().status, StatusCode::UNAUTHORIZED);
+        let tv = async {
+            let pending = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Some(pending) = state.inner.lock().unwrap().sessions.take(Instant::now()) {
+                        break pending;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+            let action = serde_json::to_value(&pending.action).unwrap();
+            assert_eq!(action["kind"], "reviewPlugins");
+            assert_eq!(action["preview"]["items"][0]["id"], "example.hello");
+            assert!(action["preview"]["items"][0].get("code").is_none());
+            state.inner.lock().unwrap().sessions.finish(pending.ticket, "请在电视上确认导入。".into());
+            action["preview"].clone()
+        };
+        let (first, preview) = tokio::join!(transfer(Some(token)), tv);
+        let first = first.unwrap();
+        assert_eq!(first.status, StatusCode::OK);
+        assert_eq!(transfer(Some(token)).await.unwrap().body, first.body);
+        assert!(state.inner.lock().unwrap().sessions.take(Instant::now()).is_none());
+        assert!(state.plugins.list().await.is_empty());
+        let applied = state.plugins.apply_import(
+            preview["token"].as_str().unwrap(),
+            vec![preview["items"][0]["key"].as_str().unwrap().into()],
+            false, false, "apply-phone-plugins",
+        ).await.unwrap();
+        assert_eq!(applied.items[0].plugin.as_ref().unwrap().meta.id, "example.hello");
         let forgotten = tls::request(
             app_address,
             &tv_id,
@@ -1039,6 +1138,8 @@ mod tests {
             origin: origin.clone(),
             app_address: "127.0.0.1:1".parse().unwrap(),
             tv_id: String::new(),
+            plugins: Arc::new(PluginManager::open(storage.path().join("hpp")).unwrap()),
+            plugin_transfer: Mutex::new(()),
             inner: SyncMutex::new(Control {
                 sessions: RemoteSessions::default(),
                 field: None,
@@ -1100,6 +1201,10 @@ mod tests {
                 .bearer_auth(token)
                 .json(&json!({ "id": id, "action": payload }))
         };
+        let links = ["https://example.org/资源/A.js?Name=%2F", "https://example.org/list"];
+        let addresses = json!({"kind":"prepareImport","locations":links,"public":true});
+        let contains_private = json!({"kind":"prepareImport","locations":[links[0],"https://example.org/?TOKEN=private"],"public":true});
+        assert_eq!(action(1, contains_private).send().await.unwrap().status(), StatusCode::FORBIDDEN);
         let private = json!({"kind":"fill","field":"source","value":"https://example.org/?token=private","public":true});
         assert_eq!(
             action(1, private).send().await.unwrap().status(),
@@ -1162,6 +1267,20 @@ mod tests {
             .sessions
             .take(Instant::now())
             .is_none());
+        let tv = async {
+            let pending = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Some(pending) = state.inner.lock().unwrap().sessions.take(Instant::now()) {
+                        break pending;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+            assert_eq!(serde_json::to_value(&pending.action).unwrap(), addresses);
+            state.inner.lock().unwrap().sessions.finish(pending.ticket, "请在电视上读取。".into());
+        };
+        let (receipt, ()) = tokio::join!(action(2, addresses.clone()).send(), tv);
+        assert_eq!(receipt.unwrap().status(), StatusCode::OK);
         let next_code = state
             .inner
             .lock()
@@ -1183,7 +1302,7 @@ mod tests {
             let mut control = state.inner.lock().unwrap();
             control
                 .sessions
-                .submit(token, 2, Action::Back, Instant::now())
+                .submit(token, 3, Action::Back, Instant::now())
                 .unwrap()
         };
         let replacement: serde_json::Value = connect_next(Some(takeover))
@@ -1210,7 +1329,7 @@ mod tests {
             StatusCode::OK
         );
         assert_eq!(
-            action(3, search).send().await.unwrap().status(),
+            action(4, search).send().await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
         server.abort();

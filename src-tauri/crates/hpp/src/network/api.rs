@@ -14,6 +14,7 @@ struct Permits {
 }
 
 pub(super) struct Outgoing {
+    route: Route,
     target: Url,
     method: Method,
     headers: HeaderMap,
@@ -72,6 +73,7 @@ pub(super) struct Flight {
 impl Network {
     pub(super) fn outgoing(
         &self,
+        route: Route,
         target: Url,
         method: Method,
         mut headers: HeaderMap,
@@ -90,6 +92,7 @@ impl Network {
             .entry("user-agent")
             .or_insert(HeaderValue::from_static("HGhub/HPP-dev"));
         Ok(Outgoing {
+            route,
             target,
             method,
             headers,
@@ -157,7 +160,7 @@ impl Network {
             None
         };
         self.check_cooldown(host)?;
-        let client = self.client(&outgoing.target, cancel).await?;
+        let client = self.client(&outgoing.route, &outgoing.target, cancel).await?;
         let credentialed = outgoing.credentialed();
         let mut request = client
             .request(outgoing.method, outgoing.target.clone())
@@ -230,6 +233,7 @@ impl Network {
 
     pub(super) async fn buffered(
         self: &Arc<Self>,
+        route: &Route,
         mut target: Url,
         method: Method,
         mut headers: HeaderMap,
@@ -248,6 +252,7 @@ impl Network {
                 headers.remove("cookie");
             }
             let mut outgoing = self.outgoing(
+                route.clone(),
                 target.clone(),
                 method.clone(),
                 headers.clone(),
@@ -317,7 +322,7 @@ impl Network {
             return self.read_hop(outgoing, follow, max, cancel).await;
         }
         let key = json!([
-            crate::proxy::generation(),
+            outgoing.route.cache_key(),
             self.strict(),
             outgoing.target.as_str(),
             outgoing

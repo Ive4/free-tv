@@ -5,6 +5,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      macos_only:
+        description: 仅构建 macOS 安装包
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,6 +25,7 @@ jobs:
   # ================= Windows：NSIS 安装包 + 便携包 =================
   windows:
     name: Windows (setup + portable)
+    if: ${{ !inputs.macos_only }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -69,6 +75,7 @@ jobs:
   # ================= Android：按 ABI 分包 + 签名 =================
   android:
     name: Android (split per ABI)
+    if: ${{ !inputs.macos_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -172,7 +179,7 @@ jobs:
   # ================= macOS：三种架构的 DMG + APP =================
   macos:
     name: macOS (${{ matrix.name }})
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -180,12 +187,15 @@ jobs:
           - target: aarch64-apple-darwin
             name: Apple Silicon (arm64)
             arch: arm64
+            runner: macos-latest
           - target: x86_64-apple-darwin
             name: Intel (x64)
             arch: x64
+            runner: macos-15-intel
           - target: universal-apple-darwin
             name: Universal (通用版)
             arch: universal
+            runner: macos-15-intel
 
     steps:
       - uses: actions/checkout@v4

@@ -31,7 +31,7 @@ mod source_health;
 #[path = "updater.rs"]
 mod updater;
 pub use distribution::{
-    DocumentReader, ImportKind, ImportPreview, ImportReport, PluginOrigin, UpdateCheck,
+    DocumentReader, ImportKind, ImportPreview, ImportReport, PluginOrigin, PluginTransferFile, UpdateCheck,
 };
 pub(crate) use distribution::ImportInput;
 pub use source_health::{AvailabilityChange, SourceCheck, SourceCheckUpdate, SourceTarget};
@@ -55,6 +55,8 @@ struct IndexEntry {
     settings: BTreeMap<String, Value>,
     #[serde(default)]
     endpoint: Value,
+    #[serde(default)]
+    proxy_mode: crate::proxy::PluginMode,
 }
 struct Installed {
     entry: IndexEntry,
@@ -84,6 +86,8 @@ pub struct PluginInfo {
     pub error: Option<PluginError>,
     pub endpoint: Value,
     pub revision: String,
+    pub proxy_mode: crate::proxy::PluginMode,
+    pub default_proxy_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_check: Option<SourceCheck>,
 }
@@ -226,13 +230,10 @@ impl PluginManager {
         code_digest: String,
     ) -> Result<Installed> {
         std::fs::create_dir_all(&dir)?;
+        let network = Network::new(entry.meta.clone(), dir.clone(), strict, cooldown)?;
+        network.set_proxy_mode(entry.proxy_mode);
         Ok(Installed {
-            network: Arc::new(Network::new(
-                entry.meta.clone(),
-                dir.clone(),
-                strict,
-                cooldown,
-            )?),
+            network: Arc::new(network),
             store: Arc::new(Store::open(dir.join("storage.json"))?),
             entry,
             worker: None,
@@ -291,6 +292,7 @@ impl PluginManager {
                 source_invalid: configuration.source_invalid,
                 settings: configuration.settings,
                 endpoint: configuration.endpoint,
+                proxy_mode: configuration.proxy_mode,
                 ..plugin.entry.clone()
             });
             staged.push((plugin, next));
@@ -315,6 +317,10 @@ impl PluginManager {
                 // Keep a staged update usable when the plugin is paused before installation.
                 if settings_changed || endpoint_changed {
                     plugin.revision = uuid::Uuid::new_v4().to_string();
+                }
+                if plugin.entry.proxy_mode != next.proxy_mode {
+                    plugin.network.set_proxy_mode(next.proxy_mode);
+                    crate::proxy::mark_changed();
                 }
                 plugin.entry = next;
             }
@@ -554,7 +560,9 @@ impl PluginManager {
             error,
             endpoint: p.entry.endpoint.clone(),
             revision: p.revision.clone(),
-            source_check: p.source_health.current(&p.entry),
+            proxy_mode: p.entry.proxy_mode,
+            default_proxy_enabled: crate::proxy::default_enabled(),
+            source_check: p.source_health.current(&p.entry, &p.network.proxy_route().cache_key()),
         }
     }
     pub async fn list(&self) -> Vec<PluginInfo> {
@@ -566,6 +574,8 @@ impl PluginManager {
             .cloned()
             .collect::<Vec<_>>();
         let mut out = vec![];
+        let mut resolver_routes = BTreeMap::new();
+        let mut detection_routes = Vec::new();
         for p in all {
             let mut p = p.lock().await;
             self.initialize_if_needed(&mut p).await;
@@ -575,7 +585,20 @@ impl PluginManager {
                 .join(&p.entry.meta.id)
                 .join("plugin.previous.json")
                 .exists();
+            if info.meta.kind == "resolver" {
+                resolver_routes.insert(info.meta.id.clone(), p.network.proxy_route().cache_key());
+            }
+            if let Some(routes) = p.source_health.resolver_routes()
+                .filter(|routes| info.source_check.is_some() && !routes.is_empty())
+            {
+                detection_routes.push((out.len(), routes.clone()));
+            }
             out.push(info);
+        }
+        for (index, routes) in detection_routes {
+            if routes.iter().any(|(id, route)| resolver_routes.get(id) != Some(route)) {
+                out[index].source_check = None;
+            }
         }
         out
     }
@@ -676,6 +699,7 @@ impl PluginManager {
         let mut endpoint = Value::Null;
         let mut was_enabled = true;
         let mut source_invalid = false;
+        let mut proxy_mode = crate::proxy::PluginMode::Default;
         let mut previous = None;
         if let Some(p) = &existing {
             let p = p.lock().await;
@@ -691,6 +715,7 @@ impl PluginManager {
             endpoint = p.entry.endpoint.clone();
             was_enabled = p.entry.enabled;
             source_invalid = p.entry.source_invalid;
+            proxy_mode = p.entry.proxy_mode;
             if !restoring && p.entry.usable {
                 previous = Some(distribution::Snapshot {
                     code: std::fs::read_to_string(self.root.join(&meta.id).join("plugin.js"))?,
@@ -741,6 +766,7 @@ impl PluginManager {
             usable: false,
             settings,
             endpoint,
+            proxy_mode,
         };
         if let Some(group) = entry.group_key() {
             entry.group_disabled = self.group_disabled(&group).await;
@@ -960,6 +986,23 @@ impl PluginManager {
     }
     pub async fn settings_get(&self, id: &str) -> Result<Value> {
         Ok(Self::settings(&self.get(id).await?.lock().await.entry))
+    }
+
+    pub(crate) async fn set_default_proxy(&self, source: crate::proxy::Source, enabled: bool, url: &str) -> Result<Value> {
+        let _mutation = self.mutation.lock().await;
+        crate::proxy::set(source, enabled, url).map_err(PluginError::invalid)
+    }
+
+    pub(crate) async fn set_proxy_mode(&self, id: &str, mode: crate::proxy::PluginMode) -> Result<PluginInfo> {
+        let _mutation = self.mutation.lock().await;
+        let plugin = self.get(id).await?;
+        let mut entry = plugin.lock().await.entry.clone();
+        if entry.proxy_mode != mode {
+            entry.proxy_mode = mode;
+            self.commit_entries(BTreeMap::from([(id.to_owned(), entry)])).await?;
+        }
+        let plugin = plugin.lock().await;
+        Ok(Self::info(&plugin))
     }
     pub async fn settings_set(&self, id: &str, key: String, value: Value) -> Result<PluginInfo> {
         let _mutation = self.mutation.lock().await;

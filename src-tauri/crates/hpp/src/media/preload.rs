@@ -14,7 +14,7 @@ struct Entry {
     start: u64,
     total: u64,
     at: Instant,
-    policy: (u64, bool),
+    policy: (String, bool),
     request_range: Option<String>,
 }
 #[derive(Default)]
@@ -69,6 +69,7 @@ pub(super) async fn cached(
     session: &Arc<Session>,
     id: &str,
     resource: &Resource,
+    route: &crate::proxy::Route,
     method: &Method,
     incoming: &HeaderMap,
 ) -> Result<Option<Response<Body>>> {
@@ -83,12 +84,12 @@ pub(super) async fn cached(
     };
     let index = session.register(resource.clone())?;
     let policy = (
-        crate::proxy::generation(),
+        route.cache_key(),
         session.providers[&resource.provider].0.strict(),
     );
     let entries = {
         let mut entries = session.cache.entries.lock().unwrap();
-        entries.retain(|e| e.at.elapsed() < Duration::from_secs(120) && e.policy == policy);
+        entries.retain(|e| e.at.elapsed() < Duration::from_secs(120) && (e.resource != index || e.policy == policy));
         entries.clone()
     };
     drop(_pending);
@@ -98,6 +99,7 @@ pub(super) async fn cached(
             session,
             id,
             resource,
+            route,
             method,
             incoming,
             &entry.headers,
@@ -118,6 +120,7 @@ pub(super) async fn serve_cached_range(
     session: &Arc<Session>,
     id: &str,
     resource: &Resource,
+    route: &crate::proxy::Route,
     method: &Method,
     incoming: &HeaderMap,
     saved_headers: &HeaderMap,
@@ -160,6 +163,7 @@ pub(super) async fn serve_cached_range(
             session,
             id,
             resource.clone(),
+            route,
             Method::GET,
             headers,
             MAX_RESOURCE,
@@ -315,10 +319,9 @@ impl PluginManager {
             .get(index)
             .cloned()
             .ok_or_else(PluginError::cancelled)?;
-        let policy = (
-            crate::proxy::generation(),
-            session.providers[&r.provider].0.strict(),
-        );
+        let network = &session.providers[&r.provider].0;
+        let route = network.proxy_route();
+        let policy = (route.cache_key(), network.strict());
         if range.is_some() && r.transforms.get(&r.kind).is_some_and(|v| !v.is_null()) {
             return Err(PluginError::new(
                 "UNSUPPORTED",
@@ -327,7 +330,7 @@ impl PluginManager {
         }
         let used = {
             let mut entries = session.cache.entries.lock().unwrap();
-            entries.retain(|e| e.at.elapsed() < Duration::from_secs(120) && e.policy == policy);
+            entries.retain(|e| e.at.elapsed() < Duration::from_secs(120) && (e.resource != index || e.policy == policy));
             if let Some(entry) = entries
                 .iter()
                 .find(|e| e.resource == index && e.request_range == range)
@@ -351,7 +354,7 @@ impl PluginManager {
         }
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-            value = proxy_upstream(self, session, id, r.clone(), Method::GET, headers, limit) => value?,
+            value = proxy_upstream(self, session, id, r.clone(), &route, Method::GET, headers, limit) => value?,
         };
         let status = response.status();
         if !status.is_success() {
@@ -392,11 +395,7 @@ impl PluginManager {
                 .is_ok_and(|text| text.contains("#EXTINF:") && !text.contains("#EXT-X-ENDLIST"));
         if !data.is_empty()
             && !dynamic
-            && policy
-                == (
-                    crate::proxy::generation(),
-                    session.providers[&r.provider].0.strict(),
-                )
+            && policy == (network.proxy_route().cache_key(), network.strict())
         {
             // Bound all retained warm data, including already adopted sessions.
             let all = self.sessions.sessions.lock().unwrap();

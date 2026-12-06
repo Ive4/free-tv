@@ -488,7 +488,7 @@ impl Metadata {
                 0
             },
             86_400_000,
-            matches!(kind, Kind::Video),
+            false,
         )
     }
 

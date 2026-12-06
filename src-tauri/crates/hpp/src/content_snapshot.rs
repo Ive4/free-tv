@@ -2,6 +2,13 @@ use super::*;
 use crate::disk_cache::{Entry, Kind, Metadata, Ticket};
 use tokio_util::sync::CancellationToken;
 
+pub(crate) struct ContentTicket {
+    ticket: Ticket,
+    revision: String,
+    private_requests: u64,
+    proxy_generation: u64,
+}
+
 fn public_catalog(plugin: &Installed) -> bool {
     plugin.entry.effective_enabled()
         && !plugin.retired
@@ -20,7 +27,7 @@ impl PluginManager {
         id: &str,
         method: &str,
         args: &Value,
-    ) -> Option<(Ticket, String, u64)> {
+    ) -> Option<ContentTicket> {
         if !matches!(
             method,
             "media.getDetail"
@@ -34,6 +41,7 @@ impl PluginManager {
         ) {
             return None;
         }
+        let proxy_generation = crate::proxy::generation();
         let plugin = self.get(id).await.ok()?;
         let (scope, revision, private_requests) = {
             let plugin = plugin.lock().await;
@@ -46,7 +54,7 @@ impl PluginManager {
                     plugin.entry.endpoint,
                     plugin.entry.settings,
                     plugin.network.strict(),
-                    crate::proxy::get()
+                    plugin.network.proxy_route().cache_key()
                 ]),
                 plugin.revision.clone(),
                 plugin.network.private_requests(),
@@ -58,17 +66,17 @@ impl PluginManager {
             .start(Kind::Content, id, key, &CancellationToken::new())
             .await
             .ok()??;
-        Some((ticket, revision, private_requests))
+        Some(ContentTicket { ticket, revision, private_requests, proxy_generation })
     }
 
     pub(crate) async fn content_snapshot(&self, id: &str, method: &str, args: &Value) -> Value {
-        let Some((ticket, revision, _)) = self.content_ticket(id, method, args).await else {
+        let Some(snapshot) = self.content_ticket(id, method, args).await else {
             return Value::Null;
         };
-        if !self.content_current(id, &revision, None).await {
+        if !self.content_current(id, &snapshot, false).await {
             return Value::Null;
         }
-        ticket
+        snapshot.ticket
             .entry
             .as_ref()
             .and_then(|entry| serde_json::from_slice(&entry.body).ok())
@@ -77,14 +85,12 @@ impl PluginManager {
 
     pub(crate) async fn save_content_snapshot(
         &self,
-        ticket: Ticket,
+        snapshot: ContentTicket,
         id: &str,
-        revision: &str,
-        private_requests: u64,
         mut result: Value,
     ) {
         if !self
-            .content_current(id, revision, Some(private_requests))
+            .content_current(id, &snapshot, true)
             .await
             || contains_private_reference(&result)
         {
@@ -93,7 +99,7 @@ impl PluginManager {
         sanitize(&mut result);
         if let Ok(body) = serde_json::to_vec(&result) {
             if body.len() <= 512 * 1024 {
-                ticket
+                snapshot.ticket
                     .finish(Some(Entry {
                         meta: Metadata::snapshot(),
                         body,
@@ -106,16 +112,17 @@ impl PluginManager {
     async fn content_current(
         &self,
         id: &str,
-        revision: &str,
-        private_requests: Option<u64>,
+        snapshot: &ContentTicket,
+        writing: bool,
     ) -> bool {
         let Ok(plugin) = self.get(id).await else {
             return false;
         };
         let plugin = plugin.lock().await;
-        plugin.revision == revision
+        plugin.revision == snapshot.revision
+            && crate::proxy::generation() == snapshot.proxy_generation
             && public_catalog(&plugin)
-            && private_requests.is_none_or(|count| count == plugin.network.private_requests())
+            && (!writing || snapshot.private_requests == plugin.network.private_requests())
     }
 }
 

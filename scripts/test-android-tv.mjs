@@ -199,7 +199,10 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   const themeWalk = [];
   for (const step of themePath) {
     await press(step.key);
-    themeWalk.push(await page.evaluate(() => document.activeElement?.getAttribute("aria-label") || document.activeElement?.textContent?.trim()));
+    themeWalk.push(await page.evaluate(() => {
+      const control = document.activeElement;
+      return (control.getAttribute("aria-label") || control.innerText || control.getAttribute("title") || control.tagName).trim();
+    }));
   }
   assert.deepEqual(themeWalk, themePath.map(step => step.name));
   await focused(theme);
@@ -212,7 +215,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await page.getByRole("button", { name: "刷新占用", exact: true }).waitFor();
   await page.getByLabel("图片缓存上限").fill("257");
   await page.getByLabel("视频数据缓存上限").fill("513");
-  await auditTvButtons(page, report, "缓存设置", page.locator("[data-tv-scope]"));
+  await auditTvButtons(page, report, "缓存设置", page.getByRole("dialog", { name: "缓存设置", exact: true }));
   await press("Escape");
   await page.getByRole("button", { name: /代理访问/ }).click();
   const proxy = page.getByRole("dialog", { name: "代理访问", exact: true });
@@ -394,12 +397,15 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await page.waitForFunction(() => document.querySelector("[aria-label='图文视频播放器'] video")?.currentTime > 0.5);
   await auditTvButtons(page, report, "图文视频", stacked);
   await page.close();
-  await testPhoneRemote({ browser, connectPage, ui, root, report });
+  await testPhoneRemote({ browser, connectPage, dispatch, ui, root, report });
   assert.deepEqual(report.tvFocus.flatMap(({ surface, missing }) => missing.map(button => `${surface} / ${button}`)), []);
   report.passed.push("Android TV keyboard navigation, focus restoration, MP4 pause and seek and HLS episode selection");
 }
 
-export async function testPhoneRemote({ browser, connectPage, ui, root, report }) {
+export async function testPhoneRemote({ browser, connectPage, dispatch, ui, root, report }) {
+  const fixture = await readFile(join(root, "examples/plugin-hello.js"), "utf8");
+  const imported = await dispatch({ action: "import", params: { code: fixture } });
+  assert(imported.ok, JSON.stringify(imported.error));
   const phone = await browser.newPage({ userAgent: androidAgent, viewport: { width: 390, height: 844 } });
   await connectPage(phone);
   await phone.goto(`${ui}tests/plugins.html`);
@@ -432,8 +438,11 @@ export async function testPhoneRemote({ browser, connectPage, ui, root, report }
           connected = true;
           return { kind: "connected", id: tv.id, name: tv.name };
         case "loadPage": return { html, css, smartCommands: false, speechEnabled: false };
-        case "state": return { field: { id: "password", label: "密码", appOnly: true } };
+        case "state": return { field: { id: "password", label: "密码", appOnly: true }, pluginTransfer: true };
         case "action": return { message: args.command.action.field === "password" ? "已填入密码。" : "操作错误。" };
+        case "transferPlugins":
+          window.testPhoneTransfer = args.command;
+          return { message: "插件已发送，请在电视上确认导入。" };
         case "disconnect": connected = false; return;
         case "voiceModelProgress": return { state: "idle" };
         case "voiceStatus": return { status: "unavailable" };
@@ -465,6 +474,14 @@ export async function testPhoneRemote({ browser, connectPage, ui, root, report }
   await connected.getByRole("group", { name: "手动遥控" }).waitFor();
   await connected.getByRole("button", { name: "语音设置", exact: true }).waitFor();
   assert.equal(await connected.getByRole("button", { name: "语音", exact: true }).count(), 0);
+  await connected.getByText("导入手机插件", { exact: true }).click({ timeout: 5000 });
+  const sendPlugins = connected.getByRole("button", { name: "发送所选插件", exact: true });
+  assert(await sendPlugins.isDisabled());
+  await connected.getByRole("checkbox", { name: /虚构示例/ }).check();
+  await sendPlugins.click();
+  await connected.getByText("插件已发送，请在电视上确认导入。", { exact: true }).waitFor();
+  assert.deepEqual(await phone.evaluate(() => window.testPhoneTransfer.ids), ["example.hello"]);
+  assert.equal(await connected.getByText("批量添加插件", { exact: true }).isVisible(), false);
   await phone.getByRole("button", { name: "智能服务", exact: true }).click();
   await phone.getByRole("heading", { name: "智能服务", exact: true }).waitFor();
   await phone.getByRole("button", { name: "下载语音模型", exact: true }).waitFor();
@@ -519,6 +536,18 @@ export async function testPhoneRemote({ browser, connectPage, ui, root, report }
   await searchInput.press("Enter");
   await phone.getByText("电视已开始搜索").waitFor();
   assert.deepEqual(phoneAction, { kind: "search", query: "火影忍者" });
+  assert.equal(await phone.getByText("导入手机插件", { exact: true }).isVisible(), false);
+  await phone.getByText("批量添加插件", { exact: true }).click({ timeout: 5000 });
+  const batch = phone.getByRole("textbox", { name: "插件或列表地址" });
+  const links = ["https://example.org/Public/A.js?name=%2F", "https://example.org/List"];
+  const sendLinks = phone.getByRole("button", { name: "发送地址到电视", exact: true });
+  const addresses = ` ${links[0]}\n\n${links[1]}\n${links[0]}`;
+  await batch.fill(addresses);
+  assert(await sendLinks.isDisabled());
+  await phone.getByRole("checkbox", { name: "这些地址可公开分享" }).check();
+  await sendLinks.click();
+  await phone.getByText("已填入电视", { exact: true }).waitFor();
+  assert.deepEqual(phoneAction, { kind: "prepareImport", locations: links, public: true });
   const text = phone.getByRole("textbox", { name: "文字", exact: true });
   assert.equal(await text.isVisible(), false);
   await phone.getByText("给电视填字", { exact: true }).click();
@@ -539,8 +568,9 @@ export async function testPhoneRemote({ browser, connectPage, ui, root, report }
   await retained.waitFor();
   assert.equal(await retained.inputValue(), phrase);
   assert.equal(await retained.evaluate(element => element.readOnly), true);
+  assert.equal(await phone.getByRole("textbox", { name: "插件地址草稿" }).inputValue(), addresses);
   await phone.close();
-  report.passed.push("Phone App fills protected fields without retaining their drafts after disconnect; browser fills public text, rejects protected fields and retains a public draft");
+  report.passed.push("Phone App sends selected installed plugins and fills protected fields; the browser sends public plugin addresses in one batch and retains public drafts");
 }
 
 export async function testDesktopRemoteNavigation({ browser, connectPage, dispatch, base, ui, root, report }) {
@@ -612,6 +642,28 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     await desktop.locator(".refined-source-list").getByText("本地虚构影院", { exact: true }).waitFor({ timeout: 5000 });
     await nav.getByRole("button", { name: "首页", exact: true }).click();
     const send = action => desktop.evaluate(value => window.sendTestRemoteAction(value), action);
+    const links = ["https://example.org/Public/A.js?name=%2F", "https://example.org/List"];
+    assert.match(await send({ kind: "prepareImport", locations: links, public: true }), /读取/);
+    const received = desktop.getByRole("textbox", { name: "来源地址", exact: true });
+    assert.equal(await received.inputValue(), links.join("\n"));
+    const readLinks = desktop.getByRole("button", { name: "读取", exact: true });
+    await readLinks.focus();
+    assert.equal(await send({ kind: "confirm" }), "请在电视上确认。");
+    assert.equal(await desktop.getByRole("region", { name: "读取预览" }).isVisible(), false);
+    await desktop.getByRole("button", { name: "返回", exact: true }).click();
+
+    const pluginFile = await readFile(join(root, "examples/plugin-hello.js"), "utf8");
+    const preview = await dispatch({ action: "distribution.preview", params: { kind: "auto", content: pluginFile, requestId: "tv-transfer-preview" } });
+    assert(preview.ok);
+    assert.match(await send({ kind: "reviewPlugins", preview: preview.value }), /导入/);
+    const install = desktop.getByRole("button", { name: "导入所选（1）", exact: true });
+    await install.focus();
+    assert.equal(await send({ kind: "confirm" }), "请在电视上确认。");
+    await install.click();
+    await desktop.getByRole("region", { name: "插件导入结果" }).getByText(/虚构示例 · 已安装/).waitFor();
+    await desktop.getByRole("button", { name: "返回", exact: true }).click();
+    report.passed.push("A remote batch opens TV distribution with exact addresses or an installed-plugin preview; reading and installing require TV confirmation");
+
     const remoteTarget = async (input, label) => {
       await input.focus();
       const target = await desktop.waitForFunction(expected => window.testRemoteField?.label === expected && window.testRemoteField, label, { timeout: 3000 });
@@ -701,6 +753,7 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     assert.equal(await limit.inputValue(), "257");
     report.passed.push("Phone remote fills search, source URLs, multiline input, numeric settings and app-only passwords while leaving the read action local");
 
+    await desktop.getByRole("button", { name: "关闭缓存设置", exact: true }).click();
     await nav.getByRole("button", { name: "首页", exact: true }).click();
     assert.equal(await send({ kind: "search", query: "虚构" }), "电视已接受搜索。");
     const work = desktop.getByRole("button", { name: /合成影像/ });

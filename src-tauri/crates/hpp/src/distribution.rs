@@ -15,6 +15,8 @@ const TVBOX_LIMIT: usize = 4 * 1024 * 1024;
 const MANIFEST_ENTRIES: usize = 500;
 const TVBOX_ENTRIES: usize = 2000;
 const PASTED_CONTENT: &str = "粘贴的内容";
+const PHONE_SOURCE: &str = "来自手机";
+const TRANSFER_CODE_LIMIT: usize = 8 * JS_LIMIT;
 
 pub(crate) enum ImportInput {
     Locations(Vec<String>),
@@ -76,6 +78,50 @@ pub struct PluginOrigin {
     pub manifest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTransferFile {
+    id: String,
+    name: String,
+    version: String,
+    code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<PluginOrigin>,
+}
+
+fn transfer_kind(origin: &PluginOrigin) -> ImportKind {
+    if tvbox::Origin::from_kind(&origin.kind).is_some() {
+        ImportKind::TvBox
+    } else {
+        match origin.kind.as_str() {
+            kazumi::KIND => ImportKind::Kazumi,
+            miru::KIND => ImportKind::Miru,
+            _ => ImportKind::Hpp,
+        }
+    }
+}
+
+fn portable_origin(mut origin: PluginOrigin) -> Option<PluginOrigin> {
+    let remote_location = model::url(&origin.location, true, false).is_ok();
+    if !remote_location {
+        origin.location = PHONE_SOURCE.into();
+    }
+    origin.manifest = origin.manifest.filter(|url| model::url(url, true, false).is_ok());
+    if origin.manifest.is_none() {
+        origin.manifest_name = None;
+    }
+    if transfer_kind(&origin) == ImportKind::Hpp {
+        origin.kind = if origin.manifest.is_some() {
+            "manifest"
+        } else if remote_location {
+            "url"
+        } else {
+            return None;
+        }.into();
+    }
+    Some(origin)
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Snapshot {
@@ -465,7 +511,8 @@ impl PluginManager {
         let Some(target) = network.cache_target(location, &headers) else { return Ok(None) };
         headers.insert("cache-control", reqwest::header::HeaderValue::from_static("no-cache"));
         let kind = CacheKind::Plugins;
-        let identity = json!([target.as_str(), limit, network.strict(), crate::proxy::get()]);
+        let route = network.proxy_route();
+        let identity = json!([target.as_str(), limit, network.strict(), route.cache_key()]);
         let Some(mut ticket) = self.disk_cache.start(kind, "host.distribution", identity, cancel).await? else {
             return Ok(None);
         };
@@ -473,6 +520,7 @@ impl PluginManager {
         let validator = old.as_ref().and_then(|entry| entry.meta.validator());
         let (body, final_url, meta) = tokio::time::timeout(Duration::from_secs(15), async {
             let mut response = network.request_with_validator(
+                &route,
                 location, Method::GET, headers, None, false, true, crate::network::Queue::Api,
                 cancel, validator,
             ).await?;
@@ -1011,6 +1059,100 @@ impl PluginManager {
             return Err(PluginError::invalid("插件文件与来源格式不一致"));
         }
         Ok(document.text)
+    }
+
+    pub async fn export_plugin_files(&self, ids: &[String]) -> Result<Vec<PluginTransferFile>> {
+        if ids.is_empty() || ids.len() > MANIFEST_ENTRIES {
+            return Err(PluginError::invalid("请选择 1 至 500 个插件"));
+        }
+        let _mutation = self.mutation.lock().await;
+        let mut remaining = TRANSFER_CODE_LIMIT;
+        let mut seen = std::collections::HashSet::new();
+        let mut files = Vec::with_capacity(ids.len());
+        for id in ids {
+            if !seen.insert(id) {
+                return Err(PluginError::invalid("选中了重复的插件"));
+            }
+            let installed = self.get(id).await?;
+            let installed = installed.lock().await;
+            let meta = &installed.entry.meta;
+            let code = std::fs::read_to_string(self.root.join(&meta.id).join("plugin.js"))?;
+            if code.len() > JS_LIMIT || code.len() > remaining {
+                return Err(PluginError::invalid("本次发送的插件超过大小上限，请分批发送"));
+            }
+            remaining -= code.len();
+            let origin = installed.entry.origin.clone().or_else(|| {
+                installed.entry.source.as_ref().map(|location| PluginOrigin {
+                    kind: "url".into(),
+                    location: location.clone(),
+                    manifest: None,
+                    manifest_name: None,
+                })
+            });
+            files.push(PluginTransferFile {
+                id: meta.id.clone(),
+                name: meta.name.clone(),
+                version: meta.version.clone(),
+                code,
+                origin: origin.and_then(portable_origin),
+            });
+        }
+        Ok(files)
+    }
+
+    pub async fn prepare_plugin_transfer(
+        &self,
+        files: Vec<PluginTransferFile>,
+    ) -> Result<impl FnOnce() -> ImportPreview + '_> {
+        if files.is_empty() || files.len() > MANIFEST_ENTRIES {
+            return Err(PluginError::invalid("请选择 1 至 500 个插件"));
+        }
+        let mut remaining = TRANSFER_CODE_LIMIT;
+        let mut seen = std::collections::HashSet::new();
+        let installed = self.plugins.read().await.clone();
+        let mut items = Vec::with_capacity(files.len());
+        for PluginTransferFile { id, name, version, code, origin } in files {
+            if code.is_empty() || code.len() > JS_LIMIT || code.len() > remaining {
+                return Err(PluginError::invalid("接收的插件文件为空或超过大小上限"));
+            }
+            if id.is_empty() || id.len() > 64 || name.trim().is_empty() || name.chars().count() > 60
+                || !seen.insert(id.clone())
+            {
+                return Err(PluginError::invalid("接收的插件标识重复或元信息无效"));
+            }
+            model::version(&version)?;
+            remaining -= code.len();
+            let (installed_version, revision) = if let Some(existing) = installed.get(&id) {
+                let existing = existing.lock().await;
+                (Some(existing.entry.meta.version.clone()), Some(existing.revision.clone()))
+            } else {
+                (None, None)
+            };
+            let origin = origin.and_then(portable_origin).unwrap_or_else(|| PluginOrigin {
+                kind: "paste".into(),
+                location: PHONE_SOURCE.into(),
+                manifest: None,
+                manifest_name: None,
+            });
+            items.push(Candidate {
+                info: ImportItem {
+                    key: uuid::Uuid::new_v4().to_string(),
+                    id: id.clone(),
+                    name,
+                    description: String::new(),
+                    version: version.clone(),
+                    source: PHONE_SOURCE.into(),
+                    installed_version,
+                    error: None,
+                    kind: Some(transfer_kind(&origin)),
+                },
+                origin,
+                code: Some(code),
+                expected: Some((id, version)),
+                revision,
+            });
+        }
+        Ok(move || self.distribution.stage("手机插件".into(), String::new(), items, false, vec![]))
     }
 
     pub async fn preview_import(

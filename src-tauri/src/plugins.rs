@@ -89,6 +89,32 @@ impl PluginHost {
             ready: Default::default(),
         }
     }
+
+    pub async fn manager(&self, app: &tauri::AppHandle) -> Result<&Arc<PluginManager>> {
+        self.ready
+            .get_or_try_init(|| async {
+                let manager = PluginManager::with_cache_dir(
+                    self.dir.clone(), self.cache_dir.clone(), None,
+                )?.with_document_reader(Arc::new(PickedDocuments(app.clone())));
+                #[cfg(target_os = "windows")]
+                let manager = match crate::windows_login::WindowsLogin::detect() {
+                    Some(provider) => manager.with_web_login(Arc::new(provider)),
+                    None => manager,
+                };
+                #[cfg(target_os = "android")]
+                let manager = {
+                    use tauri::Manager;
+                    let provider = app.state::<crate::android_login::AndroidLogin>();
+                    if provider.supported().await? {
+                        manager.with_web_login(Arc::new(provider.inner().clone()))
+                    } else {
+                        manager
+                    }
+                };
+                Ok(Arc::new(manager))
+            })
+            .await
+    }
 }
 
 #[tauri::command]
@@ -103,29 +129,7 @@ pub async fn hpp_manage(
             .await
             .map_err(|_| hghub_hpp::PluginError::internal("无法读取已保存的 WebDAV 连接"))?;
     }
-    let manager = host
-        .ready
-        .get_or_try_init(|| async {
-            let manager = PluginManager::with_cache_dir(host.dir.clone(), host.cache_dir.clone(), None)?
-                .with_document_reader(Arc::new(PickedDocuments(app.clone())));
-            #[cfg(target_os = "windows")]
-            let manager = match crate::windows_login::WindowsLogin::detect() {
-                Some(provider) => manager.with_web_login(Arc::new(provider)),
-                None => manager,
-            };
-            #[cfg(target_os = "android")]
-            let manager = {
-                use tauri::Manager;
-                let provider = app.state::<crate::android_login::AndroidLogin>();
-                if provider.supported().await? {
-                    manager.with_web_login(Arc::new(provider.inner().clone()))
-                } else {
-                    manager
-                }
-            };
-            Ok::<_, hghub_hpp::PluginError>(Arc::new(manager))
-        })
-        .await?;
+    let manager = host.manager(&app).await?;
     if action == "sync.test" {
         hghub_hpp::ipc::dispatch(manager, action, params.clone()).await?;
         let saved = tauri::async_runtime::spawn_blocking(move || {

@@ -1,4 +1,26 @@
 <!doctype html>
+<!--
+Huge icons from AnimateIcons, https://animateicons.in/icons/huge
+MIT License
+Copyright (c) 2025 Avijit Dey
+Copyright (c) 2025 Hugeicons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
@@ -26,11 +48,11 @@
     <section id="controls" hidden>
       <div class="remote-navigation" role="group" aria-label="手动遥控">
         <div class="dpad">
-          <button type="button" data-move="up" aria-label="上"></button>
-          <button type="button" data-move="left" aria-label="左"></button>
+          <button type="button" data-move="up" aria-label="上"><svg class="remote-icon" data-icon="ChevronUpIcon" aria-hidden="true" viewBox="0 0 24 24"><path d="M17.9998 15C17.9998 15 13.5809 9.00001 11.9998 9C10.4187 8.99999 5.99985 15 5.99985 15"/></svg></button>
+          <button type="button" data-move="left" aria-label="左"><svg class="remote-icon" data-icon="ChevronLeftIcon" aria-hidden="true" viewBox="0 0 24 24"><path d="M15 6C15 6 9.00001 10.4189 9 12C8.99999 13.5812 15 18 15 18"/></svg></button>
           <button type="button" data-action="confirm" class="primary">确认</button>
-          <button type="button" data-move="right" aria-label="右"></button>
-          <button type="button" data-move="down" aria-label="下"></button>
+          <button type="button" data-move="right" aria-label="右"><svg class="remote-icon" data-icon="ChevronRightIcon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9.00005 6C9.00005 6 15 10.4189 15 12C15 13.5812 9 18 9 18"/></svg></button>
+          <button type="button" data-move="down" aria-label="下"><svg class="remote-icon" data-icon="ChevronDownIcon" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 9.00005C18 9.00005 13.5811 15 12 15C10.4188 15 6 9 6 9"/></svg></button>
         </div>
         <div class="remote-keys">
           <button type="button" data-action="back">返回</button>
@@ -45,8 +67,27 @@
         </div>
       </form>
       <div class="remote-tools">
+        <details id="batch-import" hidden>
+          <summary class="disclosure">批量添加插件<svg class="remote-icon" data-icon="ChevronDownIcon" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 9.00005C18 9.00005 13.5811 15 12 15C10.4188 15 6 9 6 9"/></svg></summary>
+          <form id="import-sources">
+            <label for="import-addresses">插件或列表地址</label>
+            <textarea id="import-addresses" rows="4" placeholder="每行一个 HTTP 或 HTTPS 地址" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="import-help"></textarea>
+            <p id="import-help">局域网网页只发送公开地址。请在电视上读取并确认导入。</p>
+            <label class="public"><input id="import-public" type="checkbox">这些地址可公开分享</label>
+            <div class="row"><button id="send-sources" type="submit" class="primary" disabled>发送地址到电视</button></div>
+          </form>
+        </details>
+        <details id="app-transfer" hidden>
+          <summary class="disclosure">导入手机插件<svg class="remote-icon" data-icon="ChevronDownIcon" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 9.00005C18 9.00005 13.5811 15 12 15C10.4188 15 6 9 6 9"/></svg></summary>
+          <form id="transfer-plugins">
+            <p>选择手机上的插件，发送后在电视上确认导入。</p>
+            <label class="public" hidden><input id="transfer-all" type="checkbox">全选</label>
+            <div id="transfer-list" role="group" aria-label="已安装插件"></div>
+            <div class="row"><button id="send-plugins" type="submit" class="primary" disabled>发送所选插件</button></div>
+          </form>
+        </details>
         <details>
-          <summary class="disclosure">给电视填字</summary>
+          <summary class="disclosure">给电视填字<svg class="remote-icon" data-icon="ChevronDownIcon" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 9.00005C18 9.00005 13.5811 15 12 15C10.4188 15 6 9 6 9"/></svg></summary>
           <form id="fill">
             <label for="text">文字</label>
             <p id="target">请先在电视上选中要填写的输入框。</p>
@@ -65,6 +106,10 @@
     <div id="retained-draft" hidden>
       <label for="retained-text">填字草稿</label>
       <textarea id="retained-text" rows="4" readonly></textarea>
+    </div>
+    <div id="retained-import" hidden>
+      <label for="retained-addresses">插件地址草稿</label>
+      <textarea id="retained-addresses" rows="4" readonly></textarea>
     </div>
   </main>
 </body>

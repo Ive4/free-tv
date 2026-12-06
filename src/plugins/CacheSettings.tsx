@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, Panel } from "../components/ui";
-import { IBack } from "../icons";
+import { IBack, ICache, IChevR, IClose } from "../icons";
+import { registerBackHandler } from "../back";
 import { pluginError } from "./client";
 import { notifyContentCacheCleared } from "./metadataCache";
 import "./cache-settings.css";
@@ -36,7 +37,42 @@ function usage(bytes: number) {
   return bytes > 0 && bytes < 1024 * 1024 / 10 ? "< 0.1" : mb.format(bytes / (1024 * 1024));
 }
 
-export default function CacheSettings({ onBack }: { onBack?: () => void }) {
+export function CacheSettingsEntry() {
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  return <>
+    <button type="button" className="hg-proxy-setting" aria-label="打开缓存设置" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <span className="hg-proxy-icon"><ICache size={17}/></span>
+      <span><b>缓存设置</b><small>查看占用与清理缓存</small></span>
+      <IChevR size={16}/>
+    </button>
+    {open && <CacheSettingsDialog onClose={close}/>}
+  </>;
+}
+
+function CacheSettingsDialog({ onClose }: { onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    const opener = document.activeElement;
+    dialog.showModal();
+    const unregister = registerBackHandler(() => { onClose(); return true; });
+    return () => {
+      unregister();
+      dialog.close();
+      if (opener instanceof HTMLElement) opener.focus({ preventScroll: true });
+    };
+  }, [onClose]);
+  return <dialog ref={ref} className="hg-settings-dialog hg-cache-dialog" aria-labelledby="cache-settings-title"
+    onCancel={event => { event.preventDefault(); onClose(); }}
+    onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <CacheSettings onClose={onClose}/>
+  </dialog>;
+}
+
+type CacheSettingsProps = { onBack?: () => void; onClose?: never } | { onBack?: never; onClose: () => void };
+
+export default function CacheSettings({ onBack, onClose }: CacheSettingsProps) {
   const [state, setState] = useState<CacheState | null>(null);
   const [draft, setDraft] = useState<Partial<Record<Kind, string>>>({});
   const [busy, setBusy] = useState(false);
@@ -71,6 +107,7 @@ export default function CacheSettings({ onBack }: { onBack?: () => void }) {
     <header>
       {onBack && <Button onClick={onBack} aria-label="返回设置"><IBack size={16}/></Button>}
       <h1 id="cache-settings-title">缓存设置</h1>
+      {onClose && <Button onClick={onClose} aria-label="关闭缓存设置"><IClose size={20}/></Button>}
     </header>
     {state ? <>
       <div className="cache-settings-summary">
@@ -106,7 +143,7 @@ export default function CacheSettings({ onBack }: { onBack?: () => void }) {
           </form>;
         })}
       </Panel>
-      <p className="cache-settings-hint">上限设为 0 即停用该类磁盘缓存。</p>
+      <p className="cache-settings-hint">视频占用只统计写入磁盘的点播数据和字幕。上限设为 0 即停用对应缓存。</p>
       <Panel as="div" className="cache-settings-managed">
         {[
           { id: "http", title: "HTTP 响应与播放清单", size: state.http.usedBytes, note: "内存缓存" },

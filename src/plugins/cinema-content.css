@@ -20,17 +20,11 @@
 .hpp-page.cinema-content-page .hpp-header-tools {
   flex-shrink: 0;
   gap: 6px;
+  margin-inline-start: 0;
 }
 
 .hpp-page.cinema-content-page .hpp-content {
-  max-width: 1376px;
-  padding: clamp(14px, 2.6vw, 34px) var(--cinema-gutter) calc(30px + var(--sab, 0px));
-}
-
-.hpp-page.cinema-content-page.cinema-editorial-page :is(.hpp-header, .hpp-content) {
-  width: 100%;
-  max-width: 880px;
-  margin-inline: auto;
+  padding: clamp(12px, 1.5vw, 24px) var(--cinema-gutter) calc(30px + var(--sab, 0px));
 }
 
 .cinema-live,
@@ -76,6 +70,8 @@
 .cinema-content-actions:empty,
 .cinema-article-index:empty { display: none; }
 
+.cinema-article-index { grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr)); }
+
 .hpp-page .cinema-live-directory .hpp-source-tabs,
 .hpp-comments > .hpp-source-tabs { gap: 6px; margin: 0; }
 .hpp-page .cinema-live-directory .hpp-source-tabs button[aria-pressed=true],
@@ -116,13 +112,13 @@
 .cinema-live .hpp-programme time { color: var(--p-mut); opacity: 1; }
 
 .hpp-page .cinema-article-index .hpp-article-card {
-  --article-thumbnail: clamp(78px, 17vw, 158px);
+  --article-thumbnail: clamp(72px, 12vw, 112px);
   margin: 0;
-  padding: clamp(10px, 1.6vw, 18px);
+  padding: clamp(10px, 1.2vw, 16px);
   min-height: 72px;
   justify-content: flex-start;
   align-items: center;
-  gap: clamp(10px, 2vw, 22px);
+  gap: clamp(10px, 1.2vw, 16px);
 }
 .hpp-page .cinema-article-index .hpp-article-card:hover,
 .hpp-page .cinema-live-directory .hpp-channel:not([aria-pressed=true]):hover { background: var(--p-s3); }
@@ -217,13 +213,15 @@
   .hpp-page.cinema-content-page .hpp-header-tools button,
   .hpp-page :is(.cinema-content-actions, .cinema-live-directory, .cinema-live-stage) button,
   .hpp-comments button { min-height: 44px; }
-  .hpp-page .cinema-live-directory .hpp-channel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hpp-comments .hpp-comment-preview,
   .hpp-comments .hpp-comment .hpp-comment-list {
     margin-left: 8px;
     padding-left: 10px;
   }
   .hpp-comments .hpp-comment-compose textarea { font-size: 16px; }
+}
+@media (max-width: 599px) {
+  .hpp-page .cinema-live-directory .hpp-channel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 420px) {
   .cinema-section .hpp-cards,

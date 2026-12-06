@@ -1,10 +1,13 @@
 import type { SmartAction } from "./intent";
+import type { ImportPreview } from "../plugins/PluginDistribution";
 
 export type TvDirection = "up" | "down" | "left" | "right";
 export type TvAction = SmartAction
   | { kind: "move"; direction: TvDirection }
   | { kind: "confirm" | "back" }
-  | { kind: "fill"; field: string; value: string; public: boolean };
+  | { kind: "fill"; field: string; value: string; public: boolean }
+  | { kind: "prepareImport"; locations: string[]; public: boolean }
+  | { kind: "reviewPlugins"; preview: ImportPreview };
 
 export type PlaybackAction = Exclude<SmartAction, { kind: "search" }>;
 export type PlaybackHandler = (action: PlaybackAction) => string | Promise<string>;

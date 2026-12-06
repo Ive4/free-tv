@@ -20,7 +20,7 @@ export function ArticleList({ plugin, onBack, open }: { plugin: InstalledPlugin;
     } catch (e) { setError(pluginError(e)); } finally { setBusy(false); }
   };
   useEffect(() => { void load(); }, []);
-  return <BrowseFrame className="cinema-content-page cinema-editorial-page" title={`${plugin.meta.name} · 图文`} tools={<button onClick={onBack}>返回</button>}>
+  return <BrowseFrame className="cinema-content-page" title={`${plugin.meta.name} · 图文`} tools={<button onClick={onBack}>返回</button>}>
     <div className="cinema-articles">
       <Notice error={error}/>
       <div className="cinema-article-index">{page?.items.map(item => <ArticleCard key={item.id} cover={item.cover ? covers[coverIndex++] : undefined} item={item} open={() => open(item.id)}/>)}</div>
@@ -45,7 +45,7 @@ export default function ArticlePage({ plugin, articleId, onBack, openMedia, acti
   const request = usePluginRequests(), [detail, setDetail] = useState<ArticleDetail | null>(null), [error, setError] = useState("");
   const [play, setPlay] = useState(false);
   useEffect(() => { void request<ArticleDetail>("call", { id: plugin.meta.id, method: "articles.getDetail", args: { id: articleId } }).then(setDetail).catch(e => setError(pluginError(e))); }, []);
-  return <BrowseFrame className="cinema-content-page cinema-editorial-page" title={detail?.title || "图文详情"} tools={<button onClick={onBack}>返回</button>}>
+  return <BrowseFrame className="cinema-content-page" title={detail?.title || "图文详情"} tools={<button onClick={onBack}>返回</button>}>
     <div className="cinema-article-reading"><Notice error={error}/>
     {detail && <article className="hpp-article-detail"><p className="cinema-article-byline">{plugin.meta.name}{detail.author ? ` · ${detail.author.name}` : ""}{detail.publishedAt !== undefined ? ` · ${new Date(detail.publishedAt).toLocaleDateString()}` : ""}</p>
       {detail.contentHtml !== undefined ? <ArticleHtml plugin={plugin} html={detail.contentHtml}/> : <p className="hpp-article-text">{detail.contentText || detail.summary}</p>}

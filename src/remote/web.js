@@ -10,6 +10,12 @@ export function mountRemote(root, app) {
   const bind = byId("bind");
   const sendText = byId("send-text");
   const voiceButton = byId("voice");
+  const sources = byId("import-addresses");
+  const publicSources = byId("import-public");
+  const sendSources = byId("send-sources");
+  const appTransfer = byId("app-transfer");
+  const allPlugins = byId("transfer-all");
+  const sendPlugins = byId("send-plugins");
   const code = app ? "" : location.hash.slice(1).split(".", 1)[0];
   if (!app && location.hash) history.replaceState(null, "", location.pathname);
   const lifetime = new AbortController();
@@ -21,6 +27,8 @@ export function mountRemote(root, app) {
   let privateDraft = false;
   let actionId = 0;
   let busy = false;
+  let pluginChoices = [];
+  let loadingPlugins = false;
   let speechAvailable = false;
   let timer;
   try {
@@ -47,7 +55,7 @@ export function mountRemote(root, app) {
     return data;
   }
 
-  function fieldState() {
+  function updateControls() {
     const stale = !!field && text.value !== "" && field.id !== boundField;
     const appOnly = !app && field?.appOnly;
     byId("target").textContent = appOnly ? "「" + field.label + "」请使用已配对的手机 App 填写。" : field
@@ -57,6 +65,16 @@ export function mountRemote(root, app) {
     text.classList.toggle("masked-draft", privateDraft || !!(app && field?.appOnly));
     bind.hidden = !stale || !!appOnly;
     sendText.disabled = busy || !field || stale || !!appOnly || !text.value.trim() || (!app && !publicAddress.checked);
+    if (app) {
+      const selected = pluginChoices.filter(choice => choice.checked).length;
+      allPlugins.checked = selected > 0 && selected === pluginChoices.length;
+      allPlugins.indeterminate = selected > 0 && selected < pluginChoices.length;
+      allPlugins.disabled = busy;
+      sendPlugins.disabled = busy || selected === 0;
+      for (const choice of pluginChoices) choice.disabled = busy;
+    } else {
+      sendSources.disabled = busy || !publicSources.checked || !sources.value.trim();
+    }
   }
 
   function end(message) {
@@ -71,6 +89,10 @@ export function mountRemote(root, app) {
     if (!app && text.value) {
       byId("retained-text").value = text.value;
       byId("retained-draft").hidden = false;
+    }
+    if (!app && sources.value.trim()) {
+      byId("retained-addresses").value = sources.value;
+      byId("retained-import").hidden = false;
     }
     app?.onClose(message);
   }
@@ -92,7 +114,8 @@ export function mountRemote(root, app) {
       if (!connected || lifetime.signal.aborted) return;
       field = snapshot.field;
       if (!text.value) boundField = field?.id;
-      fieldState();
+      if (app) appTransfer.hidden = snapshot.pluginTransfer !== true;
+      updateControls();
       status.textContent = app ? "已连接" : "已连接电视";
     } catch (error) {
       if (connected && !lifetime.signal.aborted && !disconnected(error)) {
@@ -125,6 +148,7 @@ export function mountRemote(root, app) {
   }
 
   if (!app) {
+    byId("batch-import").hidden = false;
     const prompt = byId("takeover");
     listen(connect, "submit", event => { event.preventDefault(); void join(); });
     listen(prompt, "submit", event => { event.preventDefault(); void join(prompt.dataset.takeover); });
@@ -148,7 +172,7 @@ export function mountRemote(root, app) {
   async function send(action) {
     if (!connected || busy) return;
     busy = true;
-    fieldState();
+    updateControls();
     feedback.textContent = "正在发送…";
     try {
       const result = await request("action", { id: ++actionId, action });
@@ -157,7 +181,7 @@ export function mountRemote(root, app) {
       if (!disconnected(error)) feedback.textContent = error?.message || "电视未确认操作结果。";
     } finally {
       busy = false;
-      fieldState();
+      updateControls();
     }
   }
 
@@ -188,16 +212,16 @@ export function mountRemote(root, app) {
       try { sessionStorage.setItem("hghub-remote-draft", text.value); } catch { /* keep the in-page draft */ }
     }
     if (boundField === undefined) boundField = field?.id;
-    fieldState();
+    updateControls();
   });
-  listen(publicAddress, "change", fieldState);
+  listen(publicAddress, "change", updateControls);
   listen(bind, "click", () => {
     boundField = field?.id;
     if (app && field?.appOnly) {
       privateDraft = true;
       app.writeDraft("");
     }
-    fieldState();
+    updateControls();
   });
   listen(byId("fill"), "submit", event => {
     event.preventDefault();
@@ -217,6 +241,50 @@ export function mountRemote(root, app) {
     disconnect.hidden = false;
     byId("public-note").hidden = true;
     publicAddress.closest("label").hidden = true;
+    const list = byId("transfer-list");
+    listen(appTransfer, "toggle", async () => {
+      if (!appTransfer.open || loadingPlugins) return;
+      loadingPlugins = true;
+      const selected = new Set(pluginChoices.filter(choice => choice.checked).map(choice => choice.value));
+      pluginChoices = [];
+      allPlugins.closest("label").hidden = true;
+      list.textContent = "正在读取已安装插件…";
+      updateControls();
+      try {
+        const plugins = await app.listPlugins();
+        if (lifetime.signal.aborted) return;
+        list.replaceChildren();
+        for (const { id, name, version } of plugins) {
+          const label = document.createElement("label");
+          label.className = "public";
+          const choice = document.createElement("input");
+          choice.type = "checkbox";
+          choice.value = id;
+          choice.checked = selected.has(id);
+          label.append(choice, document.createTextNode(`${name} · ${version}`));
+          list.append(label);
+          pluginChoices.push(choice);
+        }
+        allPlugins.closest("label").hidden = plugins.length === 0;
+        if (!plugins.length) list.textContent = "手机上还没有安装插件。";
+      } catch (error) {
+        list.textContent = error?.message || "无法读取已安装插件，请重新展开。";
+      } finally {
+        loadingPlugins = false;
+        updateControls();
+      }
+    });
+    listen(list, "change", updateControls);
+    listen(allPlugins, "change", () => {
+      for (const choice of pluginChoices) choice.checked = allPlugins.checked;
+      updateControls();
+    });
+    listen(byId("transfer-plugins"), "submit", event => {
+      event.preventDefault();
+      if (sendPlugins.disabled) return;
+      const ids = pluginChoices.filter(choice => choice.checked).map(choice => choice.value);
+      void send({ kind: "transferPlugins", ids });
+    });
     listen(voiceButton, "click", async () => {
       if (!speechAvailable) {
         app.openVoiceSettings();
@@ -244,6 +312,31 @@ export function mountRemote(root, app) {
     setCapabilities(app.smartCommands, app.speechEnabled);
     void refresh();
   } else {
+    listen(sources, "input", () => {
+      publicSources.checked = false;
+      updateControls();
+    });
+    listen(publicSources, "change", updateControls);
+    listen(byId("import-sources"), "submit", event => {
+      event.preventDefault();
+      if (sendSources.disabled) return;
+      const locations = [...new Set(sources.value.split("\n").map(line => line.trim()).filter(Boolean))];
+      if (locations.length > 500 || new TextEncoder().encode(locations.join("\n")).length >= 16_384) {
+        feedback.textContent = "一次最多发送 500 个地址，地址总长度需小于 16 KiB。";
+        return;
+      }
+      for (const location of locations) {
+        try {
+          const address = new URL(location);
+          if (/^https?:\/\//i.test(location) && address.host) continue;
+        } catch {
+          // Display the same input error for invalid URLs and unsupported schemes.
+        }
+        feedback.textContent = "每行填写一个有效的 HTTP 或 HTTPS 地址。";
+        return;
+      }
+      void send({ kind: "prepareImport", locations, public: publicSources.checked });
+    });
     status.textContent = code ? "" : "请扫描电视上的二维码。";
     connect.hidden = !code;
   }

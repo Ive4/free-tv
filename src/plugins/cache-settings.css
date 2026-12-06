@@ -10,6 +10,12 @@
   margin-inline: auto;
 }
 
+.hg-settings-dialog.hg-cache-dialog { width: min(680px, calc(100vw - 32px)); }
+.hg-cache-dialog .cache-settings { height: auto; padding: 0; overflow: visible; }
+.hg-cache-dialog .cache-settings > header { justify-content: space-between; }
+.hg-cache-dialog .cache-settings > header h1 { font-size: 18px; }
+.hg-cache-dialog .cache-settings > header button { width: 36px; height: 36px; padding: 0; }
+
 .cache-settings header,
 .cache-settings-summary,
 .cache-settings-actions,
@@ -49,4 +55,6 @@
 @media (max-width: 480px) {
   .cache-settings-row { grid-template-columns: 1fr auto; }
   .cache-settings-list .cache-settings-row > div:first-child { grid-column: 1 / -1; }
+  .hg-cache-dialog .cache-settings-list .cache-settings-row { grid-template-columns: minmax(0, 1fr); }
+  .hg-cache-dialog .cache-settings-actions { justify-content: flex-end; }
 }

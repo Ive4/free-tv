@@ -94,7 +94,7 @@ async fn upstream() -> (String, Arc<Mutex<Upstream>>, tokio::task::JoinHandle<()
                         let bytes = vec![b'a' + version as u8; 2 * 1024 * 1024 + 16];
                         let total = bytes.len();
                         let mut response = axum::http::Response::builder()
-                            .header("cache-control", "public, max-age=60")
+                            .header("cache-control", "max-age=60")
                             .header("content-type", "video/mp4")
                             .header("etag", &etag);
                         if let Some(range) =
@@ -142,12 +142,23 @@ async fn upstream() -> (String, Arc<Mutex<Upstream>>, tokio::task::JoinHandle<()
                             "application/vnd.apple.mpegurl",
                             "#EXTM3U\n#EXTINF:4,\nchunk.ts\n#EXT-X-ENDLIST\n".into(),
                         ),
+                        "no-store.m3u8" => (
+                            "no-cache",
+                            "application/vnd.apple.mpegurl",
+                            "#EXTM3U\n#EXTINF:4,\nno-store.ts\n#EXT-X-ENDLIST\n".into(),
+                        ),
                         "live.m3u8" => (
                             "no-cache",
                             "application/vnd.apple.mpegurl",
                             "#EXTM3U\n#EXTINF:4,\nlive.ts\n".into(),
                         ),
-                        "chunk.ts" | "live.ts" => {
+                        "chunk.ts" => ("max-age=60", "video/mp2t", "segment bytes".into()),
+                        "no-store.ts" => (
+                            "no-store, max-age=60",
+                            "video/mp2t",
+                            "segment bytes".into(),
+                        ),
+                        "live.ts" => {
                             ("public, max-age=60", "video/mp2t", "segment bytes".into())
                         }
                         "captions.srt" => (
@@ -334,6 +345,13 @@ async fn replay_reuses_mp4_prefix_and_converted_subtitle_without_mixing_versions
         let bytes = bytes.bytes().await.unwrap();
         assert_eq!(bytes.len(), 2 * 1024 * 1024 + 16);
         assert!(bytes.iter().all(|&byte| byte == b'a' + version as u8));
+        let cache = dispatch(&manager, "cache.state".into(), json!({}))
+            .await
+            .unwrap();
+        assert!(
+            cache["video"]["usedBytes"].as_u64().unwrap() >= 2 * 1024 * 1024,
+            "MP4 prefix missing from disk cache: {cache}"
+        );
         let subtitle = client
             .get(prepared.playback["subtitles"][0]["url"].as_str().unwrap())
             .send()
@@ -483,7 +501,7 @@ async fn hls_keeps_raw_playlist_validators_separate_from_video_data() {
     ));
     manager.import_code(plugin, None, false).await.unwrap();
     let client = reqwest::Client::new();
-    for id in ["vod", "vod", "live", "live"] {
+    for id in ["live", "live", "no-store", "no-store", "vod", "vod"] {
         let playback = manager
             .prepare_media(
                 "fixture.disk-cache",
@@ -520,6 +538,18 @@ async fn hls_keeps_raw_playlist_validators_separate_from_video_data() {
             .await
             .unwrap();
         assert_eq!(bytes, "segment bytes");
+        let cache = dispatch(&manager, "cache.state".into(), json!({}))
+            .await
+            .unwrap();
+        let used = cache["video"]["usedBytes"].as_u64().unwrap();
+        if id == "vod" {
+            assert!(
+                used >= bytes.len() as u64,
+                "HLS segment missing from disk cache: {cache}"
+            );
+        } else {
+            assert_eq!(used, 0, "{id} segment was written to disk");
+        }
         manager.sessions.release(&playback.session_id);
     }
     let state = state.lock().unwrap();
@@ -527,5 +557,6 @@ async fn hls_keeps_raw_playlist_validators_separate_from_video_data() {
     assert_eq!(state.validated["live.m3u8"], 1);
     assert_eq!(state.hits["chunk.ts"], 1);
     assert_eq!(state.hits["live.ts"], 2);
+    assert_eq!(state.hits["no-store.ts"], 2);
     server.abort();
 }

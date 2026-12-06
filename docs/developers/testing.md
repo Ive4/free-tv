@@ -76,9 +76,13 @@ Windows 与 Android 的实际验收环境见[实现范围](../plugin-protocol/IM
 
 ## 代理与 Android release
 
-设置 → 网络 → 代理访问支持跟随系统、自定义与直连。自定义支持 HTTP、HTTPS、SOCKS；保存后新请求生效，已缓冲的视频不会重新下载，必要时刷新播放。测试连接只使用当前草稿，不保存。直连关闭应用层代理，但不会绕过操作系统 VPN / TUN。
+「设置 → 网络 → 代理访问」保存默认代理和独立的「默认使用代理」开关。自定义地址支持 HTTP、HTTPS、SOCKS。到插件详情可选择「跟随应用」「直连」或「使用代理」。即使默认关闭，选择「使用代理」的插件仍使用保存的默认代理。插件接口、封面、字幕和视频按归属选路，独立解析器有自己的设置。网页登录使用平台网络栈。
+
+保存后新请求使用新规则。播放继续使用当前缓冲，上游地址依赖出口时可刷新播放。连接测试使用当前草稿，默认开启时测试选择的代理，关闭时测试直连。直连关闭宿主 HTTP 客户端代理，VPN / TUN 由操作系统接管。
 
 系统模式使用 `HGHUB_PROXY` 覆盖值或平台固定代理、代理环境变量；Android 读取系统 HTTP 代理属性，Linux 另支持 GNOME 手动代理。PAC 自动配置脚本不在当前支持范围。代理选择仍保留目标地址与重定向检查。
+
+真实路由回归运行 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test per_plugin_proxy`。本地源站与测试代理用不同响应验证接口、媒体和解析器归属，切换后复测及保存失败也由该测试覆盖。代理设置界面回归使用 `pnpm test:experience`。
 
 Android 的封面和媒体通过应用内 HTTP 回环服务提供。`scripts/sync-android-network.mjs` 在构建前将受版本管理的网络配置同步到生成工程，只允许 `127.0.0.1` 和 `localhost` 明文连接。重新执行 Android init 后也需同步；验收 release 时检查 APK 内的 manifest 与 XML，不能仅凭 debug 可播放判断 release 正常。
 

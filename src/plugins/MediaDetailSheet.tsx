@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { IClose, IPlayF, IStar, IStarF, Logo } from "../icons";
+import { IClose, IPlayF, IStar, IStarF, IImage } from "../icons";
 import { registerBackHandler } from "../back";
 import { animateEntrance, dialogTransform, pointerMotion, UI_EASE_OUT } from "../motion";
 import type { MediaDetail, MediaItem } from "./protocol";
@@ -77,12 +77,12 @@ export default function MediaDetailSheet({ item, poster, source, favorite, onFav
         <button aria-label="关闭详情" onClick={e => dismiss(e.detail > 0)} autoFocus><IClose size={22}/></button>
       </div></header>
       <div className="hg-detail-scroll">
-        <div className="hg-detail-hero"><div className="hg-detail-cover">{poster ? <img src={poster} alt=""/> : <Logo size={36}/>}</div>
+        <div className="hg-detail-hero"><div className="hg-detail-cover">{poster ? <img src={poster} alt=""/> : <IImage size={36}/>}</div>
           <div><h1>{item?.title || "正在读取作品…"}</h1><p>{[item?.year,
             item?.totalEpisodes !== undefined ? `共 ${item.totalEpisodes} 集` : undefined,
             item?.episodeCount !== undefined && item.episodeCount !== item.totalEpisodes ? `已更新 ${item.episodeCount} 集` : undefined,
             item?.episodeCount === undefined && item?.totalEpisodes === undefined ? item?.badge : undefined, source].filter(Boolean).join(" · ")}</p>
-            {item?.score !== undefined && <strong className="hg-detail-score">★ {item.score.toFixed(1)} <small>分</small></strong>}
+            {item?.score !== undefined && <strong className="hg-detail-score"><IStarF size={17}/> {item.score.toFixed(1)} <small>分</small></strong>}
             <div className="hg-detail-tags">{item?.tags?.map(tag => <span key={tag}>{tag}</span>)}</div>
           </div>
         </div>

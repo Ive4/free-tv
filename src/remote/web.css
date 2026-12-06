@@ -90,21 +90,22 @@ textarea.masked-draft { -webkit-text-security: disc; }
 }
 .dpad > button { display: grid; place-items: center; min-width: 0; padding: 0; border-radius: 50%; }
 .dpad [data-move] { border-color: transparent; }
-.dpad [data-move]::before, .disclosure::after {
-  content: "";
-  border-block-start: 2px solid currentColor;
-  border-inline-end: 2px solid currentColor;
-  transform: rotate(45deg);
+.remote-icon {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  pointer-events: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-.dpad [data-move]::before { width: .65rem; height: .65rem; }
 .dpad [data-move=up] { grid-area: up; }
-.dpad [data-move=up]::before { transform: rotate(-45deg); }
 .dpad [data-move=left] { grid-area: left; }
-.dpad [data-move=left]::before { transform: rotate(-135deg); }
 .dpad [data-action=confirm] { grid-area: confirm; }
 .dpad [data-move=right] { grid-area: right; }
 .dpad [data-move=down] { grid-area: down; }
-.dpad [data-move=down]::before { transform: rotate(135deg); }
 .dpad [data-move]:active { background: var(--input); }
 
 .remote-tools { margin-top: .75rem; }
@@ -122,18 +123,19 @@ textarea.masked-draft { -webkit-text-security: disc; }
   list-style: none;
 }
 .disclosure::-webkit-details-marker { display: none; }
-.disclosure::after {
-  width: .4rem;
-  height: .4rem;
+.disclosure > .remote-icon {
   color: var(--muted);
-  transform: rotate(135deg);
 }
-details[open] > .disclosure::after { transform: rotate(-45deg); }
-#fill, #retained-draft { display: grid; gap: .5rem; }
-#fill { padding: .25rem 0 .75rem; }
+details[open] > .disclosure > .remote-icon { transform: rotate(180deg); }
+#fill, #import-sources, #transfer-plugins, #retained-draft, #retained-import { display: grid; gap: .5rem; }
+#fill, #import-sources, #transfer-plugins { padding: .25rem 0 .75rem; }
+#retained-import { margin-block-start: .75rem; }
 #fill .row { flex-wrap: wrap; }
 .public { display: flex; align-items: center; gap: .5rem; min-height: 2.75rem; }
 .public input { min-height: auto; accent-color: var(--accent); }
+#transfer-list { max-height: 14rem; overflow-y: auto; }
+#transfer-list > label { overflow-wrap: anywhere; }
+#transfer-list > label + label { border-top: 1px solid var(--border); }
 #feedback:not(:empty) {
   position: sticky;
   bottom: 0;

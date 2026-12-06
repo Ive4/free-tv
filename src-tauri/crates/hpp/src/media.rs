@@ -874,33 +874,35 @@ async fn proxy(
     method: Method,
     incoming: HeaderMap,
 ) -> Result<Response<Body>> {
-    if let Some(response) = preload::cached(manager, session, id, &r, &method, &incoming).await? {
+    let route = session.providers[&r.provider].0.proxy_route();
+    if let Some(response) = preload::cached(manager, session, id, &r, &route, &method, &incoming).await? {
         return Ok(response);
     }
     if method == Method::GET && r.kind == "playlist" && session.expires_at.is_none()
         && r.public_lineage && r.transforms.as_object().is_none_or(|transforms| transforms.is_empty())
     {
-        if let Some(response) = playlists::proxy(manager, session, id, &r, &incoming).await? {
+        if let Some(response) = playlists::proxy(manager, session, id, &r, &route, &incoming).await? {
             return Ok(response);
         }
     }
     if let Some(kind) = r.disk_cache.filter(|_| method == Method::GET && !incoming.contains_key("if-range")) {
         let response = if r.kind == "media" {
-            disk::progressive(manager, session, id, &r, &incoming).await?
+            disk::progressive(manager, session, id, &r, &route, &incoming).await?
         } else if !incoming.contains_key("range") {
-            disk::proxy(manager, session, &r, kind).await?
+            disk::proxy(manager, session, &r, &route, kind).await?
         } else { None };
         if let Some(response) = response {
             return Ok(response);
         }
     }
-    proxy_upstream(manager, session, id, r, method, incoming, MAX_RESOURCE).await
+    proxy_upstream(manager, session, id, r, &route, method, incoming, MAX_RESOURCE).await
 }
 async fn proxy_upstream(
     manager: &Arc<PluginManager>,
     session: &Arc<Session>,
     id: &str,
     r: Resource,
+    route: &crate::proxy::Route,
     method: Method,
     incoming: HeaderMap,
     buffer_limit: usize,
@@ -923,7 +925,8 @@ async fn proxy_upstream(
     }
     let upstream = tokio::time::timeout(
         Duration::from_secs(20),
-        network.request(
+        network.request_with_validator(
+            route,
             &r.url,
             if buffered {
                 Method::GET
@@ -936,6 +939,7 @@ async fn proxy_upstream(
             true,
             network::Queue::Media,
             &session.cancel,
+            None,
         ),
     )
     .await

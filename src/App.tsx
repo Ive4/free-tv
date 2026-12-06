@@ -58,6 +58,17 @@ function Application() {
         backRef.current(false);
         return "已向电视发送返回。";
       case "fill": return remoteFill(action.field, action.value);
+      case "prepareImport":
+      case "reviewPlugins": {
+        if (document.querySelector("[data-tv-modal][data-tv-local]")) return "请在电视上完成当前操作后再发送。";
+        if (app.watching) await remotePlayback({ kind: "pause" });
+        if (action.kind === "prepareImport") {
+          app.push({ kind: "plugins", remoteImport: { kind: "locations", locations: action.locations } });
+          return "地址已发送，请在电视上点击「读取」。";
+        }
+        app.push({ kind: "plugins", remoteImport: { kind: "preview", preview: action.preview } });
+        return "插件已发送，请在电视上确认导入。";
+      }
       case "search": {
         const sources = host.discoverySources.filter(source => source.methods.includes("search.search"));
         if (!sources.some(source => host.prefs.searchMode === "all" || host.prefs.searchIds.includes(source.meta.id))) {
@@ -176,7 +187,7 @@ function Application() {
       <div className="absolute inset-0" data-route-surface={app.tab!=="home"&&!top||undefined} inert={!!top} hidden={app.tab==="home"||smartSettingsOpen}>{app.tab!=="home"&&(!top||top.kind==="media"||smartSettingsOpen)&&(app.tab==="category"?<PluginCategory open={open} manage={manage} openContent={(kind,pluginId)=>app.push({kind,pluginId})}/>:app.tab==="search"?<PluginSearch open={open} manage={manage}/>:<LibraryPage open={open} active={!top}
         tvRemoteEnabled={remote.enabled} openTvRemote={()=>setRemoteOpen(true)}/>)}</div>
       {app.stack.map((page,i)=><div key={page.key} data-route-surface={page===top||undefined} data-tv-scope={isTv&&page===top||undefined} data-tv-local={remoteAvailable&&(page.kind==="settings"||page.kind==="plugins")||undefined} inert={remoteAvailable&&page!==top} className={`absolute inset-0 ${page.kind==="media"?"":"bg-bg"} ${i===app.stack.length-1?"z-30":i===app.stack.length-2&&top?.kind==="media"&&!app.watching?"pointer-events-none":"invisible pointer-events-none"}`}>
-        {page.kind==="plugins" ? <Plugins onBack={app.pop} focusId={page.focusId} importResultId={page.importResultId}/>
+        {page.kind==="plugins" ? <Plugins onBack={app.pop} focusId={page.focusId} importResultId={page.importResultId} remoteImport={page.remoteImport}/>
           : page.kind==="settings" ? <ApplicationSettings onBack={app.pop} managePlugins={()=>manage()}
             setDesktopTvMode={setDesktopTvMode} changingTvMode={changingTvMode}/>
           : page.kind==="cacheSettings" ? <CacheSettings onBack={app.pop}/>

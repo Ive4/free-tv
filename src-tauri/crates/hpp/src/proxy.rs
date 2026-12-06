@@ -4,84 +4,108 @@
 //! Adopted from zhujinrun/HGhubX, with atomic state/persistence and URL validation.
 
 use once_cell::sync::Lazy;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Mode {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
     System,
     Custom,
-    Off,
 }
 
-impl Mode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::Custom => "custom",
-            Self::Off => "off",
-        }
-    }
-
+impl Source {
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "system" | "auto" | "" => Ok(Self::System),
             "custom" | "manual" => Ok(Self::Custom),
-            "off" | "none" | "direct" => Ok(Self::Off),
-            _ => Err("代理模式无效".into()),
+            _ => Err("默认代理来源无效".into()),
         }
     }
 }
 
-#[derive(Clone, Hash, PartialEq, Eq)]
-pub(crate) struct Config {
-    pub mode: Mode,
-    pub url: String,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginMode {
+    #[default]
+    Default,
+    Direct,
+    Proxy,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Route {
+    System,
+    Custom(String),
+    Direct,
+}
+
+impl Route {
+    pub(crate) fn cache_key(&self) -> String {
+        match self {
+            Self::System => "system".into(),
+            Self::Direct => "direct".into(),
+            Self::Custom(url) => crate::disk_cache::digest(url),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+struct Config {
+    source: Source,
+    enabled: bool,
+    url: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            mode: Mode::System,
+            source: Source::System,
+            enabled: true,
             url: String::new(),
         }
     }
 }
 
 impl Config {
-    /// An unsaved test must depend only on its input, not the current app mode.
-    pub(crate) fn for_test(mode: &str, url: &str) -> Result<Self, String> {
-        let mode = Mode::parse(mode)?;
-        Ok(Self {
-            mode,
-            url: if mode == Mode::Custom {
-                normalize_proxy(url)?
-            } else {
-                String::new()
-            },
-        })
+    fn route(&self, mode: PluginMode) -> Route {
+        match (mode, self.enabled, self.source) {
+            (PluginMode::Direct, _, _) | (PluginMode::Default, false, _) => Route::Direct,
+            (_, _, Source::System) => Route::System,
+            (_, _, Source::Custom) => Route::Custom(self.url.clone()),
+        }
     }
 
     fn decode(text: &str) -> Self {
         let Ok(value) = serde_json::from_str::<Value>(text) else {
             return Self::default();
         };
-        let Ok(mode) = Mode::parse(
-            value
-                .get("mode")
-                .and_then(Value::as_str)
-                .unwrap_or("system"),
-        ) else {
-            return Self::default();
-        };
         let url = normalize_proxy(value.get("url").and_then(Value::as_str).unwrap_or(""))
             .unwrap_or_default();
-        if mode == Mode::Custom && url.is_empty() {
+        let (source, enabled) = if let Some(source) = value["source"].as_str() {
+            let (Ok(source), Some(enabled)) = (Source::parse(source), value["enabled"].as_bool()) else {
+                return Self::default();
+            };
+            (source, enabled)
+        } else {
+            let mode = value["mode"].as_str().unwrap_or("system").trim().to_ascii_lowercase();
+            match mode.as_str() {
+                "off" | "none" | "direct" => {
+                    (if url.is_empty() { Source::System } else { Source::Custom }, false)
+                }
+                _ => match Source::parse(&mode) {
+                    Ok(source) => (source, true),
+                    Err(_) => return Self::default(),
+                },
+            }
+        };
+        if source == Source::Custom && url.is_empty() {
             return Self::default();
         }
-        Self { mode, url }
+        Self { source, enabled, url }
     }
 }
 
@@ -100,41 +124,35 @@ impl State {
         self.path = Some(path);
     }
 
-    fn set(&mut self, mode: &str, url: &str) -> Result<(), String> {
-        let mode = Mode::parse(mode)?;
-        let url = if mode == Mode::Custom || !url.trim().is_empty() {
+    fn set(&mut self, source: Source, enabled: bool, url: &str) -> Result<(), String> {
+        let url = if source == Source::Custom || !url.trim().is_empty() {
             normalize_proxy(url)?
         } else {
             self.config.url.clone()
         };
+        let config = Config { source, enabled, url };
         let path = self.path.as_ref().ok_or("代理设置尚未初始化")?;
         write_atomic(
             path,
-            &json!({"mode": mode.as_str(), "url": url}).to_string(),
+            &serde_json::to_string(&config).expect("代理偏好可序列化"),
         )?;
-        self.config = Config { mode, url };
+        self.config = config;
         Ok(())
     }
 }
 
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(crate) fn generation() -> u64 { GENERATION.load(std::sync::atomic::Ordering::Acquire) }
+pub(crate) fn mark_changed() { GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel); }
 
 static STATE: Lazy<RwLock<State>> = Lazy::new(|| RwLock::new(State::default()));
 
-pub(crate) fn snapshot() -> Config {
-    STATE
-        .read()
-        .map(|state| state.config.clone())
-        .unwrap_or_default()
+pub(crate) fn route(mode: PluginMode) -> Route {
+    STATE.read().unwrap().config.route(mode)
 }
 
-pub fn mode() -> Mode {
-    snapshot().mode
-}
-pub fn custom_url() -> Option<String> {
-    let config = snapshot();
-    (config.mode == Mode::Custom).then_some(config.url)
+pub(crate) fn default_enabled() -> bool {
+    STATE.read().unwrap().config.enabled
 }
 
 pub fn bind(dir: &Path) {
@@ -143,26 +161,25 @@ pub fn bind(dir: &Path) {
     }
 }
 
-pub fn set(mode: &str, url: &str) -> Result<Value, String> {
+pub fn set(source: Source, enabled: bool, url: &str) -> Result<Value, String> {
     let mut state = STATE.write().map_err(|_| "代理设置锁失败")?;
     let previous = state.config.clone();
-    state.set(mode, url)?;
-    if state.config != previous { GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel); }
-    Ok(json!({"mode": state.config.mode.as_str(), "url": state.config.url}))
+    state.set(source, enabled, url)?;
+    if state.config != previous { mark_changed(); }
+    Ok(json!(state.config))
 }
 
 pub fn get() -> Value {
-    let config = snapshot();
-    json!({"mode":config.mode.as_str(),"url":config.url})
+    json!(STATE.read().unwrap().config)
 }
 
 /// Construct a route per request so changes apply to existing provider instances.
 /// Reqwest handles Windows/macOS fixed proxies, environment variables and NO_PROXY.
-pub(crate) fn configure(builder: reqwest::ClientBuilder, config: &Config) -> Result<reqwest::ClientBuilder, String> {
-    let explicit = match config.mode {
-        Mode::Off => return Ok(builder.no_proxy()),
-        Mode::Custom => Some(config.url.clone()),
-        Mode::System => std::env::var("HGHUB_PROXY").ok().filter(|s| !s.trim().is_empty())
+pub(crate) fn configure(builder: reqwest::ClientBuilder, route: &Route) -> Result<reqwest::ClientBuilder, String> {
+    let explicit = match route {
+        Route::Direct => return Ok(builder.no_proxy()),
+        Route::Custom(url) => Some(url.clone()),
+        Route::System => std::env::var("HGHUB_PROXY").ok().filter(|s| !s.trim().is_empty())
             .or_else(platform_proxy),
     };
     match explicit {
@@ -224,8 +241,16 @@ pub(crate) fn connection_error(error: &reqwest::Error) -> &'static str {
     else { "HTTP 请求失败" }
 }
 
-pub async fn probe(mode: &str, url: &str, target: &str) -> Result<Value, String> {
-    let config = Config::for_test(mode, url)?;
+fn draft_route(source: Source, enabled: bool, url: &str) -> Result<Route, String> {
+    match (source, enabled) {
+        (_, false) => Ok(Route::Direct),
+        (Source::System, true) => Ok(Route::System),
+        (Source::Custom, true) => Ok(Route::Custom(normalize_proxy(url)?)),
+    }
+}
+
+pub async fn probe(source: Source, enabled: bool, url: &str, target: &str) -> Result<Value, String> {
+    let route = draft_route(source, enabled, url)?;
     let strict = crate::network_policy::strict_security();
     let mut target = crate::network_policy::parse_target_with_mode(target, strict)?;
     let started = std::time::Instant::now();
@@ -234,7 +259,7 @@ pub async fn probe(mode: &str, url: &str, target: &str) -> Result<Value, String>
             let addrs = crate::network_policy::resolve_target(&target, strict).await?;
             let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(std::time::Duration::from_secs(8)).resolve_to_addrs(target.host_str().unwrap(), &addrs);
-            let client = configure(builder, &config)?.build().map_err(|_| "无法创建 HTTP 客户端")?;
+            let client = configure(builder, &route)?.build().map_err(|_| "无法创建 HTTP 客户端")?;
             let response = client.get(target.clone()).send().await.map_err(|e| connection_error(&e))?;
             if response.status().is_redirection() && hop < 5 {
                 if let Some(location) = response.headers().get("location").and_then(|s|s.to_str().ok()) {
@@ -363,7 +388,7 @@ mod tests {
             (address, task)
         }
         let (proxy_address, proxy_request) = endpoint("proxy response").await;
-        let custom = Config::for_test("custom", &proxy_address).unwrap();
+        let custom = draft_route(Source::Custom, true, &proxy_address).unwrap();
         let client = configure(reqwest::Client::builder(), &custom).unwrap().build().unwrap();
         let result = client.get("http://upstream.invalid/video").timeout(std::time::Duration::from_secs(3)).send().await.unwrap();
         assert_eq!(result.text().await.unwrap(), "proxy response");
@@ -371,7 +396,7 @@ mod tests {
 
         let (origin, origin_request) = endpoint("direct response").await;
         let builder = reqwest::Client::builder().proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap());
-        let client = configure(builder, &Config::for_test("off", "").unwrap()).unwrap().build().unwrap();
+        let client = configure(builder, &Route::Direct).unwrap().build().unwrap();
         let result = client.get(format!("{origin}/cover")).timeout(std::time::Duration::from_secs(3)).send().await.unwrap();
         assert_eq!(result.text().await.unwrap(), "direct response");
         assert!(origin_request.await.unwrap().starts_with("GET /cover HTTP/1.1"));
@@ -421,12 +446,13 @@ mod tests {
         let dir = temp_dir();
         let mut state = State::default();
         state.bind(&dir);
-        state.set("custom", "127.0.0.1:7897").unwrap();
+        state.set(Source::Custom, true, "127.0.0.1:7897").unwrap();
         let mut restarted = State::default();
         restarted.bind(&dir);
         assert!(state.config == restarted.config);
-        restarted.set("off", "").unwrap();
-        assert_eq!(restarted.config.mode, Mode::Off);
+        restarted.set(Source::Custom, false, "127.0.0.1:7897").unwrap();
+        assert!(matches!(restarted.config.route(PluginMode::Default), Route::Direct));
+        assert!(matches!(restarted.config.route(PluginMode::Proxy), Route::Custom(_)));
         assert_eq!(restarted.config.url, "http://127.0.0.1:7897");
         #[cfg(unix)]
         {
@@ -448,10 +474,10 @@ mod tests {
         let dir = temp_dir();
         let mut state = State::default();
         state.bind(&dir);
-        state.set("custom", "127.0.0.1:7897").unwrap();
+        state.set(Source::Custom, true, "127.0.0.1:7897").unwrap();
         let previous = state.config.clone();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(state.set("off", "").is_err());
+        assert!(state.set(Source::System, false, "").is_err());
         assert!(state.config == previous);
     }
 
@@ -464,24 +490,14 @@ mod tests {
         ] {
             assert!(Config::decode(text) == Config::default());
         }
-        assert_eq!(
-            Config::for_test("system", "invalid ignored draft")
-                .unwrap()
-                .mode,
-            Mode::System
-        );
-        assert_eq!(
-            Config::for_test("off", "invalid ignored draft")
-                .unwrap()
-                .mode,
-            Mode::Off
-        );
-        assert!(Config::for_test("invalid", "").is_err());
-        assert!(Config::for_test("custom", "").is_err());
+        assert!(matches!(draft_route(Source::System, true, "invalid ignored draft"), Ok(Route::System)));
+        assert!(matches!(draft_route(Source::Custom, false, "invalid ignored draft"), Ok(Route::Direct)));
+        assert!(Source::parse("invalid").is_err());
+        assert!(draft_route(Source::Custom, true, "").is_err());
         let dir = temp_dir();
         let mut state = State::default();
         state.bind(&dir);
-        state.set("custom", "127.0.0.1:7897").unwrap();
+        state.set(Source::Custom, true, "127.0.0.1:7897").unwrap();
         std::fs::remove_file(dir.join("proxy.json")).unwrap();
         state.bind(&dir);
         assert!(state.config == Config::default());

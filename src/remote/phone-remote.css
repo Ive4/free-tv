@@ -1,4 +1,4 @@
-:is(.hg-my-tvs, .hg-phone-remote-control) {
+.hg-phone-remote-control {
   max-width: 36rem;
   margin-inline: auto;
 }
@@ -128,12 +128,6 @@
   --smart-gutter: 1rem;
   --smart-inset: 1rem;
   font-size: .875rem;
-}
-.hg-smart-remote-page > .hpp-header,
-.hg-smart-remote-page .hpp-content {
-  width: 100%;
-  max-width: 40rem;
-  margin-inline: auto;
 }
 .hpp-page.hg-smart-remote-page > .hpp-header {
   display: grid;
@@ -295,9 +289,23 @@
 }
 .hg-smart-guide summary::-webkit-details-marker { display: none; }
 .hg-smart-guide summary:hover { background: var(--p-hover); }
-.hg-smart-guide summary svg { flex: none; color: var(--p-mut); }
-.hg-smart-guide summary svg:last-child { margin-inline-start: auto; }
-.hg-smart-guide[open] summary svg:last-child { transform: rotate(180deg); }
+.hg-smart-guide summary > .hg-icon { flex: none; color: var(--p-mut); }
+.hg-smart-guide summary > .hg-icon:last-child { margin-inline-start: auto; }
+
+@media (min-width: 800px) {
+  .hg-my-tvs,
+  .hg-smart-remote-page .hpp-content {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 16px 24px;
+  }
+  .hg-my-tvs > :is(.hg-my-tvs-pending, .hpp-error, [role="status"]),
+  .hg-smart-remote-page .hpp-content > :is(.hg-smart-guide, .hpp-error) { grid-column: 1 / -1; }
+  .hg-smart-remote-page :is(.hg-smart-voice, .hg-smart-guide, .hpp-error) { margin-top: 0; }
+  .hg-smart-voice { padding: var(--smart-inset); }
+}
+.hg-smart-guide[open] summary > .hg-icon:last-child { transform: rotate(180deg); }
 .hg-smart-guide-heading {
   margin: .75rem 0 .5rem;
   padding-inline: var(--smart-inset);

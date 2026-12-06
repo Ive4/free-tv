@@ -221,6 +221,13 @@ pub async fn android_dock_inset(app: tauri::AppHandle) -> Result<serde_json::Val
 }
 
 impl PhonePlatform for TauriPhone<'_> {
+    async fn export_plugins(&self, ids: Vec<String>) -> Result<serde_json::Value, String> {
+        use tauri::Manager;
+        let host = self.0.state::<crate::plugins::PluginHost>();
+        let manager = host.manager(self.0).await.map_err(|error| error.message)?;
+        let files = manager.export_plugin_files(&ids).await.map_err(|error| error.message)?;
+        Ok(serde_json::json!(files))
+    }
     async fn storage(&self) -> Result<PathBuf, String> {
         storage(self.0).await
     }

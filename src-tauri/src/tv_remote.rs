@@ -9,6 +9,7 @@ pub const CODE_TTL: Duration = Duration::from_secs(90);
 const SESSION_IDLE: Duration = Duration::from_secs(45);
 const ACTION_TTL: Duration = Duration::from_secs(5);
 const HISTORY_LIMIT: usize = 32;
+pub const PLUGIN_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -20,6 +21,14 @@ pub enum Action {
         field: String,
         value: String,
         public: bool,
+    },
+    PrepareImport {
+        locations: Vec<String>,
+        public: bool,
+    },
+    #[serde(skip_deserializing)]
+    ReviewPlugins {
+        preview: serde_json::Value,
     },
     Move {
         direction: Direction,
@@ -93,6 +102,29 @@ pub fn validate_action(action: &Action, encrypted: bool) -> Result<(), RemoteErr
             }
             Ok(())
         }
+        Action::PrepareImport { locations, public } => {
+            let bytes = locations.iter().map(|location| location.len() + 1).sum::<usize>();
+            if locations.is_empty() || locations.len() > 500 || bytes > 16_384 {
+                return Err(RemoteError::Invalid);
+            }
+            if !public {
+                return Err(RemoteError::Unsupported);
+            }
+            for location in locations {
+                let address = url::Url::parse(location).map_err(|_| RemoteError::Invalid)?;
+                if location.trim() != location
+                    || location.chars().any(char::is_control)
+                    || !matches!(address.scheme(), "http" | "https")
+                    || !address.has_host()
+                {
+                    return Err(RemoteError::Invalid);
+                }
+                if !is_public_address(&address) {
+                    return Err(RemoteError::Unsupported);
+                }
+            }
+            Ok(())
+        }
         Action::Move { .. } | Action::Confirm | Action::Back => Ok(()),
         Action::Seek { seconds }
             if encrypted && *seconds != 0 && (-3600..=3600).contains(seconds) =>
@@ -125,8 +157,11 @@ fn is_public_text(value: &str) -> bool {
     {
         return true;
     }
-    matches!(address.scheme(), "http" | "https")
-        && address.username().is_empty()
+    matches!(address.scheme(), "http" | "https") && is_public_address(&address)
+}
+
+fn is_public_address(address: &url::Url) -> bool {
+    address.username().is_empty()
         && address.password().is_none()
         && !address.query_pairs().any(|(key, _)| {
             matches!(
@@ -349,6 +384,16 @@ impl RemoteSessions {
         action: Action,
         now: Instant,
     ) -> Result<watch::Receiver<Option<String>>, RemoteError> {
+        self.submit_with(token, id, now, || action)
+    }
+
+    pub fn submit_with(
+        &mut self,
+        token: &str,
+        id: u32,
+        now: Instant,
+        action: impl FnOnce() -> Action,
+    ) -> Result<watch::Receiver<Option<String>>, RemoteError> {
         self.check(token, now)?;
         let session = self
             .session
@@ -376,7 +421,7 @@ impl RemoteSessions {
             id,
             ticket: Uuid::new_v4(),
             expires: now + ACTION_TTL,
-            queued: Some(action),
+            queued: Some(action()),
             result,
         });
         Ok(receiver)

@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { onPluginAuthFailure, openPluginLink, pluginCommand, pluginError, releaseMedia, type InstalledPlugin } from "./client";
 import type { AuthMethod, AuthResult, Form, ImageRef, PluginFailure, UserProfile } from "./protocol";
 import { usePluginRequests } from "./usePluginRequests";
+import { IChevR } from "../icons";
 
 type Action = { id: string; label: string; description?: string; form: Form };
 type Target = { kind: "auth" | "ui"; id: string; label: string; form?: Form };
@@ -114,7 +115,7 @@ export default function PluginForms({ plugin }: { plugin: InstalledPlugin }) {
       {profile ? <div className="hpp-profile">{images[0] && profile.avatar && <img src={images[0]} alt="账号头像" />}<div><strong>{profile.name}</strong>{profile.description && <p>{profile.description}</p>}{profile.stats && <p>{Object.entries(profile.stats).map(([label, count]) => `${label} ${count}`).join(" · ")}</p>}</div><button disabled={busy || loading} onClick={() => void logout()}>退出登录</button></div> : <div className="hpp-form-actions">{methods.methods.map(m => <button disabled={busy || loading} key={m.id} onClick={() => choose({ ...m, kind: "auth" })}>{m.label}</button>)}{!loading && !methods.methods.length && <p className="hpp-muted">暂无可用登录方式</p>}</div>}
       {methods.registerUrl && <button className="hpp-register" onClick={() => void openPluginLink(methods.registerUrl!).catch(e => setAccountError(pluginError(e)))}>注册账号</button>}
     </div>}
-    {hasUi && <div className="hpp-actions"><h3>插件操作</h3>{actionsError && <p role="alert" className="hpp-error">{actionsError}</p>}<div className="hpp-action-list">{actions.map(a => <button key={a.id} aria-label={a.label} disabled={busy || loading} onClick={() => choose({ ...a, kind: "ui" })}><span>{a.label}{a.description && <small>{a.description}</small>}</span><span aria-hidden="true">›</span></button>)}</div></div>}
+    {hasUi && <div className="hpp-actions"><h3>插件操作</h3>{actionsError && <p role="alert" className="hpp-error">{actionsError}</p>}<div className="hpp-action-list">{actions.map(a => <button key={a.id} aria-label={a.label} disabled={busy || loading} onClick={() => choose({ ...a, kind: "ui" })}><span>{a.label}{a.description && <small>{a.description}</small>}</span><IChevR size={16}/></button>)}</div></div>}
     {loading && <p role="status" className="hpp-muted">正在读取账号与操作…</p>}
     {(accountError || actionsError) && <button disabled={loading || busy} onClick={() => setRefresh(n => n + 1)}>重新读取账号与操作</button>}
     {target && <form className="hpp-form" aria-label={target.form?.title || target.label} data-tv-fill-private={target.kind === "auth" || undefined} onSubmit={e => { e.preventDefault(); if (!busy && !missingRequired) void submit(target, values); }}>

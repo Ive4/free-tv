@@ -5,6 +5,7 @@ pub(super) async fn proxy(
     manager: &PluginManager,
     session: &Session,
     resource: &Resource,
+    route: &crate::proxy::Route,
     kind: CacheKind,
 ) -> Result<Option<Response<Body>>> {
     let (network, revision) = &session.providers[&resource.provider];
@@ -22,7 +23,7 @@ pub(super) async fn proxy(
         resource.headers,
         scope,
         network.strict(),
-        crate::proxy::get()
+        route.cache_key()
     ]);
     if let Some(format) = subtitle {
         identity = json!(["subtitle", format, identity]);
@@ -56,6 +57,7 @@ pub(super) async fn proxy(
     let mut upstream = tokio::time::timeout(
         Duration::from_secs(20),
         network.request_with_validator(
+            route,
             &resource.url,
             Method::GET,
             headers,
@@ -74,8 +76,6 @@ pub(super) async fn proxy(
     let freshness = |headers: &HeaderMap, previous: Option<&Metadata>| {
         if target.query().is_some() {
             Metadata::with_ttl(headers, previous, 0, 86_400_000, true)
-        } else if subtitle.is_some() {
-            Metadata::with_ttl(headers, previous, 0, 86_400_000, false)
         } else {
             Metadata::refreshed(headers, previous, kind)
         }
@@ -233,6 +233,7 @@ pub(super) async fn progressive(
     session: &Arc<Session>,
     id: &str,
     resource: &Resource,
+    route: &crate::proxy::Route,
     incoming: &HeaderMap,
 ) -> Result<Option<Response<Body>>> {
     if incoming
@@ -255,7 +256,7 @@ pub(super) async fn progressive(
         resource.headers,
         scope,
         network.strict(),
-        crate::proxy::get()
+        route.cache_key()
     ]);
     let Some(mut ticket) = manager
         .disk_cache
@@ -279,6 +280,7 @@ pub(super) async fn progressive(
         tokio::time::timeout(
             Duration::from_secs(20),
             network.request_with_validator(
+                route,
                 &resource.url,
                 method,
                 headers,
@@ -327,6 +329,7 @@ pub(super) async fn progressive(
                         session,
                         id,
                         resource,
+                        route,
                         &Method::GET,
                         incoming,
                         &meta.response_headers(),

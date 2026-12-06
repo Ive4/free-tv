@@ -86,6 +86,7 @@ pub(super) async fn proxy(
     session: &Session,
     id: &str,
     resource: &Resource,
+    route: &crate::proxy::Route,
     incoming: &HeaderMap,
 ) -> Result<Option<Response<Body>>> {
     let (network, revision) = &session.providers[&resource.provider];
@@ -104,7 +105,7 @@ pub(super) async fn proxy(
             resource.headers,
             scope,
             network.strict(),
-            crate::proxy::get()
+            route.cache_key()
         ])
     );
     let cache = &manager.sessions.playlists;
@@ -136,6 +137,7 @@ pub(super) async fn proxy(
     let mut upstream = tokio::time::timeout(
         Duration::from_secs(20),
         network.request_with_validator(
+            route,
             &resource.url,
             Method::GET,
             headers,

@@ -8,6 +8,11 @@ fn text<'a>(p: &'a Value, key: &str) -> Result<&'a str> {
         .as_str()
         .ok_or_else(|| PluginError::invalid(format!("缺少 {key}")))
 }
+fn proxy_draft(p: &Value) -> Result<(crate::proxy::Source, bool, &str)> {
+    let source = crate::proxy::Source::parse(text(p, "source")?).map_err(PluginError::invalid)?;
+    let enabled = p["enabled"].as_bool().ok_or_else(|| PluginError::invalid("enabled 必须为布尔值"))?;
+    Ok((source, enabled, p["url"].as_str().unwrap_or("")))
+}
 fn stream_index(p: &Value, key: &str) -> Result<usize> {
     match p.get(key) {
         None => Ok(0),
@@ -46,15 +51,21 @@ pub async fn dispatch(
             serde_json::from_value(p.clone()).map_err(|_| PluginError::invalid("播放能力格式无效"))?
         ).await?}),
         "proxy.get" => crate::proxy::get(),
-        "proxy.set" => crate::proxy::set(text(p, "mode")?, p["url"].as_str().unwrap_or(""))
-            .map_err(PluginError::invalid)?,
-        "proxy.test" => crate::proxy::probe(
-            text(p, "mode")?,
-            p["url"].as_str().unwrap_or(""),
-            text(p, "target")?,
-        )
-        .await
-        .map_err(PluginError::invalid)?,
+        "proxy.set" => {
+            let (source, enabled, url) = proxy_draft(p)?;
+            manager.set_default_proxy(source, enabled, url).await?
+        }
+        "proxy.test" => {
+            let (source, enabled, url) = proxy_draft(p)?;
+            crate::proxy::probe(source, enabled, url, text(p, "target")?)
+                .await
+                .map_err(PluginError::invalid)?
+        }
+        "proxy.plugin.set" => {
+            let mode = serde_json::from_value(p["mode"].clone())
+                .map_err(|_| PluginError::invalid("插件代理模式无效"))?;
+            json!(manager.set_proxy_mode(text(p, "id")?, mode).await?)
+        }
         "list" => json!(manager.list().await),
         "updates.state" => json!(manager.refresh_update_state().await?),
         "updates.policy.set" => json!(manager.update_policy_set(
@@ -294,8 +305,8 @@ pub async fn dispatch(
             } else { None };
             let result = manager.call_scoped(id, method, crate::wire::Transfer::from_json(p["args"].clone()),
                 request_id.into(), false, p["refreshHttp"] == true).await?.json();
-            if let Some((ticket, revision, private_requests)) = snapshot {
-                manager.save_content_snapshot(ticket, id, &revision, private_requests, result.clone()).await;
+            if let Some(snapshot) = snapshot {
+                manager.save_content_snapshot(snapshot, id, result.clone()).await;
             }
             result
         }

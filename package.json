@@ -27,6 +27,7 @@
     "harmony:prepare": "node scripts/build-harmony-remote.mjs"
   },
   "dependencies": {
+    "@animateicons/react": "0.13.1",
     "@tauri-apps/api": "^2.12.4",
     "clsx": "2.1.1",
     "hls.js": "1.6.19",

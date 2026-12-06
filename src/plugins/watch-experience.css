@@ -65,7 +65,7 @@
 .hg-preview-heading>button{width:40px;height:40px;display:grid;place-items:center}
 .hg-preview-actions{position:absolute;right:24px;bottom:130px;z-index:20;display:flex;flex-direction:column;gap:20px;color:#fff}
 .hg-preview-actions button{display:flex;flex-direction:column;align-items:center;gap:5px}
-.hg-preview-actions button>span{display:grid;place-items:center;width:44px;height:44px;background:#11151abb;backdrop-filter:blur(12px);border-radius:50%}
+.hg-preview-actions button>span:not(.hg-icon){display:grid;place-items:center;width:44px;height:44px;background:#11151abb;backdrop-filter:blur(12px);border-radius:50%}
 .hg-preview-actions button[aria-pressed=true]{color:var(--p-primary)}
 .hg-preview-actions small{font-size:12px;color:#fffd}
 .hg-info-glyph{font-size:30px;font-family:Arial,sans-serif}
@@ -78,8 +78,8 @@
 .hg-preview-synopsis b{color:#fff;flex-shrink:0;font-weight:500}
 .hg-preview-footer{position:absolute;inset:auto 0 0;z-index:20;border-radius:18px 18px 0 0;background:#242424ed;padding:8px 28px 12px;color:#fff}
 .hg-preview-watch{width:100%;min-height:48px;display:flex;align-items:center;gap:10px;text-align:left;font-size:15px;font-weight:650}
-.hg-preview-watch>span{flex:1}
-.hg-preview-watch>svg:last-child{color:#fff8}
+.hg-preview-watch>span:not(.hg-icon){flex:1}
+.hg-preview-watch>.hg-icon:last-child{color:#fff8}
 .hg-preview-footer input{display:block;width:100%;height:28px;appearance:none;background:transparent;cursor:pointer;accent-color:#fff}
 .hg-preview-footer input::-webkit-slider-runnable-track{height:3px;border-radius:3px;background:linear-gradient(to right,#eee var(--progress),#ffffff30 var(--progress))}
 .hg-preview-footer input::-webkit-slider-thumb{appearance:none;width:7px;height:7px;border-radius:50%;background:#fff;margin-top:-2px}
@@ -236,14 +236,15 @@
 .hg-proxy-setting>span:nth-child(2){flex:1;min-width:0}
 .hg-proxy-setting b{display:block;font-size:12.5px;font-weight:500}.hg-proxy-setting small{display:block;font-size:10.5px;color:var(--p-mut)}
 .hg-proxy-icon{display:grid;place-items:center;width:32px;height:32px;background:var(--p-s3);border-radius:50%;color:var(--p-primary)}
-.hg-proxy-dialog{margin:auto;width:min(460px,calc(100vw - 32px));max-height:85dvh;border:1px solid var(--p-s4);border-radius:24px;padding:22px;background:var(--p-s2);color:var(--p-on);overflow:auto;box-shadow:0 18px 70px #0005}
-.hg-proxy-dialog::backdrop{background:#0008;backdrop-filter:blur(3px)}
+.hg-settings-dialog{margin:auto;width:min(460px,calc(100vw - 32px));max-height:85vh;max-height:85dvh;border:1px solid var(--p-s4);border-radius:24px;padding:22px;background:var(--p-s2);color:var(--p-on);overflow:auto;box-shadow:0 18px 70px #0005}
+.hg-settings-dialog::backdrop{background:#0008;backdrop-filter:blur(3px)}
 .hg-proxy-dialog header,.hg-proxy-dialog h2,.hg-proxy-dialog footer{display:flex;gap:12px;align-items:center}
 .hg-proxy-dialog header{justify-content:space-between}.hg-proxy-dialog h2{font-size:18px;font-weight:700}.hg-proxy-dialog header button{display:grid;place-items:center;width:36px;height:36px}
 .hg-proxy-dialog p{font-size:12px;color:var(--p-mut);line-height:1.8;margin:12px 0}
 .hg-proxy-modes{display:flex;gap:4px;padding:4px;border-radius:30px;background:var(--p-s3);margin:18px 0}
 .hg-proxy-modes button{flex:1;border-radius:24px;min-height:40px;font-size:12px}.hg-proxy-modes button[aria-pressed=true]{background:var(--hg-button-glass);color:var(--p-on);box-shadow:var(--hg-button-rim)}
 .hg-proxy-dialog label{display:block;font-size:12px;margin-top:12px}.hg-proxy-dialog input{display:block;width:100%;min-height:42px;margin-top:7px;padding:10px;border-radius:10px;background:var(--p-s3)}
+.hg-proxy-default{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 0;font-size:13px}
 .hg-proxy-dialog .hg-proxy-error{color:var(--p-primary)}.hg-proxy-reveal{font-size:12px;color:var(--p-primary);margin-top:8px}
 .hg-proxy-dialog footer>button{flex:1;min-height:44px;border-radius:24px;font-size:13px}.hg-proxy-dialog footer>button:first-child{border:1px solid var(--p-s4)}.hg-proxy-dialog button:disabled{opacity:.45}
 

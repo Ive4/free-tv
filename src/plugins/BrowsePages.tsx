@@ -14,7 +14,7 @@ import CategorySourcePicker from "./CategorySourcePicker";
 import PluginListFeedback from "./PluginListFeedback";
 import SourceStrip from "./SourceStrip";
 import { SourceTypeLabel, sourceType } from "./sourceGroups";
-import { ICpu, IGrid, IChevR, ISearch, IClose, ISettings, IFireF, IFileText, IList, ITheater, ICheck, IChevronDown, IHist } from "../icons";
+import { ICpu, IGrid, IChevR, ISearch, IClose, ISettings, IFireF, IFileText, IList, ITheater, ICheck, IChevronDown, IHist, ISource } from "../icons";
 import "./discovery.css";
 
 // Cache fulfilled metadata only. A view owns its in-flight request and may cancel it.
@@ -298,7 +298,7 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
           {!available.length ? <EmptySources manage={manage}/> : <>
             <div className="refined-section-heading"><h2>参与搜索的来源</h2>{!showScope && <button onClick={manage}>管理插件<IChevR size={14}/></button>}</div>
             {chosen.length ? <ul className="refined-source-list">{chosen.map(plugin => <li className="refined-source-row" key={plugin.meta.id}>
-              <span className="refined-glyph" aria-hidden="true">{plugin.meta.name.slice(0, 1)}</span>
+              <span className="refined-glyph" aria-hidden="true"><ISource size={20}/></span>
               <span className="refined-source-identity"><strong>{plugin.meta.name}</strong><small>v{plugin.meta.version}</small></span>
               <ICheck className="refined-source-check" size={15}/>
             </li>)}</ul> : <p className="search-sources-hint">请在搜索范围中选择片源。</p>}

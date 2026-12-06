@@ -10,6 +10,10 @@ export interface SourceCheck {
   needsQuery?: boolean;
 }
 
+export type ProxySource = "system" | "custom";
+export type PluginProxyMode = "default" | "direct" | "proxy";
+export type ProxyConfig = { source: ProxySource; enabled: boolean; url: string };
+
 export interface InstalledPlugin {
   meta: PluginMeta; enabled: boolean; source?: string; status: "ready" | "unloaded" | "failed" | "incompatible" | "disabled";
   configuredEnabled?: boolean; groupEnabled?: boolean;
@@ -17,6 +21,8 @@ export interface InstalledPlugin {
   origin?: { kind: string; location: string; manifest?: string; manifestName?: string }; canRestore?: boolean;
   sourceCheck?: SourceCheck;
   sourceInvalid?: boolean;
+  proxyMode: PluginProxyMode;
+  defaultProxyEnabled: boolean;
 }
 export interface PreparedMedia {
   version: number;
@@ -56,6 +62,7 @@ export async function pluginCommand<T>(action: string, params: Record<string, un
   try {
     await ensureMediaCapabilities();
     const result = await invoke<T>("hpp_manage", { action, params });
+    if (action === "proxy.set" || action === "proxy.plugin.set") window.dispatchEvent(new Event("hpp.proxy.changed"));
     if (["updates.startup", "updates.tick", "updates.install"].includes(action) && (result as { changed?: boolean })?.changed) window.dispatchEvent(new Event("hpp.changed"));
     if (["updates.check", "updates.policy.set", "updates.install", "updates.dismiss", "subscriptions.save", "subscriptions.remove", "sync.apply"].includes(action)) window.dispatchEvent(new Event("hpp.updates.changed"));
     if (["import", "enable", "groups.enable", "retry", "remove", "restore", "distribution.apply", "settings.set", "endpoint.set", "endpoint.list", "sync.apply"].includes(action)) window.dispatchEvent(new Event("hpp.changed"));

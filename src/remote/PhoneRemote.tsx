@@ -4,6 +4,7 @@ import { registerBackHandler } from "../back";
 import { Button, IconButton, Modal, Panel, Toggle } from "../components/ui";
 import { IBack, IChevronDown, IDownload, IFileText, ILink, IMic, IMore, IQrScan, IRefresh, ISettings, ISparkF, ITelevision } from "../icons";
 import { BrowseFrame, Notice } from "../plugins/BrowsePages";
+import { pluginCommand, type InstalledPlugin } from "../plugins/client";
 import { parseRemoteIntent } from "./intent";
 import type { TvAction } from "./tvActions";
 import { mountRemote } from "./web.js";
@@ -37,6 +38,7 @@ type PhoneCommand =
   | { kind: "forget"; id: string; localOnly: boolean }
   | { kind: "smart" | "voicePreference"; enabled: boolean }
   | { kind: "action"; id: number; action: TvAction }
+  | { kind: "transferPlugins"; id: number; ids: string[] }
   | { kind: "pairStatus" | "cancelPair" | "loadPage" | "state" | "disconnect" | "scanCamera" | "voiceStatus" | "voiceModelDownload" | "voiceModelProgress" | "voicePrepare" | "voiceListen" | "voiceProgress" | "voiceStop" | "voiceCancel" | "voiceSettings" };
 
 function command<T>(command: PhoneCommand) {
@@ -364,8 +366,17 @@ function RemoteControl({ tv, onBack, onClose, openSmart }: {
         request(path, body) {
           if (path === "state") return command({ kind: "state" });
           if (path === "disconnect") return command({ kind: "disconnect" });
-          if (path === "action" && body) return command({ kind: "action", ...body });
+          if (path === "action" && body) {
+            const { id, action } = body;
+            return action.kind === "transferPlugins"
+              ? command({ kind: "transferPlugins", id, ids: action.ids })
+              : command({ kind: "action", id, action });
+          }
           return Promise.reject(new Error("未知的电视操作。"));
+        },
+        async listPlugins() {
+          const plugins = await pluginCommand<InstalledPlugin[]>("list");
+          return plugins.map(({ meta: { id, name, version } }) => ({ id, name, version }));
         },
         parseIntent: parseRemoteIntent,
         voice() {

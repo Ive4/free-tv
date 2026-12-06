@@ -1,6 +1,6 @@
 use crate::{
     tv_pairing::{load_json, save_json, unix_seconds, REQUEST_TTL},
-    tv_remote::{connect_context, Action},
+    tv_remote::{connect_context, Action, PLUGIN_TRANSFER_BYTES},
     tv_remote_tls::{self as tls, Proof},
 };
 use axum::{body::Bytes, http::Method};
@@ -35,6 +35,7 @@ pub trait PhonePlatform: Sync {
     fn device_name(&self) -> impl Future<Output = Result<String, String>> + Send;
     fn discover(&self) -> impl Future<Output = Result<Vec<Device>, String>> + Send;
     fn sign(&self, payload: String) -> Result<Signature, String>;
+    fn export_plugins(&self, ids: Vec<String>) -> impl Future<Output = Result<Value, String>> + Send;
 }
 
 #[derive(Default)]
@@ -107,6 +108,7 @@ pub enum PhoneCommand {
     LoadPage,
     State,
     Action { id: u32, action: Action },
+    TransferPlugins { id: u32, ids: Vec<String> },
     Disconnect,
     Smart { enabled: bool },
     VoicePreference { enabled: bool },
@@ -281,6 +283,9 @@ impl Session {
             Method::GET
         };
         let value = body.map_or_else(Bytes::new, |json| Bytes::from(json.to_string()));
+        if path == "/v1/plugin-transfer" && value.len() > PLUGIN_TRANSFER_BYTES {
+            return Err(error("pluginTransfer", "本次发送的插件超过 16 MiB，请分批发送。"));
+        }
         let reply = tls::request(
             self.device.address,
             &self.device.id,
@@ -736,7 +741,7 @@ impl PhoneRemote {
                     "speechEnabled": !profile.voice_disabled,
                 }))
             }
-            PhoneCommand::State | PhoneCommand::Action { .. } => {
+            PhoneCommand::State | PhoneCommand::Action { .. } | PhoneCommand::TransferPlugins { .. } => {
                 let session = client
                     .session
                     .as_ref()
@@ -746,6 +751,10 @@ impl PhoneRemote {
                         session
                             .request("/v1/action", Some(json!({"id":id,"action":action})))
                             .await
+                    }
+                    PhoneCommand::TransferPlugins { id, ids } => {
+                        let plugins = app.export_plugins(ids).await?;
+                        session.request("/v1/plugin-transfer", Some(json!({"id":id,"plugins":plugins}))).await
                     }
                     _ => session.request("/v1/state", None).await,
                 };
@@ -808,6 +817,9 @@ mod tests {
     async fn connected_phone_loads_its_own_remote_page() {
         struct TestPhone(PathBuf);
         impl PhonePlatform for TestPhone {
+            async fn export_plugins(&self, _ids: Vec<String>) -> Result<Value, String> {
+                unreachable!()
+            }
             async fn storage(&self) -> Result<PathBuf, String> {
                 Ok(self.0.clone())
             }

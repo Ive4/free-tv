@@ -50,6 +50,8 @@ struct Record {
     #[serde(default)]
     version: u8,
     fingerprint: String,
+    #[serde(default)]
+    resolver_routes: BTreeMap<String, String>,
     check: SourceCheck,
 }
 
@@ -68,7 +70,7 @@ pub struct SourceTarget {
 }
 
 const FILE: &str = "source-check.json";
-const CHECK_VERSION: u8 = 1;
+const CHECK_VERSION: u8 = 2;
 
 pub(super) struct SavedCheck {
     code_hash: [u8; 32],
@@ -85,8 +87,8 @@ impl SavedCheck {
         }
     }
 
-    fn fingerprint(&self, entry: &IndexEntry) -> String {
-        let config = json!([entry.settings, entry.endpoint]).to_string();
+    fn fingerprint(&self, entry: &IndexEntry, route: &str) -> String {
+        let config = json!([entry.settings, entry.endpoint, route]).to_string();
         format!(
             "{:x}",
             Sha256::new()
@@ -96,19 +98,24 @@ impl SavedCheck {
         )
     }
 
-    pub(super) fn current(&self, entry: &IndexEntry) -> Option<SourceCheck> {
+    pub(super) fn current(&self, entry: &IndexEntry, route: &str) -> Option<SourceCheck> {
         self.record
             .as_ref()
             .filter(|record| {
-                record.version == CHECK_VERSION && record.fingerprint == self.fingerprint(entry)
+                record.version == CHECK_VERSION && record.fingerprint == self.fingerprint(entry, route)
             })
             .map(|record| record.check.clone())
     }
 
-    fn save(&mut self, dir: &Path, fingerprint: String, check: SourceCheck) -> Result<()> {
+    pub(super) fn resolver_routes(&self) -> Option<&BTreeMap<String, String>> {
+        self.record.as_ref().map(|record| &record.resolver_routes)
+    }
+
+    fn save(&mut self, dir: &Path, fingerprint: String, resolver_routes: BTreeMap<String, String>, check: SourceCheck) -> Result<()> {
         let record = Record {
             version: CHECK_VERSION,
             fingerprint,
+            resolver_routes,
             check,
         };
         let bytes = serde_json::to_vec(&record)
@@ -131,6 +138,7 @@ enum Content {
 struct Samples {
     entries: Vec<(String, Result<()>, bool)>,
     items: HashSet<(Content, String)>,
+    resolvers: HashSet<String>,
     needs_query: bool,
 }
 
@@ -258,7 +266,7 @@ impl Samples {
                 continue;
             }
             let title = item.get("title").unwrap_or(&item["name"]).as_str().unwrap();
-            let result = manager.probe_content(id, kind, item, request_id).await;
+            let result = manager.probe_content(id, kind, item, request_id, &mut self.resolvers).await;
             let passed = result.is_ok();
             self.entries.push((title.into(), result, true));
             if passed {
@@ -299,22 +307,32 @@ impl PluginManager {
             };
             if !p
                 .source_health
-                .current(&p.entry)
+                .current(&p.entry, &p.network.proxy_route().cache_key())
                 .is_some_and(|check| check.state == expected)
             {
                 return Err(PluginError::invalid(
                     "片源检测结果已变化，请重新检测后再操作",
                 ));
             }
-            entries.insert(
-                target.id,
-                IndexEntry {
-                    source_invalid: invalid,
-                    ..p.entry.clone()
-                },
-            );
+            let resolver_routes = p.source_health.resolver_routes().cloned();
+            let entry = IndexEntry { source_invalid: invalid, ..p.entry.clone() };
+            drop(p);
+            if !self.check_resolver_routes(resolver_routes.as_ref()).await {
+                return Err(PluginError::invalid("解析器代理已变化，请重新检测后再操作"));
+            }
+            entries.insert(target.id, entry);
         }
         self.commit_entries(entries).await
+    }
+
+    async fn check_resolver_routes(&self, expected: Option<&BTreeMap<String, String>>) -> bool {
+        for (id, route) in expected.into_iter().flatten() {
+            let Ok(resolver) = self.get(id).await else { return false };
+            if resolver.lock().await.network.proxy_route().cache_key() != *route {
+                return false;
+            }
+        }
+        true
     }
 
     pub async fn check_source(
@@ -330,6 +348,7 @@ impl PluginManager {
             return Err(PluginError::invalid("检测片名不能超过 200 字"));
         }
         let deadline = tokio::time::Instant::now() + timeout;
+        let proxy_generation = crate::proxy::generation();
         let (revision, methods, load_error) = {
             let plugin = self.get(id).await?;
             let mut p = plugin.lock().await;
@@ -348,6 +367,7 @@ impl PluginManager {
         let mut samples = Samples {
             entries: vec![],
             items: HashSet::new(),
+            resolvers: HashSet::new(),
             needs_query: false,
         };
         if let Some(error) = load_error {
@@ -366,16 +386,23 @@ impl PluginManager {
                 }
             }
         }
+        let resolvers = std::mem::take(&mut samples.resolvers);
         let check = samples.result()?;
         let _mutation = self.mutation.lock().await;
+        let mut resolver_routes = BTreeMap::new();
+        for resolver in resolvers {
+            let plugin = self.get(&resolver).await?;
+            resolver_routes.insert(resolver, plugin.lock().await.network.proxy_route().cache_key());
+        }
         let mut p = self.get(id).await?.lock_owned().await;
         if p.revision != revision || !p.entry.effective_enabled() || operation.cancel.is_cancelled()
+            || crate::proxy::generation() != proxy_generation
         {
             return Err(PluginError::cancelled());
         }
-        let fingerprint = p.source_health.fingerprint(&p.entry);
+        let fingerprint = p.source_health.fingerprint(&p.entry, &p.network.proxy_route().cache_key());
         p.source_health
-            .save(&self.root.join(id), fingerprint, check.clone())?;
+            .save(&self.root.join(id), fingerprint, resolver_routes, check.clone())?;
         Ok(SourceCheckUpdate { revision, check })
     }
 
@@ -477,6 +504,7 @@ impl PluginManager {
         kind: Content,
         item: &Value,
         request_id: &str,
+        resolvers: &mut HashSet<String>,
     ) -> Result<()> {
         let item_id = &item["id"];
         if matches!(kind, Content::Article) {
@@ -495,12 +523,13 @@ impl PluginManager {
                     id,
                     "live.resolve",
                     json!({"channelId":item_id,"reason":"preload"}),
+                    resolvers,
                 )
                 .await;
         }
         if matches!(kind, Content::Feed) && !item["entryEpisodeId"].is_null() {
             return self.probe_options(id, "media.resolvePlayback",
-                json!({"mediaId":item_id,"episodeId":item["entryEpisodeId"],"reason":"preload"})).await;
+                json!({"mediaId":item_id,"episodeId":item["entryEpisodeId"],"reason":"preload"}), resolvers).await;
         }
         let detail = self
             .call(
@@ -534,7 +563,7 @@ impl PluginManager {
             };
             match self.probe_options(id, "media.resolvePlayback", json!({
                 "mediaId":item_id, "playlistId":playlist_id,"episodeId":episode["id"],"reason":"preload"
-            })).await {
+            }), resolvers).await {
                 Ok(()) => return Ok(()),
                 Err(error) => results.push(error),
             }
@@ -545,7 +574,7 @@ impl PluginManager {
         Err(representative_error(results))
     }
 
-    async fn probe_options(self: &Arc<Self>, id: &str, method: &str, args: Value) -> Result<()> {
+    async fn probe_options(self: &Arc<Self>, id: &str, method: &str, args: Value, resolvers: &mut HashSet<String>) -> Result<()> {
         let mut options = VecDeque::from([(None::<String>, 0)]);
         let mut results = Vec::new();
         let mut has_unchecked = false;
@@ -571,6 +600,9 @@ impl PluginManager {
                 Err(error) => error.playback_choices.as_ref(),
             };
             if let Some(choices) = choices {
+                if let Some(resolver) = choices["resolverRoute"]["selectedId"].as_str() {
+                    resolvers.insert(resolver.into());
+                }
                 let streams = choices["source"]["streams"].as_array().map_or(0, Vec::len);
                 if stream_index == 0 {
                     options.extend((1..streams.min(3)).map(|index| (server.clone(), index)));

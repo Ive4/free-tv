@@ -114,7 +114,13 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void reload(); void refreshLibrary().catch(e => setError(pluginError(e)));
     const changed = () => { clearMetadataCache(); void reload(); void refreshLibrary().catch(e => setError(pluginError(e))); };
-    window.addEventListener("hpp.changed", changed); return () => window.removeEventListener("hpp.changed", changed);
+    const proxyChanged = () => { clearMetadataCache(false); void reload(); };
+    window.addEventListener("hpp.changed", changed);
+    window.addEventListener("hpp.proxy.changed", proxyChanged);
+    return () => {
+      window.removeEventListener("hpp.changed", changed);
+      window.removeEventListener("hpp.proxy.changed", proxyChanged);
+    };
   }, [reload, refreshLibrary]);
   useEffect(() => onPluginAuthFailure(f => { clearMetadataCache(); if (!f.silent) setAuthPrompt(f); }), []);
   useEffect(() => onPluginAuthSuccess(id => { clearMetadataCache(); setAuthPrompt(old => old?.id === id ? null : old); }), []);

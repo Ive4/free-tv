@@ -20,9 +20,11 @@ function trim() {
     entries.delete(id);
   }
 }
-export function clearMetadataCache() {
+export function clearMetadataCache(cancelPending = true) {
   generation++;
-  for (const entry of entries.values()) if (entry.requestId) void pluginCommand('cancel', { requestId: entry.requestId }).catch(() => {});
+  if (cancelPending) {
+    for (const entry of entries.values()) if (entry.requestId) void pluginCommand('cancel', { requestId: entry.requestId }).catch(() => {});
+  }
   entries.clear();
 }
 const clearEvent = 'hpp.cache.content.cleared';

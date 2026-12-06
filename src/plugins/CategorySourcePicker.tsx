@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { IClose, IGrid, ISearch } from "../icons";
+import { IClose, IGrid, ISearch, ISource } from "../icons";
 import { registerBackHandler } from "../back";
 import type { InstalledPlugin } from "./client";
 import { groupPlugins } from "./sourceGroups";
@@ -9,7 +9,7 @@ function sourceItem(plugin: InstalledPlugin) {
   return {
     id: plugin.meta.id,
     label: plugin.meta.name,
-    glyph: Array.from(plugin.meta.name)[0],
+    icon: <ISource size={16}/>,
   };
 }
 
@@ -121,10 +121,10 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
           <div className="category-overview-list" ref={overviewList}>
             {activeGroup.plugins.length ? <div className="category-overview-grid">
               {activeGroup.plugins.map(plugin => {
-                const { id, label, glyph } = sourceItem(plugin);
+                const { id, label, icon } = sourceItem(plugin);
                 return <button type="button" className="category-overview-choice" key={id} title={label}
                   aria-pressed={id === selectedId} onClick={event => { closeOverview(event.detail > 0); select(id, "direct"); }}>
-                  {glyph && <span className="source-strip-glyph" aria-hidden="true">{glyph}</span>}
+                  <span className="source-strip-glyph" aria-hidden="true">{icon}</span>
                   <span className="source-strip-name">{label}</span>
                 </button>;
               })}

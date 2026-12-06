@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { IconButton, SegmentedControl } from "../components/ui";
-import { IBack, ICheck, IChevR, ICpu, IFileText, IList, IPlus, IRefresh, ISearch, ITrash } from "../icons";
+import { IBack, ICheck, IChevR, ICpu, IFileText, IList, IPlugin, IPlus, IRefresh, ISearch, ISource, ITrash } from "../icons";
 import { pluginError, type InstalledPlugin } from "../plugins/client";
 import type { Endpoint, Setting } from "../plugins/protocol";
 import { usePluginRequests } from "../plugins/usePluginRequests";
 import PluginForms from "../plugins/PluginForms";
-import PluginDistribution from "../plugins/PluginDistribution";
+import PluginDistribution, { type RemoteImport } from "../plugins/PluginDistribution";
 import PluginListFeedback from "../plugins/PluginListFeedback";
 import PluginConfigSync from "../plugins/PluginConfigSync";
 import { useHost } from "../plugins/HostContext";
@@ -172,12 +172,12 @@ function MarkInvalidDialog({ plugins, busy, error, onClose, onConfirm }: {
   </dialog>;
 }
 
-export default function Plugins({onBack,focusId,importResultId}: {onBack:()=>void;focusId?:string;importResultId?:string}) {
+export default function Plugins({onBack,focusId,importResultId,remoteImport}: {onBack:()=>void;focusId?:string;importResultId?:string;remoteImport?:RemoteImport}) {
   const host=useHost();
   const plugins=host.plugins.filter(p=>host.prefs.mature||!p.meta.mature);
-  return <div className={`hpp-page hpp-plugins-page refined-page cinema-management${isMobile ? " refined-mobile" : ""}`}><ErrorMessage error={host.error}/><PluginManagement plugins={plugins} reload={host.reload} focusId={focusId} importResultId={importResultId} onBack={onBack}/></div>;
+  return <div className={`hpp-page hpp-plugins-page refined-page cinema-management${isMobile ? " refined-mobile" : ""}`}><ErrorMessage error={host.error}/><PluginManagement plugins={plugins} reload={host.reload} focusId={focusId} importResultId={importResultId} remoteImport={remoteImport} onBack={onBack}/></div>;
 }
-function PluginManagement({ plugins, reload, focusId = "", importResultId, onBack }: { plugins: InstalledPlugin[]; reload: () => Promise<void>; focusId?: string; importResultId?: string; onBack: () => void }) {
+function PluginManagement({ plugins, reload, focusId = "", importResultId, remoteImport, onBack }: { plugins: InstalledPlugin[]; reload: () => Promise<void>; focusId?: string; importResultId?: string; remoteImport?: RemoteImport; onBack: () => void }) {
   const request = usePluginRequests();
   const { plugins: installedPlugins, prefs, setPrefs, sourceChecks, pluginImport, pluginList } = useHost();
   const drag = useRef<{ id: string; kind: "source" | "resolver"; pointerId: number; startY: number; y: number; timer: number; active: boolean; targetId: string; after: boolean } | null>(null);
@@ -185,7 +185,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, onBac
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [selection, setSelection] = useState<DetailSelection | null>(focusId ? { kind: "plugin", id: focusId } : null);
   const [syncOpen, setSyncOpen] = useState(false);
-  const [tab, setTab] = useState<"installed" | "import">(importResultId ? "import" : "installed");
+  const [tab, setTab] = useState<"installed" | "import">(importResultId || remoteImport ? "import" : "installed");
   useEffect(() => { if (focusId) { setSelection({ kind: "plugin", id: focusId }); setSyncOpen(false); setTab("installed"); } }, [focusId]);
   useEffect(() => { if (importResultId) setTab("import"); }, [importResultId]);
   const perform = async (action: string, params: Record<string, unknown>) => {
@@ -330,7 +330,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, onBac
     const configuredEnabled = p.configuredEnabled ?? p.enabled;
     return <article data-plugin-id={p.meta.id} data-plugin-kind={kind} className={`hpp-plugin ${selectedPlugin?.meta.id===p.meta.id?"is-selected":""} ${dragging?.id===p.meta.id?"is-dragging":""} ${dropTarget?.id===p.meta.id?`is-drop-${dropTarget.edge}`:""}`} style={dragging?.id===p.meta.id?({"--plugin-drag-y":`${dragging.offsetY}px`} as CSSProperties):undefined} key={p.meta.id}>
       <button className="hpp-plugin-heading plugin-select" aria-label={"查看 "+p.meta.name+" 的设置与日志"} aria-pressed={selectedPlugin?.meta.id===p.meta.id} onClick={() => selectPlugin(p.meta.id)}>
-        {showType && <span className="hpp-plugin-icon refined-glyph">{p.meta.name.slice(0,1)}</span>}
+        {showType && <span className="hpp-plugin-icon refined-glyph" aria-hidden="true">{kind === "resolver" ? <IPlugin size={20}/> : <ISource size={20}/>}</span>}
         <div><h3 title={p.meta.name}>{p.meta.name}</h3><p className="source-plugin-meta">
           {kind === "source" && <SourceStateLabel plugin={p}/>}
           {checking ? <span className="source-check-label" data-state="running">检测中</span>
@@ -358,7 +358,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, onBac
     </nav>
   </header><div className="hpp-scroll"><div className="hpp-content">
     <div hidden={tab !== "import"} className="plugin-import-layout"><PluginDistribution plugins={plugins} reload={reload}
-      active={tab === "import"} importResultId={importResultId} onViewInstalled={() => { setSyncOpen(false); setSelection(null); setTab("installed"); }}/></div>
+      active={tab === "import"} importResultId={importResultId} remoteImport={remoteImport} onViewInstalled={() => { setSyncOpen(false); setSelection(null); setTab("installed"); }}/></div>
     <div hidden={tab !== "installed"}>
     {pluginList.kind !== "ready" ? <div className="hpp-empty"><PluginListFeedback state={pluginList} retry={reload}/></div>
       : <div className={`refined-plugin-workspace${detailOpen ? " has-selection" : ""}`}><div className="refined-plugin-list">
@@ -427,7 +427,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, onBac
     </div><aside className="refined-plugin-detail">{syncOpen ? <PluginConfigSync busy={busy} setBusy={setBusy}/>
       : selectedGroup ? <SourceGroupDetail group={selectedGroup} onSelectPlugin={selectPlugin} onClose={closeDetail} onMark={openMarkDialog} busy={busy}/>
       : selectedPlugin ? <section aria-label="插件详情">
-      <div className="plugin-overview"><span className="refined-glyph">{selectedPlugin.meta.name.slice(0,1)}</span><div>
+      <div className="plugin-overview"><span className="refined-glyph" aria-hidden="true">{selectedPlugin.meta.kind === "resolver" ? <IPlugin size={26}/> : <ISource size={26}/>}</span><div>
         <h2>{selectedPlugin.meta.name} <small>v{selectedPlugin.meta.version}</small></h2>
         <p>{selectedPlugin.meta.id} · {selectedPlugin.sourceInvalid && selectedPlugin.enabled ? "无效" : statuses[selectedPlugin.status]} <SourceTypeLabel type={sourceType(selectedPlugin)}/></p>
         <p>{selectedPlugin.meta.description}</p>
@@ -493,6 +493,13 @@ function PluginOptions({ plugin: p, reload, children }: { plugin: InstalledPlugi
   };
   return <div className="hpp-options"><ErrorMessage error={error} />
     <div className="plugin-forms-column"><PluginForms plugin={p} /></div><div className="plugin-options-column">
+    <label className="hpp-setting">代理访问
+      <select value={p.proxyMode} disabled={busy} onChange={e => void update("proxy.plugin.set", { mode: e.target.value })}>
+        <option value="default">跟随应用（{p.defaultProxyEnabled ? "使用默认代理" : "直连"}）</option>
+        <option value="direct">直连</option>
+        <option value="proxy">使用代理</option>
+      </select>
+    </label>
     {p.meta.settings?.map(s => <div className="hpp-setting" key={s.key}><label htmlFor={`setting-${s.key}`}>{s.label}<small>{s.description}</small></label><SettingInput setting={s} value={settings[s.key]} disabled={busy || !settingsLoaded} onChange={v => setSettings(old => ({ ...old, [s.key]: v }))} /><button disabled={busy || !settingsLoaded} onClick={() => void update("settings.set", { key: s.key, value: settings[s.key] })}>保存</button></div>)}
     {notice && <p role="status" className="hpp-muted">{notice}</p>}
     {canUseEndpoints && !!endpoints.length && <label className="hpp-setting">站点线路<select value={p.endpoint?.id || ""} disabled={busy} onChange={e => void update("endpoint.set", { endpointId: e.target.value })}>{endpoints.map(e => <option value={e.id} key={e.id}>{e.label || e.id} · {e.url}</option>)}</select></label>}

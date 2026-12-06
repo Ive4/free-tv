@@ -1,4 +1,4 @@
-import { openSettings } from "./frontend-navigation.mjs";
+import { openPluginCenter, openSettings } from "./frontend-navigation.mjs";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -205,13 +205,26 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   const proxyDialog=page.getByRole("dialog",{name:"代理访问"});
   await button(proxyDialog,"自定义").click();
   await proxyDialog.getByLabel("代理地址",{exact:true}).fill("http://127.0.0.1:1");
+  await button(proxyDialog,"默认使用代理").click();
   await button(proxyDialog,"保存代理").click();
+  await proxyDialog.waitFor({ state: "hidden" });
   await page.getByRole("button",{name:/代理访问/}).click();
   assert.equal(await proxyDialog.getByLabel("代理地址",{exact:true}).inputValue(),"http://127.0.0.1:1");
-  await button(proxyDialog,"直连").click();
-  await button(proxyDialog,"保存代理").click();
-  assert.equal((await dispatch({action:"proxy.get",params:{}})).value.mode,"off");
-  report.passed.push("Proxy UI saves/reloads custom address and switches to direct mode");
+  assert.equal(await button(proxyDialog,"默认使用代理").getAttribute("aria-pressed"), "false");
+  await button(proxyDialog,"关闭代理设置").click();
+  assert.deepEqual((await dispatch({action:"proxy.get",params:{}})).value, {
+    source: "custom", enabled: false, url: "http://127.0.0.1:1",
+  });
+  await openPluginCenter(page);
+  await page.getByRole("button", { name: "查看 光影放映室 的设置与日志", exact: true }).click();
+  const pluginProxy = page.getByRole("combobox", { name: "代理访问", exact: true });
+  await pluginProxy.getByRole("option", { name: "跟随应用（直连）", exact: true }).waitFor({ state: "attached" });
+  await pluginProxy.selectOption("proxy");
+  await page.getByText("设置已保存", { exact: true }).waitFor();
+  assert.equal((await dispatch({action:"list",params:{}})).value.find(p => p.meta.id === "fixture.experience").proxyMode,"proxy");
+  await pluginProxy.selectOption("default");
+  await page.getByText("设置已保存", { exact: true }).waitFor();
+  report.passed.push("Proxy UI keeps the custom address with defaults off and saves a plugin override");
   report.passed.push("Desktop: preview confined to canvas; detail gates category/search/favorites/history; same session handoff; full-window playback; menu/lock/episode/fullscreen; direct return restores shell");
 
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36" });

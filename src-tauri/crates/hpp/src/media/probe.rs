@@ -127,11 +127,13 @@ impl PluginManager {
         if !playlist && !key {
             headers.insert("range", "bytes=0-511".parse().unwrap());
         }
+        let route = session.providers[&resource.provider].0.proxy_route();
         let response = proxy_upstream(
             self,
             session,
             id,
             resource,
+            &route,
             Method::GET,
             headers,
             if playlist {

@@ -1,13 +1,14 @@
 import type { SmartAction } from "./intent";
 import type { TvAction } from "./tvActions";
 
-type RemoteRequest = { id: number; action: TvAction };
+type RemoteRequest = { id: number; action: Exclude<TvAction, { kind: "reviewPlugins" }> | { kind: "transferPlugins"; ids: string[] } };
 
 export interface AppRemotePage {
   name: string;
   smartCommands: boolean;
   speechEnabled: boolean;
   request(path: string, body?: RemoteRequest): Promise<unknown>;
+  listPlugins(): Promise<{ id: string; name: string; version: string }[]>;
   parseIntent(input: string): SmartAction | null;
   voice(): Promise<string | null>;
   openVoiceSettings(): void;

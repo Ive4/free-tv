@@ -17,6 +17,7 @@ Object.assign(window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener()
   if (cmd === "open_cache_settings") return false;
   if (cmd === "model_cache") return { usedBytes: 0, busy: false };
   if (cmd === "tv_remote_start") { windowCommands.push(cmd); return null; }
+  if (cmd === "tv_remote_stop") { windowCommands.push(cmd); return; }
   if (cmd === "tv_remote_poll") return { connection: null, approval: null, phones: [], pending: null };
   if (cmd === "app_boot") return { strict_security: true, remember_window: localStorage.getItem("__hpp_test_remember_window") === "true" };
   if (cmd === "window_remember_set") {

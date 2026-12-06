@@ -1,11 +1,11 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { IBack, IChevR } from "../icons";
 import { isMobile } from "../environment";
 
 interface SourceItem {
   id: string;
   label: string;
-  glyph?: string;
+  icon?: ReactNode;
   detail?: string;
 }
 
@@ -153,7 +153,7 @@ export default function SourceStrip({ items, selectedId, label, filter = "", onS
         aria-pressed={selectedId === item.id} tabIndex={tabStop === item ? 0 : -1}
         onFocus={() => setFocusedId(item.id)} onKeyDown={event => moveFocus(event, index)}
         onClick={event => pick(item.id, event.currentTarget)}>
-        {item.glyph && <span className="source-strip-glyph" aria-hidden="true">{item.glyph}</span>}
+        {item.icon && <span className="source-strip-glyph" aria-hidden="true">{item.icon}</span>}
         <span className="source-strip-name">{item.label}</span>
         {item.detail && <span className="source-strip-detail">{item.detail}</span>}
       </button>)}
