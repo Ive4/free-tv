@@ -15,6 +15,7 @@ type Attempt = {
   target: PlaybackHandoffTarget;
   cancelled: boolean;
   choosing: boolean;
+  cancelRemote?: () => Promise<null>;
 };
 type View =
   | { kind: "choose"; devices: SavedTv[] }
@@ -51,6 +52,7 @@ export function usePlaybackHandoffControl(input: Input | null) {
     const attempt = current.current;
     if (!attempt) return;
     attempt.cancelled = true;
+    void attempt.cancelRemote?.();
     if (attempt.choosing) current.current = null;
   }
 
@@ -82,10 +84,17 @@ export function usePlaybackHandoffControl(input: Input | null) {
           kind: "handoffStart", connectionId, target: attempt.target,
         });
         let terminal = false;
+        let cancellation: Promise<null> | undefined;
+        const cancelRemote = () => cancellation ??= phoneCommand<null>({
+          kind: "handoffCancel", connectionId, requestId,
+        }).catch(() => null);
+        attempt.cancelRemote = cancelRemote;
         try {
           const deadline = performance.now() + 120_000;
           while (isCurrent(attempt) && performance.now() < deadline) {
-            const receipt = await phoneCommand<PlaybackHandoffReceipt | null>({ kind: "handoffState", connectionId, requestId });
+            const receipt = await phoneCommand<PlaybackHandoffReceipt | null>({
+              kind: "handoffState", connectionId, requestId,
+            }).catch(() => null);
             if (!isCurrent(attempt)) return;
             if (!receipt || receipt.requestId !== requestId) break;
             switch (receipt.phase) {
@@ -110,7 +119,8 @@ export function usePlaybackHandoffControl(input: Input | null) {
           }
           if (isCurrent(attempt)) setView({ kind: "finished", message: "电视接力结果未确认。" });
         } finally {
-          if (!terminal) await phoneCommand({ kind: "handoffCancel", connectionId, requestId }).catch(() => {});
+          attempt.cancelRemote = undefined;
+          if (!terminal) await cancelRemote();
         }
       });
     } catch (cause) {

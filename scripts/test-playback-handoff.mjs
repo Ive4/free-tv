@@ -35,13 +35,16 @@ export async function testTvPlaybackHandoff({ browser, connectPage, dispatch, ba
         id++;
         active = { ...connection, connectionId: connection.id, requestId:id, phase:"resolving" };
         pending = { ticket:String(id), requestId:id, action:{ kind:"startPlaybackHandoff", target } };
+        return id;
       },
-      confirm() {
-        pending = { ticket:"remote-confirm", requestId:++id, action:{ kind:"confirm" } };
+      action(action) {
+        pending = { ticket:"remote-action", requestId:++id, action };
       },
+      confirm() { this.action({kind:"confirm"}); },
     };
     bridge.invoke = async (name, args) => {
-      if (name === "tv_remote_start" || name === "tv_remote_finish") return null;
+      if (name === "tv_remote_start") return null;
+      if (name === "tv_remote_finish") { window.handoffFixture.finished = args; return null; }
       if (name === "tv_remote_poll") {
         window.handoffFixture.ready = args.handoffReady;
         const item = pending;
@@ -51,8 +54,16 @@ export async function testTvPlaybackHandoff({ browser, connectPage, dispatch, ba
       if (name === "tv_remote_handoff_update") {
         window.handoffFixture.events.push(args.event.kind);
         window.handoffFixture.last = args;
+        if (args.event.kind === "playing") {
+          window.handoffFixture.playingPosition = document.querySelector("[data-route-surface=true] video")?.currentTime;
+        }
         if (["playing","cancel","fail"].includes(args.event.kind)) active = null;
         return true;
+      }
+      if (name === "hpp_manage" && args.action === "call" && args.params.method === "media.getDetail"
+          && window.handoffFixture.holdDetail) {
+        window.handoffFixture.holdDetail = false;
+        await new Promise(resolve => { window.handoffFixture.releaseDetail = resolve; });
       }
       return invoke(name, args);
     };
@@ -76,7 +87,7 @@ export async function testTvPlaybackHandoff({ browser, connectPage, dispatch, ba
   await cancel.waitFor();
   assert(await cancel.evaluate(el => el === document.activeElement));
   await tv.evaluate(() => window.handoffFixture.confirm());
-  await tv.waitForFunction(() => window.handoffFixture.events.includes("confirm"));
+  await tv.waitForFunction(() => window.handoffFixture.finished?.ticket === "remote-action");
   assert(await prompt.isVisible());
   await tv.keyboard.press("Enter");
   await prompt.waitFor({ state: "hidden" });
@@ -87,8 +98,76 @@ export async function testTvPlaybackHandoff({ browser, connectPage, dispatch, ba
   await tv.evaluate(target => window.handoffFixture.send(target), { ...target, episodeId: "locked" });
   await tv.waitForFunction(() => window.handoffFixture.events.filter(event => event === "fail").length === 2);
   assert.equal(await prompt.count(), 0);
+  await tv.evaluate(() => {
+    const original = HTMLMediaElement.prototype.play;
+    window.handoffFixture.restorePlay = () => { HTMLMediaElement.prototype.play = original; };
+    HTMLMediaElement.prototype.play = function () {
+      window.handoffFixture.blockedStart = true;
+      return Promise.resolve();
+    };
+  });
+  await tv.evaluate(target => window.handoffFixture.send(target), target);
+  await prompt.getByRole("button", {name:"继续播放",exact:true}).click();
+  await tv.waitForFunction(() => window.handoffFixture.blockedStart);
+  await tv.evaluate(() => window.handoffFixture.restorePlay());
+  await tv.locator("[data-route-surface=true]").getByRole("button", {name:"下一集",exact:true}).click();
+  await tv.waitForFunction(() => ["playing","cancel"].includes(window.handoffFixture.last.event.kind));
+  assert.equal(await tv.evaluate(() => window.handoffFixture.last.event.kind), "cancel",
+    "a different episode must cancel the accepted handoff");
+  await tv.waitForFunction(() => {
+    const video = document.querySelector("[data-route-surface=true] video");
+    return video && !video.paused;
+  });
+  await tv.evaluate(() => window.handoffFixture.action({kind:"prepareImport",locations:["https://fixture.invalid/source.js"],public:true}));
+  await tv.getByRole("textbox", {name:"来源地址"}).waitFor({timeout:7000});
+  await tv.evaluate(target => window.handoffFixture.send(target), target);
+  await tv.waitForFunction(() => ["fail","start"].includes(window.handoffFixture.last.event.kind));
+  assert.equal(await tv.evaluate(() => window.handoffFixture.last.event.reason), "busy",
+    "a phone request must leave television plugin import in place");
+  const resume = tv.getByRole("button", { name:"继续观看 · 本地虚构影院",exact:true });
+  for (let i = 0; i < 6 && !(await resume.isVisible()); i++) {
+    await tv.keyboard.press("Escape");
+  }
+  await resume.waitFor({timeout:5000});
+  await tv.evaluate(target => {
+    window.handoffFixture.holdDetail = true;
+    window.handoffFixture.send(target);
+  }, target);
+  await tv.waitForFunction(() => !!window.handoffFixture.releaseDetail);
+  await resume.click();
+  await tv.waitForFunction(() => {
+    const v = document.querySelector("[data-route-surface=true] video");
+    return v && !v.paused && v.currentTime > 0;
+  });
+  await tv.evaluate(() => window.handoffFixture.releaseDetail());
+  await prompt.waitFor();
+  const newCode = code.replace('version:"1.0.0"', 'version:"1.0.1"');
+  assert((await dispatch({ action:"import", params:{code:newCode} })).ok);
+  const refreshed = tv.waitForResponse(response => response.url().endsWith("/__hpp_test_ipc")
+    && response.request().postDataJSON().action === "list");
+  await tv.evaluate(() => window.dispatchEvent(new Event("hpp.changed")));
+  await refreshed;
+  await prompt.getByRole("button", {name:"继续播放",exact:true}).click();
+  await tv.waitForFunction(() => window.handoffFixture.last.event.reason === "sourceUnavailable");
+
+  for (const [episodeId, positionSec] of [["progressive", 0], ["hls", 2]]) {
+    const requestId = await tv.evaluate(target => window.handoffFixture.send(target), { ...target, episodeId, positionSec });
+    const savedProgress = tv.waitForResponse(response => {
+      if (!response.url().endsWith("/__hpp_test_ipc")) return false;
+      const { action, params } = response.request().postDataJSON();
+      return action === "library.progress.set" && params.episodeId === episodeId;
+    });
+    await prompt.getByRole("button", {name:"继续播放",exact:true}).click();
+    await tv.waitForFunction(requestId => window.handoffFixture.last?.requestId === requestId &&
+      window.handoffFixture.last.event.kind === "playing", requestId, { timeout: 7000 });
+    const actual = await tv.evaluate(() => window.handoffFixture.playingPosition);
+    assert(Math.abs(actual - positionSec) < 0.15, `${episodeId} reports playback at ${positionSec}s, got ${actual}s`);
+    await savedProgress;
+    const { value } = await dispatch({ action:"library.get", params:{ pluginId:target.pluginId, mediaId:target.mediaId } });
+    assert.equal(value.lastProgress.episodeId, episodeId);
+  }
   await tv.close();
-  report.passed.push("Android TV resumes exact phone position; active viewing needs local approval");
+  report.passed.push("Android TV resumes the exact episode and position for MP4 (including zero) and HLS; active viewing needs local approval");
 }
 
 export async function testPhonePlaybackHandoff({ browser, connectPage, dispatch, base, ui, root, report }) {
@@ -99,7 +178,7 @@ export async function testPhonePlaybackHandoff({ browser, connectPage, dispatch,
   const phone = await browser.newPage({ userAgent: androidAgent, viewport:{width:390,height:844}, isMobile:true, hasTouch:true });
   await connectPage(phone);
   await phone.addInitScript(() => localStorage.setItem("hpp.preferences", JSON.stringify({
-    homeMode:"multiple",homeIds:[],autoNext:false,
+    homeMode:"multiple",homeIds:[],autoNext:true,
   })));
   await phone.goto(ui + "tests/plugins.html");
   await phone.evaluate(() => {
@@ -116,6 +195,7 @@ export async function testPhonePlaybackHandoff({ browser, connectPage, dispatch,
         case "handoffOpen": return { kind:"ready", connectionId:"connected-tv", created:false, supported:true };
         case "handoffStart": state.submitted.push(command.target); return { requestId:state.submitted.length };
         case "handoffState":
+          if (state.offline) throw new Error("电视已断开，请重新连接。");
           if (state.hold) return new Promise(resolve => {
             state.deliver = () => resolve({ requestId:command.requestId, phase:"playing" });
           });
@@ -175,15 +255,28 @@ export async function testPhonePlaybackHandoff({ browser, connectPage, dispatch,
   });
   await send.click();
   await phone.waitForFunction(() => !!window.phoneHandoff.deliver);
-  await phone.getByRole("button", { name:"取消", exact:true }).click();
+  await phone.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable:true, value:true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Reflect.deleteProperty(document, "hidden");
+  });
+  await phone.waitForFunction(() => window.phoneHandoff.cancelled === 1, null, { timeout: 4000 });
+  await phone.evaluate(() => { window.phoneHandoff.deliver(); window.phoneHandoff.deliver = null; });
+  await send.click();
+  await phone.waitForFunction(() => !!window.phoneHandoff.deliver);
   const previousUrl = await video.evaluate(v => v.currentSrc);
-  await phone.getByRole("button", { name:"下一集", exact:true }).click();
+  await video.evaluate(v => v.dispatchEvent(new Event("ended")));
+  await phone.waitForFunction(() => window.phoneHandoff.cancelled === 2, null, { timeout: 4000 });
   await phone.waitForFunction(url => {
     const v = document.querySelector("[data-route-surface=true] video");
     return v && v.currentSrc !== url && !v.paused && v.currentTime > 0.2;
   }, previousUrl);
   await phone.evaluate(() => window.phoneHandoff.deliver());
-  await phone.waitForFunction(() => window.phoneHandoff.cancelled === 1);
+  await phone.waitForFunction(() => window.phoneHandoff.cancelled === 2);
+  assert.equal(await video.evaluate(v => v.paused), false);
+  await phone.evaluate(() => { window.phoneHandoff.offline = true; window.phoneHandoff.hold = false; });
+  await send.click();
+  await phone.getByText("电视接力结果未确认。", {exact:true}).waitFor({timeout:5000});
   assert.equal(await video.evaluate(v => v.paused), false);
   await phone.close();
   report.passed.push("Android phone sends the actual playhead, pauses only for playback receipt, and explicitly transfers a missing source");

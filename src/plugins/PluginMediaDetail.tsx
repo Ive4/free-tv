@@ -36,7 +36,7 @@ export function alignedEpisode(previous: Episode, episodes: Episode[]) {
 }
 export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, active = true, start, reportHandoff, onSwitch, presentation = {}, entryEpisodeId, entryItem }: {
   plugin: InstalledPlugin; mediaId: string; onBack?: () => void; manage: () => void; active?: boolean; presentation?: FeedPresentation; entryEpisodeId?: string; entryItem?: MediaItem;
-  start?: SourceStart | HandoffStart; reportHandoff?: (key: HandoffKey, event: PlaybackHandoffEvent) => void; onSwitch: (pluginId: string, mediaId: string, start?: SourceStart) => void;
+  start?: SourceStart | HandoffStart; reportHandoff?: (key: HandoffKey, event: PlaybackHandoffEvent, keepView?: boolean) => void; onSwitch: (pluginId: string, mediaId: string, start?: SourceStart) => void;
 }) {
   const app = useStore();
   const handoff = start && "kind" in start ? start : undefined;
@@ -221,13 +221,20 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   }, [active, canPlay]);
   const play = async (ep: Episode, reason: "play" | "refresh" | "switch" | "fallback" = "play", listId: string | undefined = playlist || undefined, chosen = selection.current, proposedPosition?: number) => {
     if (!viewActive.current || !canPlay) return;
-    if (handoffOutcome.current === "failed") handoffOutcome.current = "manual";
+    const replacesHandoff = handoff && handoffOutcome.current === "pending"
+      && (listId !== handoff.target.playlistId || ep.id !== handoff.target.episodeId);
+    if (replacesHandoff) {
+      handoffOutcome.current = "manual";
+      reportHandoff?.(handoff.key, { kind: "cancel", reason: "cancelled" }, true);
+    } else if (handoffOutcome.current === "failed") {
+      handoffOutcome.current = "manual";
+    }
     const pendingHandoff = handoff && handoffOutcome.current === "pending";
     const n = ++sequence.current;
     const started = performance.now();
     setBusy(true); setError(""); transitioning.current = reason !== 'refresh';
     if (reason !== 'refresh') { playing.current = false; progress.pause(); }
-    if (reason !== "refresh") { void save().catch(() => {}); request.cancelAll(); }
+    if (reason !== "refresh") { if (!replacesHandoff) void save().catch(() => {}); request.cancelAll(); }
     if (n !== sequence.current) return;
     setEpisode(ep);
     const previousSession = session.current;
@@ -574,7 +581,8 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       initialHandoff={handoff && handoffOutcome.current === "pending" ? {
         positionSec: handoff.target.positionSec,
         onResult: result => {
-          if (handoffOutcome.current !== "pending" || !viewActive.current
+          if (handoffOutcome.current !== "pending" || !viewActive.current || transitioning.current
+              || current.current?.playlistId !== handoff.target.playlistId || current.current.ep.id !== handoff.target.episodeId
               || media?.sessionId !== session.current?.sessionId || media?.version !== session.current?.version) return;
           if (result === "positionUnavailable") {
             failHandoff("positionUnavailable");

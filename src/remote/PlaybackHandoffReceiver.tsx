@@ -35,6 +35,7 @@ export function usePlaybackHandoffReceiver({ readViewing, open, close, blocked }
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [error, setError] = useState("");
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const confirmation = useRef<HTMLDivElement>(null);
 
   function clear(current: Attempt, rollback: boolean) {
     if (attempt.current !== current) return;
@@ -53,19 +54,21 @@ export function usePlaybackHandoffReceiver({ readViewing, open, close, blocked }
     return invoke<boolean>("tv_remote_handoff_update", { ...current.key, event });
   }
 
-  function report(key: HandoffKey, event: PlaybackHandoffEvent) {
+  function report(key: HandoffKey, event: PlaybackHandoffEvent, keepView = false) {
     const current = attempt.current;
     if (!current || !sameHandoff(current.key, key) || current.reporting) return;
     current.reporting = true;
     void update(current, event)
-      .then(accepted => clear(current, !accepted || event.kind === "cancel"))
+      .then(accepted => clear(current, !keepView && (!accepted || event.kind === "cancel")))
       .catch(() => {
-        clear(current, true);
+        clear(current, !keepView);
         setError("电视无法确认接力状态。");
       });
   }
 
-  const locallyBlocked = () => latest.current.blocked || !!document.querySelector("[data-tv-modal][data-tv-local]");
+  const locallyBlocked = () => latest.current.blocked || Array.from(document.querySelectorAll(
+    "[data-tv-modal][data-tv-local], [data-route-surface][data-tv-local]",
+  )).some(element => element !== confirmation.current);
   function accept(key: HandoffKey, target: PlaybackHandoffTarget) {
     const current: Attempt = { key, opened: false, reporting: false };
     if (attempt.current) clear(attempt.current, true);
@@ -103,15 +106,15 @@ export function usePlaybackHandoffReceiver({ readViewing, open, close, blocked }
         if (attempt.current !== current || current.reporting || current.opened) return;
         setPrompt(null);
         if (!sourceStillAvailable()) return fail("sourceUnavailable");
-        if (latest.current.readViewing()?.id !== viewing?.id) return fail("busy");
+        if (locallyBlocked() || latest.current.readViewing()?.id !== viewing?.id) return fail("busy");
         if (!await update(current, { kind: "start" })) return clear(current, true);
         if (attempt.current !== current || current.reporting) return;
         if (!sourceStillAvailable()) return fail("sourceUnavailable");
-        if (latest.current.readViewing()?.id !== viewing?.id) return fail("busy");
+        if (locallyBlocked() || latest.current.readViewing()?.id !== viewing?.id) return fail("busy");
         await viewing?.suspend();
         if (attempt.current !== current || current.reporting) return;
         if (!sourceStillAvailable()) return fail("sourceUnavailable");
-        if (latest.current.readViewing()?.id !== viewing?.id) return fail("busy");
+        if (locallyBlocked() || latest.current.readViewing()?.id !== viewing?.id) return fail("busy");
         current.opened = true;
         latest.current.open({ kind: "handoff", key, target, episode, pluginRevision: source.revision,
           detail: { ...detail, playlists: detail.playlists.map(p => p.id === locatedList.id ? locatedList : p) } });
@@ -138,7 +141,7 @@ export function usePlaybackHandoffReceiver({ readViewing, open, close, blocked }
   }, [prompt]);
 
   return { active, accept, report, prompt: <>
-    {prompt && <div className="fixed inset-0 z-[60] grid place-items-center bg-black/70" data-tv-modal data-tv-local>
+    {prompt && <div ref={confirmation} className="fixed inset-0 z-[60] grid place-items-center bg-black/70" data-tv-modal data-tv-local>
       <section className="w-full max-w-lg rounded-2xl border border-border bg-bg p-6 text-on" role="alertdialog" aria-modal="true" aria-label="在电视上继续看">
         <h2 className="text-xl font-semibold">在电视上继续看《{prompt.title}》</h2>
         <p className="mt-2">{prompt.subtitle}</p>
