@@ -1,4 +1,8 @@
-/** HPP 1.0 draft public contract. Development-host support is tracked in docs/plugin-protocol/IMPLEMENTATION.md. */
+/**
+ * FreeTV host types based on the HGHub Plugin Protocol (HPP) 1.0 draft.
+ * See docs/plugin-protocol/IMPLEMENTATION.md for FreeTV's support and extensions.
+ * @see https://minireel.github.io/HGhub/docs/plugin-protocol/README.html
+ */
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json | undefined };
 export type TransferValue = null | boolean | number | string | Uint8Array | TransferValue[] | { [key: string]: TransferValue | undefined };
 export type ErrorCode = "AUTH_REQUIRED" | "AUTH_INVALID" | "AUTH_EXPIRED" | "NOT_FOUND" | "CONTENT_LOCKED" | "RATE_LIMITED" | "UPSTREAM_ERROR" | "UPSTREAM_CHANGED" | "INTERACTION_REQUIRED" | "NETWORK" | "TIMEOUT" | "CANCELLED" | "INVALID_ARGUMENT" | "UNSUPPORTED" | "INTERNAL" | "STORAGE_FULL";

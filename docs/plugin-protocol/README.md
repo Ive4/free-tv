@@ -1,16 +1,13 @@
-# FreeTV 插件协议（HPP）1.0 · 草案
+# HPP 1.0 草案 · FreeTV 实现与扩展
 
-> 状态：**重构基线草案**。实现按本文档推进；P0 同步产出类型定义、虚构示例与假宿主，验证核心闭环后冻结 1.0。
+HPP（HGHub Plugin Protocol）由 HGHub 项目制定，定义插件的文件格式、运行环境、宿主 API 和能力接口。[HGHub 原始协议](https://minireel.github.io/HGhub/docs/plugin-protocol/README.html)
 
-Windows 开发版的已实现范围、待办与验证命令见 [实现进度](IMPLEMENTATION.md)。
+本文档记录 FreeTV 基于 HPP 的宿主实现及扩展。FreeTV 的扩展包括 Miru 导入和应用内代理自动选路。各项能力的支持范围与验证结果见[实现进度](IMPLEMENTATION.md)。
 
 ## 1. 定位
 
 FreeTV 是一个**通用视频查看器**：电影、剧集、番剧、综艺、短剧、直播，用同一套界面呈现。
 它本身**不包含任何内容来源**。用户可以导入 HPP 插件，以及宿主兼容的 [TVBox 点播配置](01-plugin-file.md#31-tvbox-点播配置)、[Kazumi 规则](01-plugin-file.md#32-kazumi-规则)和 [Miru 影视扩展](01-plugin-file.md#33-miru-影视扩展)。
-
-HPP定义插件与宿主之间的约定：插件文件长什么样、怎么导入、
-在什么环境里运行、能调用什么、要实现什么。
 
 ## 2. 责任边界
 

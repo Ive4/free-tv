@@ -16,6 +16,8 @@
 
 FreeTV 将浏览、搜索、播放和个人片库放在同一个应用中。通过导入 JavaScript 插件，你可以接入不同内容来源，并使用统一的界面观看与管理内容。
 
+HPP（HGHub Plugin Protocol）源自 Minireel 的 HGHub 项目。FreeTV 基于 HPP 实现插件宿主，并加入了 Miru 导入、应用内代理和自动选路等功能。感谢 HGHub 及其贡献者。[HGHub 仓库](https://github.com/Minireel/HGhub) · [原始 HPP 协议](https://minireel.github.io/HGhub/docs/plugin-protocol/README.html)
+
 **应用不内置内容源，不分发第三方插件，也不提供官方源列表。** 首次使用需自行导入插件，无需注册账号；来源要求登录时，由对应插件提供登录入口。
 
 ## 核心体验
@@ -46,7 +48,7 @@ FreeTV 维护播放器与插件接口，第三方内容的可用性由相应来�
 | 我想…… | 从这里开始 |
 | --- | --- |
 | 制作一个内容源或解析器插件 | [插件开发教程](docs/developers/index.md) |
-| 了解插件文件、宿主 API 与内容模型 | [HPP 插件协议](docs/plugin-protocol/README.md) |
+| 了解插件文件、宿主 API 与内容模型 | [HPP 协议与 FreeTV 实现](docs/plugin-protocol/README.md) |
 | 让 Agent 协助开发插件 | [Agent 开发指南](docs/developers/agent.md) |
 | 修改客户端或自行构建 | [客户端开发指南](docs/DEVELOPMENT.md) |
 | 查看已支持与待完善的能力 | [支持状态](docs/developers/status.md) |

@@ -4,6 +4,8 @@
 
 FreeTV 管理界面、播放、网络、隔离与本地片库；插件负责站点数据。应用不内置内容源，也没有官方内容源列表。
 
+FreeTV 实现了 HGHub 的 HPP（HGHub Plugin Protocol），并在其基础上扩展宿主能力。本站记录 FreeTV 的实现与支持范围。[HGHub 原始协议](https://minireel.github.io/HGhub/docs/plugin-protocol/README.html)
+
 ## 从这里开始
 
 1. [制作第一个插件](quickstart.md)：导入、搜索、详情与播放。

@@ -1,9 +1,11 @@
 ---
 name: free-tv-plugin-dev
-description: Develop and validate standalone JavaScript content-source or resolver plugins for FreeTV HPP. Use for capabilities, host API integration, manifests and plugin debugging, not for changing the application UI.
+description: Develop and validate standalone JavaScript content-source or resolver plugins for FreeTV's HPP host. Use for capabilities, host API integration, manifests and plugin debugging, not for changing the application UI.
 ---
 
 # FreeTV plugin development
+
+HPP (HGHub Plugin Protocol) originated in the HGHub project. This skill covers the FreeTV host implementation and its extensions. [Original HPP specification](https://minireel.github.io/HGhub/docs/plugin-protocol/README.html)
 
 Read references/status.md first: the public protocol is a design contract while the development host still has gaps. Read references/quickstart.md for workflow and references/protocol/README.md for the protocol map. Use assets/protocol.ts for shapes and assets/plugin-hello.js as a fictional example.
 
