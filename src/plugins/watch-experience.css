@@ -1,4 +1,4 @@
-/* Discovery stays inside the existing HGhub canvas; watching owns the window. */
+/* Discovery stays inside the existing FreeTV canvas; watching owns the window. */
 .win-main.is-watching-main{margin:0!important;border-radius:0!important;background:#000;overflow:hidden}
 .hg-watching .player-surface,.hg-watching .player-surface video{border-radius:0;clip-path:none}
 .hg-watching .player-surface::after{display:none}
@@ -243,15 +243,112 @@
 .hg-proxy-icon{display:grid;place-items:center;width:32px;height:32px;background:var(--p-s3);border-radius:50%;color:var(--p-primary)}
 .hg-settings-dialog{margin:auto;width:min(460px,calc(100vw - 32px));max-height:85vh;max-height:85dvh;border:1px solid var(--p-s4);border-radius:24px;padding:22px;background:var(--p-s2);color:var(--p-on);overflow:auto;box-shadow:0 18px 70px #0005}
 .hg-settings-dialog::backdrop{background:#0008;backdrop-filter:blur(3px)}
-.hg-proxy-dialog header,.hg-proxy-dialog h2,.hg-proxy-dialog footer{display:flex;gap:12px;align-items:center}
-.hg-proxy-dialog header{justify-content:space-between}.hg-proxy-dialog h2{font-size:18px;font-weight:700}.hg-proxy-dialog header button{display:grid;place-items:center;width:36px;height:36px}
-.hg-proxy-dialog p{font-size:12px;color:var(--p-mut);line-height:1.8;margin:12px 0}
-.hg-proxy-modes{display:flex;gap:4px;padding:4px;border-radius:30px;background:var(--p-s3);margin:18px 0}
-.hg-proxy-modes button{flex:1;border-radius:24px;min-height:40px;font-size:12px}.hg-proxy-modes button[aria-pressed=true]{background:var(--hg-button-glass);color:var(--p-on);box-shadow:var(--hg-button-rim)}
-.hg-proxy-dialog label{display:block;font-size:12px;margin-top:12px}.hg-proxy-dialog input{display:block;width:100%;min-height:42px;margin-top:7px;padding:10px;border-radius:10px;background:var(--p-s3)}
-.hg-proxy-default{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 0;font-size:13px}
-.hg-proxy-dialog .hg-proxy-error{color:var(--p-primary)}
-.hg-proxy-dialog footer>button{flex:1;min-height:44px;border-radius:24px;font-size:13px}.hg-proxy-dialog footer>button:first-child{border:1px solid var(--p-s4)}.hg-proxy-dialog button:disabled{opacity:.45}
+.hg-proxy-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: hidden;
+  background: var(--p-s1);
+}
+
+.hg-proxy-dialog[open] { display: flex; flex-direction: column; }
+.hg-proxy-dialog header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 22px 12px;
+}
+.hg-proxy-dialog h2 { font-size: 20px; font-weight: 700; }
+.hg-proxy-dialog h3 { min-width: 0; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.hg-proxy-dialog p { color: var(--p-mut); font-size: 13px; line-height: 1.5; }
+.hg-proxy-dialog :is(button, input, select):focus-visible { outline: 2px solid var(--hg-focus); outline-offset: 2px; }
+.hg-proxy-dialog .hg-button { min-height: 44px; font-size: 13px; }
+.hg-proxy-dialog button:disabled { opacity: .45; }
+
+.hg-proxy-body {
+  display: grid;
+  gap: 16px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 22px 18px;
+}
+.hg-proxy-body:empty { padding: 0; }
+.hg-proxy-modes { display: flex; }
+.hg-proxy-modes > .hg-segment { flex: 1; min-width: 0; min-height: 44px; }
+.hg-proxy-dialog .hg-proxy-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 45%);
+  align-items: center;
+  gap: 12px;
+}
+.hg-proxy-line span { overflow-wrap: anywhere; }
+.hg-proxy-dialog label { display: block; font-size: 14px; }
+.hg-proxy-dialog :is(input, select) {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-sm);
+  background: var(--p-s2);
+  color: var(--p-on);
+  font-size: 14px;
+}
+.hg-proxy-dialog input { margin-top: 6px; }
+.hg-proxy-dialog input::placeholder { color: var(--p-mut); }
+.hg-proxy-address p { margin-top: 8px; }
+
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  .hg-proxy-dialog select { display: inline-flex; align-items: center; }
+}
+
+.hg-proxy-profile {
+  padding: 14px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-lg);
+  background: var(--p-s2);
+}
+.hg-proxy-profile-heading { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+.hg-proxy-profile-heading > div { min-width: 0; }
+.hg-proxy-profile-heading h3 { font-size: 16px; }
+.hg-proxy-profile-heading p { margin-top: 3px; font-variant-numeric: tabular-nums; }
+.hg-proxy-profile-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: var(--r-md);
+  background: var(--p-s3);
+}
+.hg-proxy-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.hg-proxy-actions[hidden] { display: none; }
+.hg-proxy-dialog .hg-proxy-danger { color: var(--p-danger); }
+.hg-proxy-editor { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--surface-border); }
+.hg-proxy-editor .hg-proxy-actions { justify-content: flex-end; }
+.hg-proxy-editor input { background: var(--p-s1); }
+.hg-proxy-groups { display: grid; gap: 8px; }
+.hg-proxy-test-address { padding-top: 14px; border-top: 1px solid var(--surface-border); }
+
+.hg-proxy-dialog footer { flex: none; padding: 12px 22px 16px; border-top: 1px solid var(--surface-border); }
+.hg-proxy-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.hg-proxy-dialog .hg-proxy-error, .hg-proxy-status[data-result="error"] { color: var(--p-danger); }
+.hg-proxy-status[data-result="success"] { color: var(--p-success); }
+.hg-proxy-status:not(:empty) { margin-bottom: 10px; }
+.hg-proxy-footer-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.hg-proxy-footer-actions button { min-width: 100px; }
+
+@media (max-width: 540px) {
+  .hg-proxy-dialog { width: calc(100vw - 20px); border-radius: var(--r-lg); }
+  .hg-proxy-dialog :is(header, footer), .hg-proxy-body { padding-inline: 14px; }
+  .hg-proxy-profile { padding: 12px; }
+  .hg-proxy-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hg-proxy-footer-actions button { flex: 1; min-width: 0; }
+}
 
 /* Player drawers stay above the native landscape video stage. */
 .hg-player-sheet{height:72dvh;max-height:calc(100dvh - 40px - var(--sab,0px))}

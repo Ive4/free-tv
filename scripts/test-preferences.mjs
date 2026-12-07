@@ -34,11 +34,21 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
     await dialog.getByRole("button", { name: "内置代理", exact: true, pressed: true }).waitFor();
     assert.equal(await dialog.getByLabel("默认选路", { exact: true }).inputValue(), "auto");
     assert.equal(await dialog.getByLabel("GLOBAL 节点", { exact: true }).inputValue(), "main");
+    await dialog.getByRole("button", { name: "添加订阅", exact: true }).click();
     await dialog.getByLabel("订阅地址", { exact: true }).fill(`${base}/proxy.yaml`);
     await dialog.getByRole("button", { name: "导入订阅", exact: true }).click();
     await dialog.getByRole("alert").filter({ hasText: "代理订阅必须使用 HTTPS" }).waitFor();
     assert.equal((await dispatch({ action: "proxy.get", params: {} })).value.profile.nodes.GLOBAL, "main");
-    await dialog.getByRole("button", { name: "关闭代理设置", exact: true }).click();
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await dialog.getByRole("button", { name: "移除配置", exact: true }).click();
+    await dialog.getByRole("button", { name: "确认移除", exact: true }).click();
+    assert.equal((await dispatch({ action: "proxy.get", params: {} })).value.profile.nodes.GLOBAL, "main");
+    await dialog.getByRole("button", { name: "保存代理", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    const removed = await dispatch({ action: "proxy.get", params: {} });
+    assert.equal(removed.value.profile, null);
+    assert.equal(removed.value.source, "system");
+    assert.equal(removed.value.policy, "auto");
 
     await openPluginCenter(page);
     await installedTab(page);
@@ -55,7 +65,7 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
       assert.equal(list.value.find(plugin => plugin.meta.id === "fixture.preferences").proxyMode, mode);
     }
     await settings();
-    report.passed.push("Proxy settings import Base64 node links and persist the fixed node and automatic routing. Failed import keeps the saved profile and the plugin can override all proxy policies.");
+    report.passed.push("Proxy settings import Base64 node links, preserve the saved profile on failed import, and remove it only on save. Fixed nodes, automatic routing, and plugin overrides persist.");
   }
   const tvModeOff = page.getByRole('button', { name: '电视模式', exact: true, pressed: false });
   const tvModeOn = page.getByRole('button', { name: '电视模式', exact: true, pressed: true });

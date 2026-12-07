@@ -2033,7 +2033,7 @@ dependencies = [
 [[package]]
 name = "meow-common"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=fc3bc4db193fda13bfe382f19ea3954d60091f5d#fc3bc4db193fda13bfe382f19ea3954d60091f5d"
+source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2043,6 +2043,7 @@ dependencies = [
  "libc",
  "libproc",
  "parking_lot",
+ "regex",
  "serde",
  "serde_json",
  "smol_str",
@@ -2058,7 +2059,7 @@ dependencies = [
 [[package]]
 name = "meow-config"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=fc3bc4db193fda13bfe382f19ea3954d60091f5d#fc3bc4db193fda13bfe382f19ea3954d60091f5d"
+source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2066,6 +2067,7 @@ dependencies = [
  "dashmap",
  "fancy-regex",
  "hickory-proto",
+ "http",
  "httparse",
  "indexmap",
  "ipnet",
@@ -2084,6 +2086,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "smol_str",
+ "tempfile",
  "tokio",
  "tracing",
  "url",
@@ -2092,13 +2095,14 @@ dependencies = [
 [[package]]
 name = "meow-dns"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=fc3bc4db193fda13bfe382f19ea3954d60091f5d#fc3bc4db193fda13bfe382f19ea3954d60091f5d"
+source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "async-trait",
  "dashmap",
  "futures",
  "hickory-proto",
  "ipnet",
+ "libc",
  "lru",
  "maxminddb",
  "meow-common",
@@ -2119,7 +2123,7 @@ dependencies = [
 [[package]]
 name = "meow-proxy"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=fc3bc4db193fda13bfe382f19ea3954d60091f5d#fc3bc4db193fda13bfe382f19ea3954d60091f5d"
+source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "aes 0.8.4",
  "async-trait",
@@ -2155,7 +2159,7 @@ dependencies = [
 [[package]]
 name = "meow-rules"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=fc3bc4db193fda13bfe382f19ea3954d60091f5d#fc3bc4db193fda13bfe382f19ea3954d60091f5d"
+source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "ipnet",
  "maxminddb",
@@ -2171,7 +2175,7 @@ dependencies = [
 [[package]]
 name = "meow-transport"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=fc3bc4db193fda13bfe382f19ea3954d60091f5d#fc3bc4db193fda13bfe382f19ea3954d60091f5d"
+source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "aes-gcm 0.10.3",
  "async-trait",
@@ -2203,12 +2207,12 @@ dependencies = [
 [[package]]
 name = "meow-trie"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=fc3bc4db193fda13bfe382f19ea3954d60091f5d#fc3bc4db193fda13bfe382f19ea3954d60091f5d"
+source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 
 [[package]]
 name = "meow-tunnel"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=fc3bc4db193fda13bfe382f19ea3954d60091f5d#fc3bc4db193fda13bfe382f19ea3954d60091f5d"
+source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "async-trait",
  "bytes",

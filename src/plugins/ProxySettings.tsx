@@ -1,128 +1,289 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { IChevR, IClose, ILink } from "../icons";
+import { Button, IconButton } from "../components/ui";
+import { IChevR, IClose, IFileText, ILink, IPlus, IRefresh } from "../icons";
+import { registerBackHandler } from "../back";
 import { pluginCommand, pluginError, type ProxyConfig, type ProxyDraft, type ProxyPolicy, type ProxySource } from "./client";
 import { useHost } from "./HostContext";
-import { registerBackHandler } from "../back";
 
-type Probe = { ok: boolean; ms: number; status?: number; error?: string; route?: ProxySource | "direct" };
+type Probe = { ok: boolean; ms: number; error?: string; route?: ProxySource | "direct" };
+type ProfileChange = { kind: "replace"; draftId: string } | { kind: "remove" };
+type Editor = { kind: "add" | "edit"; url: string } | { kind: "delete" };
+type Work = "load" | "test" | "save" | "file" | "subscription" | "edit" | "refresh";
+
 const labels: Record<ProxySource, string> = { system: "跟随系统", custom: "自定义", builtin: "内置代理" };
+const proxySources: ProxySource[] = ["system", "custom", "builtin"];
 const policies: Record<ProxyPolicy, string> = { direct: "直连", proxy: "使用代理", auto: "自动" };
-const sourcesAvailable = (builtin: boolean): ProxySource[] => builtin ? ["system", "custom", "builtin"] : ["system", "custom"];
+const progress: Record<Work, string> = {
+  load: "正在读取代理设置…",
+  test: "正在测试连接…",
+  save: "正在保存…",
+  file: "正在读取文件…",
+  subscription: "正在读取订阅…",
+  edit: "正在读取订阅地址…",
+  refresh: "正在更新订阅…",
+};
+const updateTime = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 function isPolicy(value: string): value is ProxyPolicy {
   return value === "direct" || value === "proxy" || value === "auto";
 }
 
 export default function ProxySettings() {
-  const [saved, setSaved] = useState<ProxyConfig | null>(null), [open, setOpen] = useState(false);
-  useEffect(() => { let live = true; void pluginCommand<ProxyConfig>("proxy.get").then(v => { if(live)setSaved(v); }).catch(()=>{}); return()=>{live=false;}; }, []);
+  const [saved, setSaved] = useState<ProxyConfig | null>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void pluginCommand<ProxyConfig>("proxy.get").then(value => { if (active) setSaved(value); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+
   const summary = saved ? `${policies[saved.policy]} · ${labels[saved.source]}` : "设置应用使用的代理";
-  return <><button className="hg-proxy-setting" onClick={()=>setOpen(true)} aria-haspopup="dialog"><span className="hg-proxy-icon"><ILink size={17}/></span><span><b>代理访问</b><small>{summary}</small></span><IChevR size={16}/></button>
-    {open&&<ProxyDialog onClose={()=>setOpen(false)} onSaved={v=>{setSaved(v);setOpen(false);}}/>}</>;
+  return <>
+    <button className="hg-proxy-setting" onClick={() => setOpen(true)} aria-haspopup="dialog">
+      <span className="hg-proxy-icon"><ILink size={17}/></span>
+      <span><b>代理访问</b><small>{summary}</small></span>
+      <IChevR size={16}/>
+    </button>
+    {open && <ProxyDialog onClose={() => setOpen(false)} onSaved={setSaved}/>}
+  </>;
 }
 
-function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (v: ProxyConfig) => void }) {
-  const { sources } = useHost(), ref = useRef<HTMLDialogElement>(null), pending = useRef(false);
+function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (value: ProxyConfig) => void }) {
+  const { sources } = useHost();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const pending = useRef(false);
+  const editorTrigger = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState<ProxyConfig | null>(null);
-  const [busy, setBusy] = useState<"" | "test" | "save" | "import">(""), [error, setError] = useState("");
+  const [busy, setBusy] = useState<Work | null>("load");
+  const [error, setError] = useState("");
   const [probe, setProbe] = useState<Probe | null>(null);
-  const [subscription, setSubscription] = useState("");
-  const [draftId, setDraftId] = useState<string>();
-  const targets = sources.flatMap(p => p.endpoint ? [{ id: p.meta.id, name: p.meta.name, url: p.endpoint.url }] : []);
-  const [target, setTarget] = useState(targets[0]?.url || "");
-  const close = () => { if(!pending.current)onClose(); };
-  const load = async () => {
-    try { setDraft(await pluginCommand<ProxyConfig>("proxy.get")); setError(""); }
-    catch (e) { setError(pluginError(e)); }
+  const [change, setChange] = useState<ProfileChange | null>(null);
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const targets = sources.flatMap(source => source.endpoint ? [{ id: source.meta.id, name: source.meta.name, url: source.endpoint.url }] : []);
+  const [target, setTarget] = useState(targets[0]?.url ?? "");
+  const draftId = change?.kind === "replace" ? change.draftId : undefined;
+  const removing = change?.kind === "remove";
+
+  const close = () => {
+    dialogRef.current?.close();
+    onClose();
   };
-  useEffect(() => { ref.current!.showModal(); void load(); const un = registerBackHandler(()=>{close();return true;}); return()=>{un();}; }, []);
+  const dismissEditor = () => {
+    setEditor(null);
+    setError("");
+  };
+  const back = () => {
+    if (pending.current) return;
+    if (editor) dismissEditor();
+    else close();
+  };
+  const run = async (action: Work, work: () => Promise<void>) => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(action);
+    setError("");
+    setProbe(null);
+    try {
+      await work();
+    } catch (failure) {
+      setError(pluginError(failure));
+    } finally {
+      pending.current = false;
+      setBusy(null);
+    }
+  };
+  const load = () => run("load", async () => setDraft(await pluginCommand<ProxyConfig>("proxy.get")));
+  useEffect(() => {
+    const dialog = dialogRef.current!;
+    dialog.showModal();
+    void load();
+    return () => { dialog.close(); };
+  }, []);
+  useEffect(() => registerBackHandler(() => { back(); return true; }), [editor, onClose]);
+  useLayoutEffect(() => {
+    if (!editor) {
+      editorTrigger.current?.focus();
+      editorTrigger.current = null;
+    }
+  }, [editor]);
+
   const edit = (fields: Partial<ProxyConfig>) => {
     setDraft(current => current && { ...current, ...fields });
     setProbe(null);
     setError("");
   };
-  const run = async (action: "test" | "save") => {
-    if (!draft || pending.current) return;
-    pending.current = true;
-    setBusy(action);
-    setError("");
-    setProbe(null);
+  const submit = (action: "test" | "save") => {
+    if (!draft) return;
     const config = {
-      source: draft.source, policy: draft.policy, url: draft.source === "custom" ? draft.url : "",
-      draftId, nodes: draft.profile?.nodes,
+      source: draft.source,
+      policy: draft.policy,
+      url: draft.source === "custom" ? draft.url : "",
+      draftId,
+      removeProfile: removing,
+      nodes: draft.profile?.nodes,
     };
-    try {
-      if (action === "test") setProbe(await pluginCommand<Probe>("proxy.test", { ...config, target }));
-      else onSaved(await pluginCommand<ProxyConfig>("proxy.set", config));
-    } catch(e){setError(pluginError(e));} finally {pending.current=false;setBusy("");}
-  };
-  const prepare = async (kind: "file" | "subscription" | "refresh") => {
-    if (pending.current) return;
-    pending.current = true;
-    setBusy("import");
-    setError("");
-    setProbe(null);
-    try {
-      const result = kind === "file"
-        ? await invoke<ProxyDraft | null>("pick_proxy_yaml")
-        : await pluginCommand<ProxyDraft>("proxy.prepare", {
-          input: kind === "subscription" ? { kind, url: subscription.trim() } : { kind },
-        });
-      if (result) {
-        setDraftId(result.draftId);
-        setSubscription("");
-        edit({ profile: result.profile });
+    return run(action, async () => {
+      if (action === "test") {
+        setProbe(await pluginCommand<Probe>("proxy.test", { ...config, target }));
+      } else {
+        onSaved(await pluginCommand<ProxyConfig>("proxy.set", config));
+        close();
       }
-    } catch (error) {
-      setError(pluginError(error));
-    } finally {
-      pending.current = false;
-      setBusy("");
-    }
+    });
   };
-  const disabled = !draft || !!busy;
-  const missingProfile = draft?.source === "builtin" && !draft.profile;
+  const prepare = (kind: "file" | "subscription" | "refresh", url?: string) => run(kind, async () => {
+    const result = kind === "file"
+      ? await invoke<ProxyDraft | null>("pick_proxy_yaml")
+      : await pluginCommand<ProxyDraft>("proxy.prepare", {
+        input: kind === "subscription" ? { kind, url } : { kind, draftId },
+      });
+    if (!result) return;
+
+    const profile = result.profile;
+    if (kind === "refresh" || editor?.kind === "edit") {
+      const previousNodes = draft?.profile?.nodes;
+      for (const group of profile.groups) {
+        const node = previousNodes?.[group.name];
+        if (node && group.nodes.includes(node)) profile.nodes[group.name] = node;
+      }
+    }
+    setChange({ kind: "replace", draftId: result.draftId });
+    setEditor(null);
+    edit({ profile });
+  });
+  const modify = () => run("edit", async () => {
+    const url = await pluginCommand<string>("proxy.subscription.get", { draftId });
+    setEditor({ kind: "edit", url });
+  });
+
+  const disabled = !draft || busy !== null;
   const profile = draft?.profile;
-  return <dialog className="hg-settings-dialog hg-proxy-dialog" ref={ref} aria-labelledby="proxy-title" onCancel={e=>{e.preventDefault();close();}} onClick={e=>{if(e.target===e.currentTarget)close();}}>
-    <header><h2 id="proxy-title"><ILink size={20}/>代理访问</h2><button aria-label="关闭代理设置" disabled={!!busy} onClick={close}><IClose size={20}/></button></header>
-    <div className="hg-proxy-modes" role="group" aria-label="默认代理">
-      {sourcesAvailable(draft?.builtinAvailable === true).map(source => <button key={source} disabled={disabled} aria-pressed={draft?.source === source} onClick={() => edit({ source })}>{labels[source]}</button>)}
+  const profileRequired = draft?.source === "builtin" && !profile && !removing;
+  const status = busy ? progress[busy] : probe
+    ? [probe.ok ? "连接正常" : probe.error || "连接失败", probe.route === "direct" ? "直连" : probe.route && labels[probe.route], `${probe.ms} ms`].filter(Boolean).join(" · ")
+    : removing
+      ? draft?.source === "builtin" ? "保存后移除配置，代理来源切换为跟随系统。" : "保存后移除内置代理配置。"
+      : change ? "配置已读取，保存后生效。" : "";
+
+  return <dialog className="hg-settings-dialog hg-proxy-dialog" ref={dialogRef} aria-labelledby="proxy-title"
+    onCancel={event => { event.preventDefault(); back(); }} onClick={event => { if (event.target === event.currentTarget) back(); }}>
+    <header>
+      <h2 id="proxy-title">代理访问</h2>
+      <IconButton aria-label="关闭代理设置" disabled={busy !== null} onClick={close}><IClose size={18}/></IconButton>
+    </header>
+    <div className="hg-proxy-body">
+      {draft && <>
+        <div className="hg-segmented hg-proxy-modes" role="group" aria-label="代理来源">
+          {proxySources.filter(source => source !== "builtin" || draft.builtinAvailable).map(source =>
+            <button key={source} type="button" className="hg-segment" disabled={disabled} aria-pressed={draft.source === source}
+              onClick={() => { setEditor(null); edit({ source }); }}>{labels[source]}</button>)}
+        </div>
+        <label className="hg-proxy-line">
+          <span>默认选路</span>
+          <select aria-label="默认选路" value={draft.policy} disabled={disabled} onChange={event => {
+            const policy = event.target.value;
+            if (isPolicy(policy)) edit({ policy });
+          }}>
+            {Object.entries(policies).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+          </select>
+        </label>
+
+        {draft.source === "custom" && <div className="hg-proxy-address">
+          <label data-tv-fill-private>代理地址
+            <input type="text" autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:7890"
+              value={draft.url} disabled={disabled} onChange={event => edit({ url: event.target.value })}/>
+          </label>
+          <p>支持 HTTP、HTTPS、SOCKS。代理运行在另一台设备上时，请填写它的局域网地址。</p>
+        </div>}
+
+        {draft.source === "builtin" && <>
+          <section className="hg-proxy-profile" aria-label="内置代理配置">
+            <div className="hg-proxy-profile-heading">
+              <span className="hg-proxy-profile-icon">{profile?.subscription ? <ILink size={22}/> : <IFileText size={22}/>}</span>
+              <div>
+                <h3>{profile?.name ?? "添加代理配置"}</h3>
+                <p>{profile?.subscription
+                  ? `HTTPS 订阅${profile.updatedAt ? ` · ${updateTime.format(profile.updatedAt)} 更新` : ""}`
+                  : profile ? "本地文件" : "使用 HTTPS 订阅或导入本地配置文件。"}</p>
+              </div>
+            </div>
+            <div className="hg-proxy-actions" hidden={editor !== null}>
+              {profile?.subscription ? <>
+                <Button disabled={disabled || editor !== null} onClick={event => {
+                  editorTrigger.current = event.currentTarget;
+                  void modify();
+                }}>修改订阅</Button>
+                <Button disabled={disabled || editor !== null} onClick={() => void prepare("refresh")}><IRefresh size={15}/>更新订阅</Button>
+              </> : <Button variant="primary" disabled={disabled || editor !== null} onClick={event => {
+                editorTrigger.current = event.currentTarget;
+                setError("");
+                setEditor({ kind: "add", url: "" });
+              }}><IPlus size={15}/>添加订阅</Button>}
+              <Button disabled={disabled || editor !== null} onClick={() => void prepare("file")}>
+                {profile ? "替换为文件" : "导入文件"}
+              </Button>
+              {profile && <Button className="hg-proxy-danger" disabled={disabled || editor !== null} onClick={event => {
+                editorTrigger.current = event.currentTarget;
+                setError("");
+                setEditor({ kind: "delete" });
+              }}>{profile.subscription ? "删除订阅" : "移除配置"}</Button>}
+            </div>
+            {editor?.kind === "delete" ? <div className="hg-proxy-editor">
+              <p>{profile?.subscription ? "删除这条订阅及其节点？" : "移除这份代理配置？"}保存后，代理来源将切换为跟随系统。</p>
+              <div className="hg-proxy-actions">
+                <Button autoFocus onClick={dismissEditor}>取消</Button>
+                <Button className="hg-proxy-danger" onClick={() => {
+                  setEditor(null);
+                  setChange({ kind: "remove" });
+                  edit({ profile: null });
+                }}>确认{profile?.subscription ? "删除" : "移除"}</Button>
+              </div>
+            </div> : editor && <form className="hg-proxy-editor" onSubmit={event => {
+              event.preventDefault();
+              if (editor.url.trim()) void prepare("subscription", editor.url.trim());
+            }}>
+              <label data-tv-fill-private>订阅地址
+                <input autoFocus type="password" autoComplete="off" spellCheck={false} placeholder="https://…" value={editor.url}
+                  disabled={disabled} onChange={event => setEditor({ ...editor, url: event.target.value })}/>
+              </label>
+              <div className="hg-proxy-actions">
+                <Button disabled={disabled} onClick={dismissEditor}>取消</Button>
+                <Button variant="primary" type="submit" disabled={disabled || !editor.url.trim()}>
+                  {editor.kind === "edit" ? "读取新地址" : "导入订阅"}
+                </Button>
+              </div>
+            </form>}
+          </section>
+
+          {!!profile?.groups.length && <section className="hg-proxy-groups" aria-labelledby="proxy-groups-title">
+            <h3 id="proxy-groups-title">代理组</h3>
+            {profile.groups.map(group => <label className="hg-proxy-line" key={group.name}>
+              <span>{group.name}</span>
+              <select aria-label={`${group.name} 节点`} value={profile.nodes[group.name] ?? ""} disabled={disabled} onChange={event =>
+                edit({ profile: { ...profile, nodes: { ...profile.nodes, [group.name]: event.target.value } } })
+              }>
+                <option value="">自动换节点</option>
+                {group.nodes.map(node => <option key={node} value={node}>{node}</option>)}
+              </select>
+            </label>)}
+          </section>}
+        </>}
+
+        <label className="hg-proxy-test-address">测试地址
+          <input list="proxy-test-targets" type="url" placeholder="https://你的片源地址" value={target} disabled={disabled}
+            onChange={event => { setTarget(event.target.value); setProbe(null); }}/>
+        </label>
+        <datalist id="proxy-test-targets">{targets.map(source => <option key={source.id} value={source.url}>{source.name}</option>)}</datalist>
+      </>}
     </div>
-    {draft?.source === "custom" && <>
-      <label data-tv-fill-private>代理地址<input aria-label="代理地址" type="text" autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:7890" value={draft.url} disabled={disabled} onChange={e => edit({ url: e.target.value })}/></label>
-      <p>支持 HTTP、HTTPS、SOCKS。使用电脑上的代理时，请填写电脑的局域网地址。</p>
-    </>}
-    {draft?.source === "builtin" && <>
-      {profile && <p>{profile.name}</p>}
-      <button disabled={disabled} onClick={() => void prepare("file")}>导入文件</button>
-      <label data-tv-fill-private>订阅地址<input aria-label="订阅地址" type="password" autoComplete="off" value={subscription}
-        disabled={disabled} onChange={e => setSubscription(e.target.value)}/></label>
-      <div className="hg-proxy-modes">
-        <button disabled={disabled || !subscription.trim()} onClick={() => void prepare("subscription")}>导入订阅</button>
-        {profile?.subscription && !draftId && <button disabled={disabled} onClick={() => void prepare("refresh")}>更新订阅</button>}
+    <footer>
+      {error && <div className="hg-proxy-error" role="alert">{error}{!draft && <Button onClick={() => void load()}>重新读取</Button>}</div>}
+      <p className="hg-proxy-status" role="status" data-result={probe ? probe.ok ? "success" : "error" : undefined}>{status}</p>
+      <div className="hg-proxy-footer-actions">
+        <Button disabled={disabled || profileRequired || !target.trim() || editor !== null} onClick={() => void submit("test")}>测试连接</Button>
+        <Button variant="primary" disabled={disabled || profileRequired || editor !== null} onClick={() => void submit("save")}>保存代理</Button>
       </div>
-      {profile?.groups.map(group => <label key={group.name}>{group.name}
-        <select aria-label={`${group.name} 节点`} value={profile.nodes[group.name] ?? ""} disabled={disabled} onChange={e =>
-          edit({ profile: { ...profile, nodes: { ...profile.nodes, [group.name]: e.target.value } } })
-        }>
-          <option value="">自动换节点</option>
-          {group.nodes.map(node => <option key={node} value={node}>{node}</option>)}
-        </select>
-      </label>)}
-    </>}
-    <label className="hg-proxy-default">默认选路
-      <select aria-label="默认选路" value={draft?.policy ?? "proxy"} disabled={disabled} onChange={e => {
-        const policy = e.target.value;
-        if (isPolicy(policy)) edit({ policy });
-      }}>
-        {Object.entries(policies).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-      </select>
-    </label>
-    <label>测试地址<input aria-label="测试地址" list="proxy-test-targets" type="url" placeholder="https://你的片源地址" value={target} disabled={disabled} onChange={e=>{setTarget(e.target.value);setProbe(null);}}/></label>
-    <datalist id="proxy-test-targets">{targets.map(p => <option key={p.id} value={p.url}>{p.name}</option>)}</datalist>
-    {error&&<p role="alert" className="hg-proxy-error">{error}{!draft&&<button onClick={()=>void load()}>重新读取</button>}</p>}
-    <p role="status">{busy === "test" ? "正在测试连接…" : busy === "import" ? "正在读取配置…" : probe ? `${probe.ok ? "连接正常" : probe.error || "连接失败"} · ${probe.route === "direct" ? "直连 · " : probe.route ? labels[probe.route] + " · " : ""}${probe.ms} ms` : ""}</p>
-    <footer><button disabled={disabled || missingProfile || !target.trim()} onClick={()=>void run("test")}>测试连接</button><button className="hg-watch-action" disabled={disabled || missingProfile} onClick={()=>void run("save")}>{busy==="save"?"保存中…":"保存代理"}</button></footer>
+    </footer>
   </dialog>;
 }

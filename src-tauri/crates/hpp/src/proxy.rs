@@ -53,6 +53,8 @@ pub(crate) struct Builtin {
     #[serde(rename = "yaml")]
     contents: String,
     subscription: Option<String>,
+    #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
+    updated_at: Option<u64>,
     groups: Vec<Value>,
     nodes: BTreeMap<String, String>,
     #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
@@ -74,7 +76,8 @@ impl Builtin {
     }
 
     fn view(&self) -> Value {
-        json!({"name":self.name, "subscription":self.subscription.is_some(), "groups":self.groups, "nodes":self.nodes})
+        json!({"name":self.name, "subscription":self.subscription.is_some(), "updatedAt":self.updated_at,
+            "groups":self.groups, "nodes":self.nodes})
     }
 
     fn with_nodes(&self, nodes: BTreeMap<String, String>) -> Self {
@@ -83,6 +86,7 @@ impl Builtin {
             name: self.name.clone(),
             contents: self.contents.clone(),
             subscription: self.subscription.clone(),
+            updated_at: self.updated_at,
             groups: self.groups.clone(),
             nodes,
             #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
@@ -258,6 +262,14 @@ struct State {
 }
 
 impl State {
+    fn profile(&self, draft_id: Option<&str>) -> Result<Option<&Arc<Builtin>>, String> {
+        match draft_id {
+            Some(id) => self.draft.as_ref().filter(|draft| draft.id == id)
+                .map(Some).ok_or_else(|| "代理配置草稿已失效".into()),
+            None => Ok(self.config.profile.as_ref()),
+        }
+    }
+
     fn bind(&mut self, dir: &Path) {
         let path = dir.join("proxy.json");
         self.config = std::fs::read_to_string(&path)
@@ -337,11 +349,14 @@ fn policy(input: &Value) -> Result<Policy, String> {
 }
 
 fn options(state: &State, input: &Value) -> Result<Config, String> {
-    let source = Source::parse(input["source"].as_str().ok_or("缺少代理来源")?)?;
-    let mut profile = if let Some(id) = input["draftId"].as_str() {
-        Some(state.draft.as_ref().filter(|draft| draft.id == id).cloned().ok_or("代理配置草稿已失效")?)
+    let mut source = Source::parse(input["source"].as_str().ok_or("缺少代理来源")?)?;
+    let draft_id = input["draftId"].as_str();
+    let mut profile = if input["removeProfile"] == true {
+        if draft_id.is_some() { return Err("移除代理配置时不能同时保存新配置".into()); }
+        if source == Source::Builtin { source = Source::System; }
+        None
     } else {
-        state.config.profile.clone()
+        state.profile(draft_id)?.cloned()
     };
     if source == Source::Builtin && profile.is_none() {
         return Err("请先导入内置代理配置".into());
@@ -378,12 +393,16 @@ pub(crate) async fn save_options(input: &Value) -> Result<Value, String> {
     let mut state = STATE.write().unwrap();
     let changed = state.config != config;
     state.save(config)?;
+    if input["removeProfile"] == true || state.draft.as_ref().is_some_and(|draft| input["draftId"] == draft.id) {
+        state.draft = None;
+    }
     if changed { mark_changed(); }
     Ok(state.config.view())
 }
 
-pub fn subscription() -> Option<String> {
-    STATE.read().unwrap().config.profile.as_ref()?.subscription.clone()
+pub(crate) fn subscription(draft_id: Option<&str>) -> Result<String, String> {
+    STATE.read().unwrap().profile(draft_id)?.and_then(|profile| profile.subscription.clone())
+        .ok_or_else(|| "没有可用的代理订阅".into())
 }
 
 pub async fn prepare(contents: String, name: String, subscription: Option<String>) -> Result<Value, String> {
@@ -391,10 +410,11 @@ pub async fn prepare(contents: String, name: String, subscription: Option<String
     #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
     {
         let mut draft = Builtin {
-            id: uuid::Uuid::new_v4().to_string(), name, contents, subscription,
+            id: uuid::Uuid::new_v4().to_string(), name, contents, subscription, updated_at: None,
             groups: Vec::new(), nodes: BTreeMap::new(), engine: Default::default(),
         };
         let engine = futures_util::FutureExt::boxed(embedded::Engine::build(&draft)).await?;
+        if draft.subscription.is_some() { draft.updated_at = Some(crate::store::now()); }
         draft.groups = engine.groups.clone();
         draft.engine = tokio::sync::OnceCell::new_with(Some(engine));
         let result = json!({"draftId":draft.id,"profile":draft.view()});

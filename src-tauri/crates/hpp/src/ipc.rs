@@ -48,6 +48,8 @@ pub async fn dispatch(
         "proxy.get" => crate::proxy::get(),
         "proxy.set" => manager.set_default_proxy(p).await?,
         "proxy.test" => manager.probe_proxy(p, text(p, "target")?).await?,
+        "proxy.subscription.get" => json!(crate::proxy::subscription(p["draftId"].as_str())
+            .map_err(PluginError::invalid)?),
         "proxy.prepare" => {
             let input = &p["input"];
             match text(input, "kind")? {
@@ -56,7 +58,7 @@ pub async fn dispatch(
                 ).await.map_err(PluginError::invalid)?,
                 "subscription" => manager.prepare_proxy_subscription(text(input, "url")?.to_owned()).await?,
                 "refresh" => {
-                    let url = crate::proxy::subscription().ok_or_else(|| PluginError::invalid("没有可更新的代理订阅"))?;
+                    let url = crate::proxy::subscription(input["draftId"].as_str()).map_err(PluginError::invalid)?;
                     manager.prepare_proxy_subscription(url).await?
                 }
                 _ => return Err(PluginError::invalid("代理配置来源无效")),
@@ -140,7 +142,7 @@ pub async fn dispatch(
                 None
             } else {
                 Some(serde_json::from_value(p["kind"].clone())
-                    .map_err(|_| PluginError::invalid("请选择自动识别、HGhub 插件、TVBox 源、Kazumi 规则或 Miru 扩展"))?)
+                    .map_err(|_| PluginError::invalid("请选择自动识别、FreeTV 插件、TVBox 源、Kazumi 规则或 Miru 扩展"))?)
             };
             let input = match (p.get("locations"), p.get("content")) {
                 (Some(locations), None) => ImportInput::Locations(serde_json::from_value(locations.clone())

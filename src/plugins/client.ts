@@ -16,6 +16,7 @@ export type PluginProxyMode = "default" | ProxyPolicy;
 export type ProxyProfile = {
   name: string;
   subscription: boolean;
+  updatedAt: number | null;
   groups: { name: string; nodes: string[] }[];
   nodes: Record<string, string>;
 };
