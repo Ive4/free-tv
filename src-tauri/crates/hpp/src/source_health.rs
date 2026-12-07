@@ -360,7 +360,7 @@ impl PluginManager {
                 _ = operation.cancel.cancelled() => return Err(PluginError::cancelled()),
                 result = tokio::time::timeout_at(deadline, self.initialize_if_needed(&mut p)) => result,
             };
-            let info = Self::info(&p);
+            let info = self.info(&p);
             let error = if loaded.is_err() { Some(PluginError::timeout()) } else { info.error };
             (info.revision, p.network.proxy_fingerprint(), info.methods, error)
         };

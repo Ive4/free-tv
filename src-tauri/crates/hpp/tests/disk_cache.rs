@@ -234,6 +234,36 @@ async fn series_details_keep_episode_counts_across_restarts_and_can_be_cleared()
 }
 
 #[tokio::test]
+async fn homepage_catalog_snapshot_survives_a_restart_and_a_different_category() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Arc::new(PluginManager::open(dir.path().into()).unwrap());
+    let manager = open();
+    let code = PLUGIN.replace("({ media:", r#"({ catalog: {
+      getCategories() { return [{ id: "new", label: "New" }]; },
+      list({ categoryId }) { return { items: [{ id: categoryId, title: categoryId, entryEpisodeId: "ep1" }] }; }
+    }, media:"#);
+    manager.import_code(code, None, false).await.unwrap();
+    let read = |category, scope| json!({
+        "id":"fixture.disk-cache", "method":"catalog.list", "args":{"categoryId":category,"limit":20},
+        "requestId":uuid::Uuid::new_v4().to_string(), "saveSnapshot":scope
+    });
+    dispatch(&manager, "call".into(), read("previous", json!("home"))).await.unwrap();
+    drop(manager);
+    let manager = open();
+    assert_eq!(manager.list().await[0].status, "unloaded");
+    let preview = || json!({"id":"fixture.disk-cache","method":"catalog.list","args":"home"});
+    let saved = dispatch(&manager, "content.snapshot".into(), preview()).await.unwrap();
+    assert_eq!(saved["items"][0], json!({"id":"previous","title":"previous"}));
+
+    dispatch(&manager, "call".into(), read("new", json!("home"))).await.unwrap();
+    dispatch(&manager, "call".into(), read("browsed", json!(true))).await.unwrap();
+    let saved = dispatch(&manager, "content.snapshot".into(), preview()).await.unwrap();
+    assert_eq!(saved["items"][0]["title"], "new");
+    dispatch(&manager, "cache.clear".into(), json!({"kind":"content"})).await.unwrap();
+    assert_eq!(dispatch(&manager, "content.snapshot".into(), preview()).await.unwrap(), Value::Null);
+}
+
+#[tokio::test]
 async fn refreshed_details_replace_a_snapshot_and_no_store_data_stays_in_memory() {
     let (base, state, server) = upstream().await;
     let dir = tempfile::tempdir().unwrap();

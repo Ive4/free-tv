@@ -303,9 +303,15 @@ pub async fn dispatch(
             let id = text(p, "id")?;
             let method = text(p, "method")?;
             let request_id = text(p, "requestId")?;
-            let snapshot = if p["saveSnapshot"] == true {
-                manager.content_ticket(id, method, &p["args"]).await
-            } else { None };
+            let snapshot = match (method, &p["saveSnapshot"]) {
+                ("catalog.list", scope @ Value::String(name))
+                    if name == "home" && p["args"]["cursor"].is_null() =>
+                {
+                    manager.content_ticket(id, method, scope).await
+                }
+                (_, Value::Bool(true)) => manager.content_ticket(id, method, &p["args"]).await,
+                _ => None,
+            };
             let result = manager.call_scoped(id, method, crate::wire::Transfer::from_json(p["args"].clone()),
                 request_id.into(), false, p["refreshHttp"] == true).await?.json();
             if let Some(snapshot) = snapshot {

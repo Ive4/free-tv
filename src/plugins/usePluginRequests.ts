@@ -33,7 +33,7 @@ export function usePluginRequests() {
       return result;
     } finally { pending.current.delete(requestId); }
   }, []);
-  const read = useCallback(async <T,>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>, refresh = false, preview?: (value: T) => void): Promise<T> => {
+  const read = useCallback(async <T,>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>, refresh = false, preview?: (value: T) => void, saveSnapshot: true | 'home' = true): Promise<T> => {
     const epoch = generation.current;
     if (!mounted.current) throw { code: 'CANCELLED', message: '页面已关闭' };
     if (preview && !refresh && peekMetadata(plugin, method, args) === undefined) {
@@ -41,7 +41,7 @@ export function usePluginRequests() {
       if (!mounted.current || generation.current !== epoch) throw { code: 'CANCELLED', message: '请求已取消' };
       if (saved !== null) preview(saved);
     }
-    const value = await readMetadata<T>(plugin, method, args, refresh);
+    const value = await readMetadata<T>(plugin, method, args, refresh, true, saveSnapshot);
     if (!mounted.current || generation.current !== epoch) throw { code: 'CANCELLED', message: '请求已取消' };
     return value;
   }, []);

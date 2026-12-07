@@ -33,7 +33,7 @@ export function notifyContentCacheCleared() {
   clearMetadataCache();
   localStorage.setItem(clearEvent, crypto.randomUUID());
 }
-export async function contentSnapshot<T>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>): Promise<T | null> {
+export async function contentSnapshot<T>(plugin: InstalledPlugin, method: string, args: Record<string, unknown> | 'home'): Promise<T | null> {
   return pluginCommand<T | null>('content.snapshot', { id: plugin.meta.id, method, args });
 }
 export function peekMetadata<T>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>): T | undefined {
@@ -49,7 +49,7 @@ export function storeMetadata(plugin: InstalledPlugin, method: string, args: Rec
   const expires = keepAge && previous ? previous.expires : Date.now() + lifetime(method);
   entries.delete(id); entries.set(id, { value, expires }); trim();
 }
-export async function readMetadata<T>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>, refresh = false, notifyAuth = true): Promise<T> {
+export async function readMetadata<T>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>, refresh = false, notifyAuth = true, saveSnapshot: true | 'home' = true): Promise<T> {
   if (!methods.has(method)) throw new Error('This method cannot be cached: ' + method);
   const id = key(plugin, method, args);
   if (!refresh) {
@@ -61,7 +61,7 @@ export async function readMetadata<T>(plugin: InstalledPlugin, method: string, a
   const previous = entries.get(id);
   const entry: Entry = { value: previous?.value, expires: previous?.expires ?? 0, requestId: crypto.randomUUID() };
   // A shared read survives route changes; its result may only update a live consumer.
-  entry.pending = pluginCommand<T>('call', { id: plugin.meta.id, method, args, requestId: entry.requestId, saveSnapshot: true, refreshHttp: refresh }, { notifyAuth }).then(value => {
+  entry.pending = pluginCommand<T>('call', { id: plugin.meta.id, method, args, requestId: entry.requestId, saveSnapshot, refreshHttp: refresh }, { notifyAuth }).then(value => {
     if (entries.get(id) === entry) { entry.value = value; entry.expires = Date.now() + lifetime(method); delete entry.pending; delete entry.requestId; }
     return value;
   }, error => {

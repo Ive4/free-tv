@@ -9,19 +9,17 @@ pub(crate) struct ContentTicket {
     proxy_generation: u64,
 }
 
-fn public_catalog(plugin: &Installed) -> bool {
-    plugin.entry.effective_enabled()
-        && !plugin.retired
-        && plugin.network.public_catalog()
-        && plugin.worker.as_ref().is_none_or(|worker| {
-            !worker
-                .methods
-                .iter()
-                .any(|method| method.starts_with("auth."))
-        })
-}
-
 impl PluginManager {
+    fn public_catalog(&self, plugin: &Installed) -> bool {
+        plugin.entry.effective_enabled()
+            && !plugin.retired
+            && plugin.source_error.is_none()
+            && plugin.network.public_catalog()
+            && self.methods(plugin).is_some_and(|methods| {
+                !methods.iter().any(|method| method.starts_with("auth."))
+            })
+    }
+
     pub(crate) async fn content_ticket(
         &self,
         id: &str,
@@ -45,7 +43,7 @@ impl PluginManager {
         let plugin = self.get(id).await.ok()?;
         let (scope, revision, private_requests) = {
             let plugin = plugin.lock().await;
-            if !public_catalog(&plugin) {
+            if !self.public_catalog(&plugin) {
                 return None;
             }
             (
@@ -121,7 +119,7 @@ impl PluginManager {
         let plugin = plugin.lock().await;
         plugin.revision == snapshot.revision
             && crate::proxy::generation() == snapshot.proxy_generation
-            && public_catalog(&plugin)
+            && self.public_catalog(&plugin)
             && (!writing || snapshot.private_requests == plugin.network.private_requests())
     }
 }

@@ -63,6 +63,41 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await page.getByRole("button", { name: "返回", exact: true }).click();
   report.passed.push("Huge icons render in navigation, animate from the whole button and respect keyboard focus, motion off and reduced motion");
 
+  const catalogId = "fixture.startup-catalog";
+  const catalog = `export const meta={id:${JSON.stringify(catalogId)},name:"分类快照夹具",version:"1.0.0",protocol:1,allowInsecureHttp:true};
+    export default () => ({
+      catalog:{getCategories(){return [{id:"current",label:"当前分类"}];},list({categoryId}){
+        return {items:[{id:categoryId,title:categoryId==="current"?"最新分类内容":"上次的首页内容"}]};
+      }},
+      media:{getDetail({id}){return {id,title:"最新分类内容",playlists:[{id:"main",episodes:[{id:"one",index:1}]}]};},
+        resolvePlayback(){return {streams:[{url:${JSON.stringify(base + "/clip.mp4")},format:"progressive",headers:{"X-Fixture-Token":"local-fixture"}}]};}}
+    });`;
+  assert((await dispatch({action:"import",params:{code:catalog}})).ok);
+  assert((await dispatch({action:"call",params:{id:catalogId,method:"catalog.list",args:{categoryId:"previous",limit:20},requestId:"seed-home-preview",saveSnapshot:"home"}})).ok);
+  await page.evaluate(id => localStorage.setItem("hpp.preferences", JSON.stringify({ homeMode: "single", homeIds: [id] })), catalogId);
+  let releaseCategories;
+  const categoriesGate = new Promise(resolve => { releaseCategories = resolve; });
+  const delayCategories = async route => {
+    const { action, params } = route.request().postDataJSON();
+    if (action === "call" && params.id === catalogId && params.method === "catalog.getCategories") await categoriesGate;
+    await route.fallback();
+  };
+  await page.route(ipc, delayCategories);
+  try {
+    await page.reload();
+    const cachedTitle = page.getByRole("heading", { name: "上次的首页内容", exact: true });
+    await cachedTitle.waitFor();
+    assert.equal(await page.locator("video").count(), 0);
+    releaseCategories();
+    await cachedTitle.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.2);
+  } finally {
+    releaseCategories();
+    await page.unroute(ipc, delayCategories);
+    assert((await dispatch({action:"remove",params:{id:catalogId}})).ok);
+  }
+  report.passed.push("Home shows the last public catalog preview before category refresh and plays the updated result after refresh");
+
   const fixture = (id, name) => `export const meta={id:${JSON.stringify(id)},name:${JSON.stringify(name)},version:"1.0.0",protocol:1,allowInsecureHttp:true,description:"原创本地影像与分类，用于界面验收",defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
     export default hg=>{
       const categories=[{id:"short",label:"短剧"},{id:"animation",label:"漫剧"},{id:"travel",label:"旅行"}];

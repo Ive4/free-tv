@@ -34,7 +34,7 @@ async fn refreshed_endpoints_replace_removed_selection_and_probe_without_credent
         r#"
       export const meta={{id:"fixture.endpoints",name:"线路测试",version:"0.0.1",protocol:1,allowInsecureHttp:true,defaultHeaders:{{Authorization:"Bearer do-not-forward"}}}};
       export default hg=>({{
-        endpoints:{{async list({{refresh}}){{if(refresh)await hg.storage.set("refreshed",true);return await hg.storage.get("refreshed")?[{{id:"second",url:"{second_url}"}}]:[{{id:"first",url:"{first_url}"}},{{id:"second",url:"{second_url}"}}];}}}},
+        endpoints:{{async list({{refresh}}){{hg.log.info("Discovering endpoints");if(refresh)await hg.storage.set("refreshed",true);return await hg.storage.get("refreshed")?[{{id:"second",url:"{second_url}"}}]:[{{id:"first",url:"{first_url}"}},{{id:"second",url:"{second_url}"}}];}}}},
         media:{{getDetail(){{return {{id:"one",title:hg.endpoint.current.url,playlists:[{{id:"p",episodes:[]}}]}};}},resolvePlayback(){{return {{streams:[{{url:hg.endpoint.url("/clip.mp4"),format:"progressive"}}]}};}}}}
       }});
     "#
@@ -82,8 +82,46 @@ async fn refreshed_endpoints_replace_removed_selection_and_probe_without_credent
         .all(|h| !h.contains_key("authorization") && !h.contains_key("cookie")));
     drop(manager);
     let manager = PluginManager::with_mode(dir.path().into(), Some(false)).unwrap();
-    manager.initialize_enabled().await;
-    assert_eq!(manager.list().await[0].endpoint["id"], "second");
+    let listed = manager.list().await.remove(0);
+    assert_eq!(listed.status, "unloaded");
+    assert!(listed.methods.contains(&"media.getDetail".into()));
+    assert_eq!(listed.endpoint["id"], "second");
+    let restarted_detail = manager
+        .call(
+            "fixture.endpoints",
+            "media.getDetail",
+            json!({"id":"one"}),
+            "after-restart".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restarted_detail["title"], second_url);
+    assert_eq!(manager.list().await[0].revision, listed.revision);
+    assert!(manager.logs("fixture.endpoints").await.unwrap().is_empty());
     a.abort();
     b.abort();
+}
+
+#[tokio::test]
+async fn discovery_rebuilds_legacy_indexes_and_rejects_a_changed_plugin_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || PluginManager::open(dir.path().into()).unwrap();
+    let manager = open();
+    let source = r#"
+      export const meta={id:"fixture.legacy-index",name:"Legacy index",version:"1.0.0",protocol:1};
+      export default () => ({ media: { getDetail(){}, resolvePlayback(){} } });
+    "#;
+    manager.import_code(source.into(), None, false).await.unwrap();
+    drop(manager);
+    let path = dir.path().join("index.json");
+    let mut index: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    index[0].as_object_mut().unwrap().remove("discovery").unwrap();
+    std::fs::write(&path, serde_json::to_vec(&index).unwrap()).unwrap();
+    assert_eq!(open().list().await[0].status, "ready");
+    assert_eq!(open().list().await[0].status, "unloaded");
+
+    std::fs::write(dir.path().join("fixture.legacy-index/plugin.js"), source.replace("fixture.legacy-index", "fixture.changed-id")).unwrap();
+    let manager = open();
+    assert_eq!(manager.list().await[0].status, "failed");
+    assert_eq!(manager.list().await[0].meta.id, "fixture.legacy-index");
 }

@@ -12,13 +12,15 @@ import PluginListFeedback from "./PluginListFeedback";
 import { Notice, type OpenMedia } from "./BrowsePages";
 import { useStore } from "../store";
 import { useAssetUrls } from './MediaCards';
-import { readMetadata } from './metadataCache';
+import { contentSnapshot, metadataCacheGeneration, readMetadata } from './metadataCache';
 import { fmtTime } from "../format";
 import "./cinema-home.css";
 
 type QueueItem = { plugin: InstalledPlugin; item: MediaItem };
 export type SourcePickerOpening = "pointer" | "keyboard" | null;
 type SourcePage = { method: string; args: Record<string, unknown>; cursor?: string; done: boolean; seen: Set<string> };
+type HomePage = Page<MediaItem> | Page<Section>;
+const homeItems = (page: HomePage) => page.items.flatMap<MediaItem>(item => "items" in item ? item.items : [item]);
 const shuffle = <T,>(items: T[]) => {
   const result = [...items];
   for (let i = result.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [result[i], result[j]] = [result[j], result[i]]; }
@@ -89,39 +91,52 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
     if (!active || loading.current) return;
     loading.current = true; setBusy(true);
     const epoch = generation.current;
+    const cacheEpoch = metadataCacheGeneration();
     let appended = false;
     await Promise.all(shuffle(chosen).map(async plugin => {
       const id = plugin.meta.id;
       let state = pages.current.get(id);
       if (state?.done) return [];
+      const showSnapshot = (saved: HomePage) => {
+        if (epoch !== generation.current || cacheEpoch !== metadataCacheGeneration()) return;
+        const item = homeItems(saved)[0];
+        if (item) setSnapshot(old => old ?? { plugin, item });
+      };
+      const clearSnapshot = () => setSnapshot(old => old?.plugin.meta.id === id ? null : old);
       try {
         if (!state) {
           const method = plugin.methods.includes("feed.list") ? "feed.list" : plugin.methods.includes("home.getSections") ? "home.getSections" : "catalog.list";
           const args: Record<string, unknown> = {};
           if (method === "catalog.list") {
+            const saved = await contentSnapshot<Page<MediaItem>>(plugin, method, 'home').catch(() => null);
+            if (epoch !== generation.current) return [];
+            if (saved) showSnapshot(saved);
             const categories = await request.read<Category[]>(plugin, "catalog.getCategories", {});
+            if (epoch !== generation.current) return [];
             const category = shuffle(categories)[0];
             args.categoryId = category?.children?.[0]?.id || category?.id;
-            if (!args.categoryId) { if (epoch === generation.current) pages.current.set(id, { method, args, done: true, seen: new Set() }); return []; }
+            if (!args.categoryId) {
+              pages.current.set(id, { method, args, done: true, seen: new Set() });
+              clearSnapshot();
+              return [];
+            }
           }
           state = { method, args, done: false, seen: new Set() };
         }
         if (epoch !== generation.current) return [];
         const method = state.method;
-        const result = await request.read<Page<MediaItem> | Page<Section>>(plugin, method,
-          { ...state.args, cursor: state.cursor, limit: 20 }, false, !state.cursor ? saved => {
-            if (epoch !== generation.current) return;
-            const item = method === "home.getSections" ? (saved as Page<Section>).items.find(section => section.items.length)?.items[0]
-              : (saved as Page<MediaItem>).items[0];
-            if (item) setSnapshot(old => old ?? { plugin, item });
-          } : undefined);
+        const homeCatalog = method === "catalog.list" && !state.cursor;
+        const result = await request.read<HomePage>(plugin, method,
+          { ...state.args, cursor: state.cursor, limit: 20 }, false,
+          !state.cursor ? showSnapshot : undefined, homeCatalog ? 'home' : true);
         if (epoch !== generation.current) return [];
         if (state.cursor) state.seen.add(state.cursor);
         state.done = !result.next || state.seen.has(result.next);
         state.cursor = result.next || undefined;
         pages.current.set(id, state);
         setErrors(old => { const next = { ...old }; delete next[id]; return next; });
-        const items = state.method === "home.getSections" ? (result as Page<Section>).items.flatMap(s => s.items) : (result as Page<MediaItem>).items;
+        const items = homeItems(result);
+        if (!items.length) clearSnapshot();
         const added = shuffle(items).filter(item => {
           const key = JSON.stringify([id, item.id]);
           if (ids.current.has(key)) return false;
