@@ -34,7 +34,7 @@ mod source_health;
 mod updater;
 pub use distribution::{
     DocumentReader, ImportKind, ImportPreview, ImportReport, ImportSourceGroup, PluginOrigin,
-    PluginTransferFile, UpdateCheck,
+    PluginTransferFile, SubscriptionKind, UpdateCheck,
 };
 pub(crate) use distribution::{ImportInput, PreviewMode};
 pub use source_health::{AvailabilityChange, SourceCheck, SourceCheckUpdate, SourceTarget};

@@ -19,7 +19,7 @@ pub struct Subscription {
     pub name: String,
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<ImportKind>,
+    pub kind: Option<SubscriptionKind>,
 }
 impl From<SubscriptionPreview> for Subscription {
     fn from(preview: SubscriptionPreview) -> Self {
@@ -170,10 +170,7 @@ impl Updater {
     }
     pub(super) fn subscriptions_save(&self, mut previews: Vec<SubscriptionPreview>) -> Result<()> {
         for preview in &mut previews {
-            let mut url = url::Url::parse(&preview.location)
-                .map_err(|_| PluginError::invalid("订阅地址无效"))?;
-            url.set_fragment(None);
-            preview.location = url.to_string();
+            preview.location = preview.kind.canonical_location(&preview.location)?;
         }
         self.change(|s| {
             for preview in previews {
@@ -298,8 +295,10 @@ impl PluginManager {
     }
     pub async fn subscription_refresh(&self, id: &str, request_id: &str) -> Result<ImportPreview> {
         let subscription = self.updater.subscription_get(id)?;
-        let kind = match subscription.kind {
-            Some(kind) => kind,
+        let mode = match subscription.kind {
+            Some(kind) => kind
+                .import_kind()
+                .map_or(PreviewMode::Collection, PreviewMode::Source),
             None if self.list().await.into_iter().any(|plugin| {
                 plugin.origin.is_some_and(|origin| {
                     crate::tvbox::Origin::from_kind(&origin.kind).is_some()
@@ -314,12 +313,16 @@ impl PluginManager {
                 })
             }) =>
             {
-                ImportKind::TvBox
+                PreviewMode::Source(ImportKind::TvBox)
             }
-            None => ImportKind::Hpp,
+            None => PreviewMode::Source(ImportKind::Hpp),
         };
-        self.preview_import(kind, vec![subscription.location], request_id)
-            .await
+        self.preview_input(
+            mode,
+            ImportInput::Locations(vec![subscription.location]),
+            request_id,
+        )
+        .await
     }
     pub(super) async fn capture_updates(&self, candidates: &[Candidate]) -> Result<()> {
         if candidates.is_empty() {
@@ -501,6 +504,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn collection_subscription_deduplicates_github_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let updater = Updater::open(dir.path().into()).unwrap();
+        let github = "https://github.com/Example/free-tv-plugins/";
+        let raw = "https://raw.githubusercontent.com/Example/free-tv-plugins/HEAD/collection.json";
+        let preview = |location| {
+            serde_json::from_value(json!({
+                "location":location,"name":"Fixture collection","description":"","kind":"collection"
+            }))
+            .unwrap()
+        };
+        updater.subscriptions_save(vec![preview(github)]).unwrap();
+        let first = updater.state();
+        let first_id = &first.subscriptions[0].id;
+        updater.subscriptions_save(vec![preview(raw)]).unwrap();
+        let saved = updater.state();
+        assert_eq!(saved.subscriptions.len(), 1);
+        assert_eq!(saved.subscriptions[0].id, *first_id);
+        assert_eq!(saved.subscriptions[0].location, raw);
+    }
+
+    #[test]
     fn preferences_subscriptions_and_per_plugin_address_cooldowns_persist() {
         let dir = tempfile::tempdir().unwrap();
         let updater = Updater::open(dir.path().into()).unwrap();
@@ -537,7 +562,7 @@ mod tests {
                 location: "https://list.example/index.json#fragment".into(),
                 name: "虚构列表".into(),
                 description: "test".into(),
-                kind: ImportKind::Hpp,
+                kind: SubscriptionKind::Hpp,
             }])
             .unwrap();
         drop(updater);

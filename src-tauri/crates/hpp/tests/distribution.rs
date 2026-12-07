@@ -2219,3 +2219,127 @@ async fn update_url_precedes_manifest_identity_mismatch_and_download_cancellatio
     assert_eq!(manager.list().await.len(), 1);
     server.abort();
 }
+
+#[tokio::test]
+async fn collection_subscription_refreshes_new_and_newer_items() {
+    use hghub_hpp::ipc::dispatch;
+
+    let (base, state, server) = server().await;
+    let location = format!("{base}/collection");
+    let child_url = format!("{base}/child");
+    let list = |version| json!({"plugins":[{"id":"fixture.source","name":"Example","version":version,"url":"plugin.js"}]});
+    state.lock().unwrap().files.extend([
+        (
+            "/collection".into(),
+            collection(json!([{"type":"hpp","url":"child"}])),
+        ),
+        ("/child".into(), list("1.0.0").to_string()),
+        ("/plugin.js".into(), code("1.0.0")),
+    ]);
+    let data = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(data.path().into(), Some(false)).unwrap());
+    let preview = collection_preview(&manager, &location, "collection-subscription")
+        .await
+        .unwrap();
+    assert_eq!(
+        preview["subscriptions"],
+        json!([{"location":location,"kind":"collection","name":"Fixture collection","description":""}])
+    );
+    let saved = dispatch(
+        &manager,
+        "subscriptions.save".into(),
+        json!({"token":preview["token"],"location":location}),
+    )
+    .await
+    .unwrap();
+    let id = saved["subscriptions"][0]["id"].clone();
+    let installed = dispatch(
+        &manager,
+        "distribution.apply".into(),
+        json!({"token":preview["token"],"selected":[preview["items"][0]["key"]],"requestId":"install-collection-item"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        installed["items"][0]["plugin"]["origin"]["manifest"],
+        child_url
+    );
+    drop(manager);
+
+    let manager = Arc::new(PluginManager::with_mode(data.path().into(), Some(false)).unwrap());
+    let saved = dispatch(&manager, "updates.state".into(), json!({}))
+        .await
+        .unwrap();
+    assert_eq!(saved["subscriptions"][0]["id"], id);
+    assert_eq!(saved["subscriptions"][0]["kind"], "collection");
+    let extras: Vec<_> = (0..500)
+        .map(|index| {
+            json!({"id":format!("fixture.extra{index}"),"name":"Extra","version":"1.0.0","url":"plugin.js"})
+        })
+        .collect();
+    let mut child = list("1.1.0");
+    child["plugins"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"fixture.new","name":"New","version":"1.0.0","url":"new.js"}));
+    state.lock().unwrap().files.extend([
+        (
+            "/collection".into(),
+            collection(json!([{"type":"hpp","url":"child"},{"type":"hpp","url":"extras"}])),
+        ),
+        ("/child".into(), child.to_string()),
+        ("/extras".into(), json!({"plugins":extras}).to_string()),
+        ("/plugin.js".into(), code("1.1.0")),
+    ]);
+
+    let refreshed = dispatch(
+        &manager,
+        "subscriptions.refresh".into(),
+        json!({"id":id,"requestId":"refresh-collection"}),
+    )
+    .await
+    .unwrap();
+    let items = refreshed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 502);
+    assert!(items.iter().all(|item| item["error"].is_null()));
+    let existing = items
+        .iter()
+        .find(|item| item["id"] == "fixture.source")
+        .unwrap();
+    let added = items
+        .iter()
+        .find(|item| item["id"] == "fixture.new")
+        .unwrap();
+    assert_eq!(existing["version"], "1.1.0");
+    assert_eq!(existing["installedVersion"], "1.0.0");
+    assert!(added["installedVersion"].is_null());
+
+    state
+        .lock()
+        .unwrap()
+        .files
+        .insert("/collection".into(), child.to_string());
+    let wrong_format = dispatch(
+        &manager,
+        "subscriptions.refresh".into(),
+        json!({"id":id,"requestId":"refresh-wrong-format"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        wrong_format["items"][0]["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(wrong_format["subscriptions"], json!([]));
+
+    let update = dispatch(
+        &manager,
+        "updates.check".into(),
+        json!({"ids":["fixture.source"],"requestId":"check-collection-child"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(update["preview"]["items"][0]["id"], "fixture.source");
+    assert_eq!(update["preview"]["items"][0]["version"], "1.1.0");
+    server.abort();
+}

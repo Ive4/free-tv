@@ -173,12 +173,56 @@ pub struct ImportPreview {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<ImportSourceGroup>,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubscriptionKind {
+    Hpp,
+    TvBox,
+    Kazumi,
+    Miru,
+    Collection,
+}
+
+impl From<ImportKind> for SubscriptionKind {
+    fn from(kind: ImportKind) -> Self {
+        match kind {
+            ImportKind::Hpp => Self::Hpp,
+            ImportKind::TvBox => Self::TvBox,
+            ImportKind::Kazumi => Self::Kazumi,
+            ImportKind::Miru => Self::Miru,
+        }
+    }
+}
+
+impl SubscriptionKind {
+    pub(super) fn import_kind(self) -> Option<ImportKind> {
+        match self {
+            Self::Hpp => Some(ImportKind::Hpp),
+            Self::TvBox => Some(ImportKind::TvBox),
+            Self::Kazumi => Some(ImportKind::Kazumi),
+            Self::Miru => Some(ImportKind::Miru),
+            Self::Collection => None,
+        }
+    }
+
+    pub(super) fn canonical_location(self, location: &str) -> Result<String> {
+        if self == Self::Collection {
+            if let Some(url) = collection::github_collection_url(location) {
+                return Ok(url);
+            }
+        }
+        let mut url = Url::parse(location).map_err(|_| PluginError::invalid("订阅地址无效"))?;
+        url.set_fragment(None);
+        Ok(url.into())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SubscriptionPreview {
     pub location: String,
     pub name: String,
     pub description: String,
-    pub kind: ImportKind,
+    pub kind: SubscriptionKind,
 }
 #[derive(Serialize)]
 pub struct ImportOutcome {
@@ -1493,7 +1537,7 @@ impl PluginManager {
         let mut name = "读取预览".to_owned();
         let mut description = String::new();
         let mut items = vec![];
-        let mut subscriptions = vec![];
+        let mut subscriptions: Vec<SubscriptionPreview> = vec![];
         let mut groups = vec![];
         let mut staged_bytes = 0;
         let single = locations.len() == 1;
@@ -1508,6 +1552,20 @@ impl PluginManager {
             }
             let result = match self.load_preview_document(&location, mode, pasted, &op.cancel).await {
                 Ok((document, DetectedImport::Collection(manifest))) => {
+                    let kind = SubscriptionKind::Collection;
+                    let location = kind.canonical_location(&location)?;
+                    if subscriptions
+                        .iter()
+                        .any(|sub| sub.kind == kind && sub.location == location)
+                    {
+                        continue;
+                    }
+                    subscriptions.push(SubscriptionPreview {
+                        location,
+                        name: manifest.name.clone(),
+                        description: String::new(),
+                        kind,
+                    });
                     if single {
                         name.clone_from(&manifest.name);
                     }
@@ -1547,7 +1605,7 @@ impl PluginManager {
                             location: location.clone(),
                             name: n.clone(),
                             description: d.clone(),
-                            kind,
+                            kind: kind.into(),
                         });
                     }
                     if single {
@@ -1633,7 +1691,13 @@ impl PluginManager {
                     preview
                         .subscriptions
                         .iter()
-                        .find(|s| &s.location == location)
+                        .find(|s| {
+                            &s.location == location
+                                || (s.kind == SubscriptionKind::Collection
+                                    && s.kind
+                                        .canonical_location(location)
+                                        .is_ok_and(|canonical| canonical == s.location))
+                        })
                         .cloned()
                         .ok_or_else(|| PluginError::invalid("只能保存当前预览中的远程来源"))
                 })
