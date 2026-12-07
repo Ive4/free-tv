@@ -21,6 +21,7 @@ import { testWatchExperience } from "./test-watch-experience.mjs";
 import { testFrontend } from "./test-frontend.mjs";
 import { testPreferences } from "./test-preferences.mjs";
 import { testSourceManagement } from "./test-source-management.mjs";
+import { testPluginCollection } from "./test-plugin-collection.mjs";
 import { testPluginSync } from "./test-plugin-sync.mjs";
 import { testAndroidTv, testDesktopRemoteNavigation, testPhoneRemote } from "./test-android-tv.mjs";
 
@@ -125,6 +126,8 @@ try {
     await testWatchExperience({ page, browser, dispatch, base, ui, root, output, report });
   } else if (process.argv.includes("--frontend")) {
     await testFrontend({ page, browser, dispatch, base, ui, root, output, report });
+  } else if (process.argv.includes("--collection-import")) {
+    await testPluginCollection({ page, dispatch, base, distributionFiles, report });
   } else if (process.argv.includes("--import-auto")) {
     await openPluginCenter(page);
     await importTab(page);

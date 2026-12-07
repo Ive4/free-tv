@@ -77,6 +77,7 @@ struct LocalConfiguration {
     configuration: Configuration,
     entries: BTreeMap<String, IndexEntry>,
     group_keys: BTreeMap<String, String>,
+    local_collections: BTreeSet<String>,
 }
 
 struct PreparedInstall {
@@ -422,6 +423,7 @@ impl LocalConfiguration {
                 },
             );
         }
+        let mut local_collections = BTreeSet::new();
         let subscriptions = manager
             .update_state()
             .subscriptions
@@ -433,13 +435,17 @@ impl LocalConfiguration {
                     subscription_url(&subscription.location)?
                 }
                 .to_string();
-                let kind = subscription.kind.unwrap_or_else(|| {
-                    if legacy_tvbox_lists.contains(&location) {
-                        ImportKind::TvBox
-                    } else {
-                        ImportKind::Hpp
-                    }
-                });
+                let kind = match subscription.kind {
+                    Some(kind) => match kind.import_kind() {
+                        Some(kind) => kind,
+                        None => {
+                            local_collections.insert(location);
+                            return None;
+                        }
+                    },
+                    None if legacy_tvbox_lists.contains(&location) => ImportKind::TvBox,
+                    None => ImportKind::Hpp,
+                };
                 Some(RemoteSource { location, kind })
             })
             .collect();
@@ -467,6 +473,7 @@ impl LocalConfiguration {
             },
             entries,
             group_keys,
+            local_collections,
         }
     }
 
@@ -508,7 +515,13 @@ impl LocalConfiguration {
                 )
             })
             .collect();
-        let state = serde_json::to_vec(&(&self.configuration, &self.group_keys, entries)).unwrap();
+        let state = serde_json::to_vec(&(
+            &self.configuration,
+            &self.group_keys,
+            &self.local_collections,
+            entries,
+        ))
+        .unwrap();
         Sha256::digest(state).into()
     }
 
@@ -597,6 +610,9 @@ impl LocalConfiguration {
             .map(|sub| (sub.location.as_str(), sub.kind))
             .collect();
         for sub in &remote.subscriptions {
+            if self.local_collections.contains(&sub.location) {
+                continue;
+            }
             match existing.get(sub.location.as_str()) {
                 Some(kind) if *kind == sub.kind => continue,
                 Some(_) => changes.updated_subscriptions.push(sub.location.clone()),
@@ -606,7 +622,7 @@ impl LocalConfiguration {
             let url = url::Url::parse(&sub.location).unwrap();
             changes.subscriptions.push(SubscriptionPreview {
                 location: sub.location.clone(),
-                kind: sub.kind,
+                kind: sub.kind.into(),
                 name: url.host_str().unwrap().into(),
                 description: String::new(),
             });
@@ -1052,5 +1068,65 @@ impl PluginManager {
             _ => return Err(PluginError::new("UNSUPPORTED", "未知插件同步操作")),
         }
         Ok(Value::Null)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn collection_v3_capture_excludes_aggregate_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let ordinary_url = "https://source.example/ordinary.json";
+        let child_url = "https://source.example/child.json";
+        std::fs::write(
+            dir.path().join("updates.json"),
+            json!({"subscriptions":[
+                {"id":"ordinary","location":ordinary_url,"name":"Ordinary","description":"","kind":"hpp"},
+                {"id":"collection","location":"https://source.example/collection.json",
+                 "name":"Collection","description":"","kind":"collection"}
+            ]}).to_string(),
+        )
+        .unwrap();
+        let manager = PluginManager::with_mode(dir.path().into(), Some(false)).unwrap();
+        let code = include_str!("../tests/fixtures/synthetic.js");
+        let meta = crate::runtime::inspect(code).unwrap();
+        manager
+            .install_code_locked(
+                code.into(),
+                meta,
+                Some(child_url.into()),
+                Some(PluginOrigin {
+                    kind: "hpp".into(),
+                    location: "https://source.example/plugin.js".into(),
+                    manifest: Some(child_url.into()),
+                    manifest_name: Some("Child".into()),
+                }),
+                false,
+                Some(false),
+                None,
+                false,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        let mut local = LocalConfiguration::capture(&manager, &[], true).await;
+        local.add_snapshots(&manager).unwrap();
+        let backup = serde_json::to_value(local.configuration).unwrap();
+        assert_eq!(backup["version"], 3);
+        assert_eq!(
+            backup["subscriptions"],
+            json!([{"location":ordinary_url,"kind":"hpp"}])
+        );
+        assert_eq!(
+            backup["plugins"]["fixture.source"]["source"]["location"],
+            child_url
+        );
+        assert_eq!(
+            backup["plugins"]["fixture.source"]["snapshot"]["origin"]["manifest"],
+            child_url
+        );
     }
 }

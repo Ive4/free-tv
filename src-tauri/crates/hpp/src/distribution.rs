@@ -1,9 +1,11 @@
 //! Distribution is a host operation. Downloads never inherit a plugin's credentials.
 use super::*;
+use super::distribution_collection::{self as collection, CollectionInclude, CollectionManifest};
 use crate::{kazumi, miru, tvbox};
 use crate::disk_cache::{Entry as CacheEntry, Kind as CacheKind, Metadata as CacheMetadata};
 use reqwest::{header::HeaderMap, Method, StatusCode};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -24,7 +26,14 @@ pub(crate) enum ImportInput {
     Content(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreviewMode {
+    Auto,
+    Source(ImportKind),
+    Collection,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ImportKind {
     Hpp,
@@ -142,6 +151,16 @@ pub struct ImportItem {
     pub error: Option<PluginError>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<ImportKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matches_installed_origin: Option<bool>,
+}
+#[derive(Clone, Serialize)]
+pub struct ImportSourceGroup {
+    pub id: String,
+    pub name: String,
+    pub location: String,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,13 +171,62 @@ pub struct ImportPreview {
     pub items: Vec<ImportItem>,
     pub updates_only: bool,
     pub subscriptions: Vec<SubscriptionPreview>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ImportSourceGroup>,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubscriptionKind {
+    Hpp,
+    TvBox,
+    Kazumi,
+    Miru,
+    Collection,
+}
+
+impl From<ImportKind> for SubscriptionKind {
+    fn from(kind: ImportKind) -> Self {
+        match kind {
+            ImportKind::Hpp => Self::Hpp,
+            ImportKind::TvBox => Self::TvBox,
+            ImportKind::Kazumi => Self::Kazumi,
+            ImportKind::Miru => Self::Miru,
+        }
+    }
+}
+
+impl SubscriptionKind {
+    pub(super) fn import_kind(self) -> Option<ImportKind> {
+        match self {
+            Self::Hpp => Some(ImportKind::Hpp),
+            Self::TvBox => Some(ImportKind::TvBox),
+            Self::Kazumi => Some(ImportKind::Kazumi),
+            Self::Miru => Some(ImportKind::Miru),
+            Self::Collection => None,
+        }
+    }
+
+    pub(super) fn canonical_location(self, location: &str) -> Result<String> {
+        let mut url = Url::parse(location).map_err(|_| PluginError::invalid("订阅地址无效"))?;
+        if self == Self::Collection {
+            if let Some(raw) = collection::github_collection_url(location) {
+                return Ok(raw);
+            }
+            if let Some(canonical) = collection::canonical_raw_collection_url(&url) {
+                url = canonical;
+            }
+        }
+        url.set_fragment(None);
+        Ok(url.into())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SubscriptionPreview {
     pub location: String,
     pub name: String,
     pub description: String,
-    pub kind: ImportKind,
+    pub kind: SubscriptionKind,
 }
 #[derive(Serialize)]
 pub struct ImportOutcome {
@@ -287,6 +355,7 @@ impl Distribution {
         items: Vec<Candidate>,
         updates_only: bool,
         subscriptions: Vec<SubscriptionPreview>,
+        groups: Vec<ImportSourceGroup>,
     ) -> ImportPreview {
         let preview_items = items.iter().map(|c| c.info.clone()).collect();
         let token = self.stage_pending(items, updates_only, subscriptions.clone());
@@ -297,6 +366,7 @@ impl Distribution {
             items: preview_items,
             updates_only,
             subscriptions,
+            groups,
         }
     }
     fn stage_pending(
@@ -371,23 +441,31 @@ fn kazumi_share(value: &str) -> bool {
         .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case(kazumi::KIND))
 }
 
-fn detect_kind(text: &str) -> Result<ImportKind> {
-    let text = text.trim_start();
+enum DetectedImport {
+    Source(ImportKind),
+    Collection(CollectionManifest),
+}
+
+fn detect_document(document: &Document) -> Result<DetectedImport> {
+    let text = document.text.trim_start();
     if kazumi_share(text) {
-        return Ok(ImportKind::Kazumi);
+        return Ok(DetectedImport::Source(ImportKind::Kazumi));
     }
     if miru::has_header(text) {
-        return Ok(ImportKind::Miru);
+        return Ok(DetectedImport::Source(ImportKind::Miru));
     }
     if text.starts_with('<') || text.is_empty() {
         return Err(PluginError::invalid("未识别到可导入的内容，请检查地址是否指向插件或配置文件"));
     }
     if !text.starts_with(['{', '[']) {
         // The normal HPP metadata reader verifies module exports and limits.
-        return Ok(ImportKind::Hpp);
+        return Ok(DetectedImport::Source(ImportKind::Hpp));
     }
     let value: Value = serde_json::from_str(text)
         .map_err(|error| PluginError::invalid(format!("读取失败，JSON 格式有误：{error}")))?;
+    if value["format"] == collection::FORMAT {
+        return collection::parse_collection(value, document.byte_len).map(DetectedImport::Collection);
+    }
     let mut kinds = Vec::new();
     if value["plugins"].is_array() {
         kinds.push(ImportKind::Hpp);
@@ -406,9 +484,58 @@ fn detect_kind(text: &str) -> Result<ImportKind> {
         kinds.push(ImportKind::Kazumi);
     }
     match kinds.as_slice() {
-        [kind] => Ok(*kind),
+        [kind] => Ok(DetectedImport::Source(*kind)),
         [] => Err(PluginError::invalid("无法识别来源类型，请检查内容，或选择已知的类型重新读取")),
         _ => Err(PluginError::invalid("内容符合多种格式，请手动选择来源类型后重新读取")),
+    }
+}
+
+fn document_http_error(status: Value) -> PluginError {
+    let mut error = PluginError::new("NETWORK", format!("下载失败：HTTP {status}"));
+    error.details = Some(json!({"status":status}));
+    error
+}
+
+fn failed_candidate(location: String, kind: Option<ImportKind>, error: PluginError) -> Candidate {
+    Candidate {
+        info: ImportItem {
+            key: uuid::Uuid::new_v4().to_string(),
+            id: String::new(),
+            name: location.clone(),
+            description: String::new(),
+            version: String::new(),
+            source: location.clone(),
+            installed_version: None,
+            error: Some(error),
+            kind,
+            group_id: None,
+            matches_installed_origin: None,
+        },
+        origin: PluginOrigin { kind: "file".into(), location, manifest: None, manifest_name: None },
+        code: None,
+        expected: None,
+        revision: None,
+    }
+}
+
+fn bound_staged_code(candidates: &mut [Candidate], bytes: &mut usize, pasted: bool) {
+    for candidate in candidates {
+        let size = candidate.code.as_ref().map_or(0, String::len);
+        if size == 0 { continue; }
+        if *bytes + size <= 32 * JS_LIMIT {
+            *bytes += size;
+            continue;
+        }
+        let message = match transfer_kind(&candidate.origin) {
+            ImportKind::TvBox => Some("导入预览已满，请单独导入 TVBox 配置"),
+            ImportKind::Kazumi => Some("导入预览已满，请分批导入 Kazumi 规则"),
+            ImportKind::Miru if pasted => Some("导入预览已满，请分批导入 Miru 扩展"),
+            _ => None,
+        };
+        if let Some(message) = message {
+            candidate.info.error = Some(PluginError::invalid(message));
+        }
+        candidate.code = None;
     }
 }
 
@@ -663,7 +790,7 @@ impl PluginManager {
                 }
             }
             if !status.is_success() {
-                return Err(PluginError::new("NETWORK", format!("下载失败：HTTP {}", status.as_u16())));
+                return Err(document_http_error(json!(status.as_u16())));
             }
             let meta = if eligible && status == StatusCode::OK {
                 CacheMetadata::refreshed(response.headers(), None, kind)
@@ -715,10 +842,7 @@ impl PluginManager {
                 let response = network.fetch(Transfer::from_json(json!({"url":location,"responseType":"bytes","credentials":"omit","maxBytes":limit,"retry":0})), cancel.clone(), crate::network::HttpCacheMode::Bypass).await?;
                 let meta = response.json();
                 if meta["ok"] != true {
-                    return Err(PluginError::new(
-                        "NETWORK",
-                        format!("下载失败：HTTP {}", meta["status"]),
-                    ));
+                    return Err(document_http_error(meta["status"].clone()));
                 }
                 let bytes = response.field("data")
                     .ok_or_else(|| PluginError::internal("下载缺少内容"))?.bytes()?;
@@ -794,10 +918,132 @@ impl PluginManager {
             .pop_if_empty().push("index.json");
         let result = self.load_document(index.as_str(), Some(ImportKind::Miru), cancel).await;
         match result {
-            Ok(index) if matches!(detect_kind(&index.text), Ok(ImportKind::Miru)) => Ok(index),
+            Ok(index) if matches!(detect_document(&index), Ok(DetectedImport::Source(ImportKind::Miru))) => Ok(index),
             Err(error) if error.code == "CANCELLED" || kind == Some(ImportKind::Miru) => Err(error),
             _ => Ok(document),
         }
+    }
+    async fn load_repository_collection(
+        &self,
+        repository_url: &str,
+        manifest_url: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(String, Document)> {
+        match self.load_document(manifest_url, None, cancel).await {
+            Ok(document) => Ok((manifest_url.into(), document)),
+            Err(error) if error.details.as_ref().is_some_and(|details| details["status"] == 404) => {
+                let document = self.load_import_document(repository_url, None, cancel).await?;
+                Ok((repository_url.into(), document))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn document_candidates(
+        &self,
+        location: &str,
+        document: Document,
+        kind: ImportKind,
+        cancel: &CancellationToken,
+    ) -> Result<(String, String, Vec<Candidate>, bool)> {
+        if document.byte_len > kind.document_limit() {
+            return Err(PluginError::invalid(format!(
+                "{}超过 {} MiB", kind.label(), kind.document_limit() / (1024 * 1024)
+            )));
+        }
+        let list = import_list(&document.text, kind)?;
+        let subscribable = remote(location) && list.is_some();
+        let (name, description, candidates) = self.candidates(location, document, list, cancel).await?;
+        Ok((name, description, candidates, subscribable))
+    }
+
+    async fn collection_candidates(
+        &self,
+        document: &Document,
+        manifest: CollectionManifest,
+        remaining_entries: usize,
+        staged_bytes: &mut usize,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<ImportSourceGroup>, Vec<Candidate>)> {
+        let mut groups = Vec::new();
+        let mut items = Vec::new();
+        let mut seen_sources = HashSet::new();
+        let github_base = Url::parse(&document.final_location)
+            .ok()
+            .as_ref()
+            .and_then(collection::canonical_raw_collection_url);
+        let base = github_base
+            .as_ref()
+            .map_or(document.final_location.as_str(), Url::as_str);
+        let over_limit = || PluginError::invalid("本次导入超过 2000 个条目，请拆分聚合清单");
+        for source in manifest.sources {
+            if cancel.is_cancelled() { return Err(PluginError::cancelled()); }
+            let mut address = source.url.clone();
+            let mut kind = None;
+            let result: Result<_> = async {
+                let source_kind = serde_json::from_value::<ImportKind>(json!(&source.kind))
+                    .map_err(|_| PluginError::new("UNSUPPORTED", format!("不支持聚合来源类型 {}", source.kind)))?;
+                kind = Some(source_kind);
+                address = collection::collection_source_url(base, &source.url, self.strict == Some(false))?;
+                let mut canonical = Url::parse(&address).expect("validated collection source URL");
+                canonical.set_fragment(None);
+                if !seen_sources.insert((source_kind, canonical)) {
+                    return Err(PluginError::invalid("聚合清单包含重复的来源"));
+                }
+                if matches!(source.include, CollectionInclude::Invalid) {
+                    return Err(PluginError::invalid("include 需要非空插件 ID 数组"));
+                }
+                let child = self.load_import_document(&address, kind, cancel).await?;
+                collection::collection_source_url(&address, &child.final_location, self.strict == Some(false))?;
+                let (mut name, _, candidates, _) = self.document_candidates(&address, child, source_kind, cancel).await?;
+                if let [candidate] = candidates.as_slice() {
+                    if candidate.origin.manifest.is_none() {
+                        name.clone_from(&candidate.info.name);
+                    }
+                }
+                Ok((name, candidates, source.include))
+            }.await;
+            let (name, mut candidates, include) = match result {
+                Ok(result) => result,
+                Err(error) if error.code == "CANCELLED" => return Err(error),
+                Err(error) => (
+                    address.clone(),
+                    vec![failed_candidate(address.clone(), kind, error)],
+                    CollectionInclude::All,
+                ),
+            };
+            let remaining = remaining_entries.saturating_sub(items.len());
+            if let CollectionInclude::Ids(include) = include {
+                let mut missing_ids: HashSet<&str> = include.iter().map(String::as_str).collect();
+                candidates.retain(|row| missing_ids.contains(row.info.id.as_str()));
+                for candidate in &candidates {
+                    missing_ids.remove(candidate.info.id.as_str());
+                }
+                if candidates.len() + missing_ids.len() > remaining {
+                    return Err(over_limit());
+                }
+                for id in include.iter().filter(|id| missing_ids.remove(id.as_str())) {
+                    let mut missing = failed_candidate(
+                        address.clone(),
+                        kind,
+                        PluginError::new("NOT_FOUND", format!("来源未提供插件 {id}")),
+                    );
+                    missing.info.name = id.clone();
+                    missing.info.id = id.clone();
+                    candidates.push(missing);
+                }
+            } else if candidates.len() > remaining {
+                return Err(over_limit());
+            }
+            bound_staged_code(&mut candidates, staged_bytes, false);
+            let id = uuid::Uuid::new_v4().to_string();
+            for row in &mut candidates {
+                row.info.group_id = Some(id.clone());
+            }
+            groups.push(ImportSourceGroup { id, name, location: address });
+            items.extend(candidates);
+        }
+        Ok((groups, items))
     }
     async fn candidates(
         &self,
@@ -892,6 +1138,8 @@ impl PluginManager {
                         error,
                         installed_version,
                         kind: Some(kind),
+                        group_id: None,
+                        matches_installed_origin: None,
                     },
                     origin: PluginOrigin {
                         kind: if kind == ImportKind::Miru { miru::KIND } else { "manifest" }.into(),
@@ -924,6 +1172,8 @@ impl PluginManager {
                     installed_version,
                     error: None,
                     kind: Some(if miru { ImportKind::Miru } else { ImportKind::Hpp }),
+                    group_id: None,
+                    matches_installed_origin: None,
                 },
                 origin: PluginOrigin {
                     kind: if miru { miru::KIND } else if remote(location) { "url" } else if location == PASTED_CONTENT { "paste" } else { "file" }.into(),
@@ -988,6 +1238,8 @@ impl PluginManager {
                     installed_version: None,
                     error: None,
                     kind: Some(ImportKind::TvBox),
+                    group_id: None,
+                    matches_installed_origin: None,
                 },
                 origin: PluginOrigin {
                     kind: tvbox::Origin::Feed.kind().into(),
@@ -1089,6 +1341,8 @@ impl PluginManager {
                     installed_version: None,
                     error: None,
                     kind: Some(ImportKind::Kazumi),
+                    group_id: None,
+                    matches_installed_origin: None,
                 },
                 origin: PluginOrigin {
                     kind: kazumi::KIND.into(),
@@ -1274,6 +1528,8 @@ impl PluginManager {
                     installed_version,
                     error: None,
                     kind: Some(transfer_kind(&origin)),
+                    group_id: None,
+                    matches_installed_origin: None,
                 },
                 origin,
                 code: Some(code),
@@ -1281,7 +1537,7 @@ impl PluginManager {
                 revision,
             });
         }
-        Ok(move || self.distribution.stage("手机插件".into(), String::new(), items, false, vec![]))
+        Ok(move || self.distribution.stage("手机插件".into(), String::new(), items, false, vec![], vec![]))
     }
 
     pub async fn preview_import(
@@ -1290,7 +1546,7 @@ impl PluginManager {
         locations: Vec<String>,
         request_id: &str,
     ) -> Result<ImportPreview> {
-        self.preview_input(Some(kind), ImportInput::Locations(locations), request_id).await
+        self.preview_input(PreviewMode::Source(kind), ImportInput::Locations(locations), request_id).await
     }
 
     pub(super) async fn sync_candidates(
@@ -1308,9 +1564,57 @@ impl PluginManager {
         Ok(candidates)
     }
 
+    async fn load_preview_document(
+        &self,
+        location: &str,
+        mut mode: PreviewMode,
+        pasted: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(Document, DetectedImport)> {
+        let kind = match mode {
+            PreviewMode::Source(kind) => Some(kind),
+            _ => None,
+        };
+        let loopback = self.strict == Some(false);
+        let document = if pasted {
+            if location.len() > kind.map_or(TVBOX_LIMIT, ImportKind::document_limit) {
+                return Err(PluginError::invalid("粘贴的内容超过读取大小上限"));
+            }
+            Document {
+                text: location.trim().trim_start_matches('\u{feff}').into(),
+                byte_len: location.len(),
+                final_location: PASTED_CONTENT.into(),
+            }
+        } else if mode == PreviewMode::Collection {
+            collection::collection_source_url(location, location, loopback)?;
+            self.load_document(location, None, cancel).await?
+        } else if let Some(manifest_url) = (mode == PreviewMode::Auto)
+            .then(|| collection::github_collection_url(location)).flatten()
+        {
+            let (loaded_from, document) = self.load_repository_collection(location, &manifest_url, cancel).await?;
+            if loaded_from == manifest_url {
+                mode = PreviewMode::Collection;
+            }
+            document
+        } else {
+            self.load_import_document(location, kind, cancel).await?
+        };
+        let detected = match kind {
+            Some(kind) => DetectedImport::Source(kind),
+            None => detect_document(&document)?,
+        };
+        if matches!(&detected, DetectedImport::Collection(_)) {
+            collection::collection_source_url(location, location, loopback)?;
+            collection::collection_source_url(location, &document.final_location, loopback)?;
+        } else if mode == PreviewMode::Collection {
+            return Err(PluginError::invalid("来源地址未提供有效的聚合清单"));
+        }
+        Ok((document, detected))
+    }
+
     pub(crate) async fn preview_input(
         &self,
-        mode: Option<ImportKind>,
+        mode: PreviewMode,
         input: ImportInput,
         request_id: &str,
     ) -> Result<ImportPreview> {
@@ -1325,57 +1629,67 @@ impl PluginManager {
         let mut name = "读取预览".to_owned();
         let mut description = String::new();
         let mut items = vec![];
-        let mut subscriptions = vec![];
+        let mut subscriptions: Vec<SubscriptionPreview> = vec![];
+        let mut groups = vec![];
+        let mut staged_bytes = 0;
         let single = locations.len() == 1;
-        let entry_limit = mode.map_or(TVBOX_ENTRIES, ImportKind::entry_limit);
+        let requested_kind = match mode {
+            PreviewMode::Source(kind) => Some(kind),
+            _ => None,
+        };
+        let entry_limit = requested_kind.map_or(TVBOX_ENTRIES, ImportKind::entry_limit);
         for location in locations {
-            let result: Result<_> = async {
-                if op.cancel.is_cancelled() {
-                    return Err(PluginError::cancelled());
-                }
-                let document = if pasted {
-                    if location.len() > mode.map_or(TVBOX_LIMIT, ImportKind::document_limit) {
-                        return Err(PluginError::invalid("粘贴的内容超过读取大小上限"));
-                    }
-                    Document {
-                        text: location.trim().trim_start_matches('\u{feff}').into(),
-                        byte_len: location.len(),
-                        final_location: PASTED_CONTENT.into(),
-                    }
-                } else {
-                    self.load_import_document(&location, mode, &op.cancel).await?
-                };
-                let kind = match mode {
-                    Some(kind) => kind,
-                    None => detect_kind(&document.text)?,
-                };
-                if document.byte_len > kind.document_limit() {
-                    return Err(PluginError::invalid(format!(
-                        "{}超过 {} MiB", kind.label(), kind.document_limit() / (1024 * 1024)
-                    )));
-                }
-                let location = if pasted {
-                    match kind {
-                        ImportKind::Hpp | ImportKind::Miru => PASTED_CONTENT.into(),
-                        ImportKind::Kazumi => kazumi::PASTED.into(),
-                        ImportKind::TvBox => {
-                            let hash = format!("{:x}", Sha256::digest(document.text.as_bytes()));
-                            format!("{PASTED_CONTENT} · {}", &hash[..12])
-                        }
-                    }
-                } else if remote(&location) {
-                    location.clone()
-                } else {
-                    document.final_location.clone()
-                };
-                let list = import_list(&document.text, kind)?;
-                let subscribe = remote(&location) && list.is_some();
-                let (name, description, items) = self
-                    .candidates(&location, document, list, &op.cancel)
-                    .await?;
-                Ok((name, description, items, subscribe, kind))
+            if op.cancel.is_cancelled() {
+                return Err(PluginError::cancelled());
             }
-            .await;
+            let result = match self.load_preview_document(&location, mode, pasted, &op.cancel).await {
+                Ok((document, DetectedImport::Collection(manifest))) => {
+                    let kind = SubscriptionKind::Collection;
+                    let location = kind.canonical_location(&location)?;
+                    if subscriptions
+                        .iter()
+                        .any(|sub| sub.kind == kind && sub.location == location)
+                    {
+                        continue;
+                    }
+                    subscriptions.push(SubscriptionPreview {
+                        location,
+                        name: manifest.name.clone(),
+                        description: String::new(),
+                        kind,
+                    });
+                    if single {
+                        name.clone_from(&manifest.name);
+                    }
+                    let (mut source_groups, mut candidates) = self.collection_candidates(
+                        &document, manifest, entry_limit - items.len(), &mut staged_bytes, &op.cancel,
+                    ).await?;
+                    groups.append(&mut source_groups);
+                    items.append(&mut candidates);
+                    continue;
+                }
+                Ok((document, DetectedImport::Source(kind))) => async {
+                    let location = if pasted {
+                        match kind {
+                            ImportKind::Hpp | ImportKind::Miru => PASTED_CONTENT.into(),
+                            ImportKind::Kazumi => kazumi::PASTED.into(),
+                            ImportKind::TvBox => {
+                                let hash = format!("{:x}", Sha256::digest(document.text.as_bytes()));
+                                format!("{PASTED_CONTENT} · {}", &hash[..12])
+                            }
+                        }
+                    } else if remote(&location) {
+                        location.clone()
+                    } else {
+                        document.final_location.clone()
+                    };
+                    let (name, description, items, subscribe) = self
+                        .document_candidates(&location, document, kind, &op.cancel)
+                        .await?;
+                    Ok((name, description, items, subscribe, kind))
+                }.await,
+                Err(error) => Err(error),
+            };
             match result {
                 Ok((n, d, mut candidates, subscribe, kind)) => {
                     if subscribe {
@@ -1383,69 +1697,26 @@ impl PluginManager {
                             location: location.clone(),
                             name: n.clone(),
                             description: d.clone(),
-                            kind,
+                            kind: kind.into(),
                         });
                     }
                     if single {
                         name = n;
                         description = d;
                     }
-                    let mut bytes = items
-                        .iter()
-                        .map(|c: &Candidate| c.code.as_ref().map_or(0, String::len))
-                        .sum::<usize>();
-                    for candidate in &mut candidates {
-                        let size = candidate.code.as_ref().map_or(0, String::len);
-                        if size > 0 && bytes + size > 32 * JS_LIMIT {
-                            if tvbox::Origin::from_kind(&candidate.origin.kind).is_some() {
-                                candidate.info.error = Some(PluginError::invalid(
-                                    "导入预览已满，请单独导入 TVBox 配置",
-                                ));
-                            } else if candidate.origin.kind == kazumi::KIND {
-                                candidate.info.error = Some(PluginError::invalid(
-                                    "导入预览已满，请分批导入 Kazumi 规则",
-                                ));
-                            } else if candidate.origin.kind == miru::KIND && pasted {
-                                candidate.info.error = Some(PluginError::invalid("导入预览已满，请分批导入 Miru 扩展"));
-                            }
-                            candidate.code = None;
-                        } else {
-                            bytes += size;
-                        }
-                    }
+                    bound_staged_code(&mut candidates, &mut staged_bytes, pasted);
                     items.append(&mut candidates);
                 }
                 Err(e) if e.code == "CANCELLED" => return Err(e),
                 Err(e) => {
                     let location = if pasted {
                         PASTED_CONTENT.into()
-                    } else if kazumi_share(&location) || (mode == Some(ImportKind::Kazumi) && kazumi::is_paste(&location)) {
+                    } else if kazumi_share(&location) || (requested_kind == Some(ImportKind::Kazumi) && kazumi::is_paste(&location)) {
                         kazumi::PASTED.into()
                     } else {
                         location
                     };
-                    items.push(Candidate {
-                        info: ImportItem {
-                            key: uuid::Uuid::new_v4().to_string(),
-                            id: String::new(),
-                            name: location.clone(),
-                            description: String::new(),
-                            version: String::new(),
-                            source: location.clone(),
-                            installed_version: None,
-                            error: Some(e),
-                            kind: mode,
-                        },
-                        origin: PluginOrigin {
-                            kind: "file".into(),
-                            location,
-                            manifest: None,
-                            manifest_name: None,
-                        },
-                        code: None,
-                        expected: None,
-                        revision: None,
-                    })
+                    items.push(failed_candidate(location, requested_kind, e));
                 }
             }
             if items.len() > entry_limit {
@@ -1455,12 +1726,33 @@ impl PluginManager {
                 )));
             }
         }
+        if !groups.is_empty() {
+            let installed = self.plugins.read().await.clone();
+            for candidate in items.iter_mut().filter(|candidate| candidate.info.error.is_none()) {
+                if op.cancel.is_cancelled() {
+                    return Err(PluginError::cancelled());
+                }
+                let origin = &candidate.origin;
+                let address = origin.manifest.as_deref().unwrap_or(&origin.location);
+                let matches = if let Some(plugin) = installed.get(&candidate.info.id) {
+                    let plugin = plugin.lock().await;
+                    match &plugin.entry.origin {
+                        Some(saved) => transfer_kind(saved) == transfer_kind(origin)
+                            && saved.manifest.as_deref().unwrap_or(&saved.location) == address,
+                        None => plugin.entry.source.as_deref() == Some(address),
+                    }
+                } else {
+                    false
+                };
+                candidate.info.matches_installed_origin = Some(matches);
+            }
+        }
         if op.cancel.is_cancelled() {
             return Err(PluginError::cancelled());
         }
         Ok(self
             .distribution
-            .stage(name, description, items, false, subscriptions))
+            .stage(name, description, items, false, subscriptions, groups))
     }
     pub async fn subscription_save(
         &self,
@@ -1491,7 +1783,13 @@ impl PluginManager {
                     preview
                         .subscriptions
                         .iter()
-                        .find(|s| &s.location == location)
+                        .find(|s| {
+                            &s.location == location
+                                || (s.kind == SubscriptionKind::Collection
+                                    && s.kind
+                                        .canonical_location(location)
+                                        .is_ok_and(|canonical| canonical == s.location))
+                        })
                         .cloned()
                         .ok_or_else(|| PluginError::invalid("只能保存当前预览中的远程来源"))
                 })
@@ -1527,6 +1825,14 @@ impl PluginManager {
                     .any(|k| !pending.items.iter().any(|c| &c.info.key == k))
             {
                 return Err(PluginError::invalid("请选择有效的插件条目"));
+            }
+            if pending.items.iter().any(|candidate| candidate.info.group_id.is_some()) {
+                let mut ids = HashSet::new();
+                if pending.items.iter().filter(|candidate| {
+                    !candidate.info.id.is_empty() && selected.contains(&candidate.info.key)
+                }).any(|candidate| !ids.insert(&candidate.info.id)) {
+                    return Err(PluginError::invalid("同一个插件 ID 只能选择一个来源"));
+                }
             }
             staged.remove(token).unwrap()
         };
@@ -1788,6 +2094,8 @@ impl PluginManager {
                 installed_version: Some(entry.meta.version),
                 error: None,
                 kind: (next_origin.kind == miru::KIND).then_some(ImportKind::Miru),
+                group_id: None,
+                matches_installed_origin: None,
             },
             origin: if entry.meta.update_url.is_some() {
                 entry.origin.unwrap_or(next_origin)
@@ -1813,6 +2121,7 @@ impl PluginManager {
                 "选择要安装的更新。替换时会停止该插件的播放。".into(),
                 items,
                 true,
+                vec![],
                 vec![],
             ),
             statuses,
@@ -1945,6 +2254,108 @@ mod tests {
             assert_eq!(proxy_subscription_name(&response).as_deref(), expected, "{header}");
         }
         assert!(proxy_subscription_name(&json!({"ok": true, "headers": {}})).is_none());
+    }
+
+    #[tokio::test]
+    async fn collection_github_aliases_resolve_the_same_relative_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = PluginManager::with_mode(root.path().into(), Some(false)).unwrap();
+        let external = "https://Other.example/Mixed/Get.json";
+        let manifest = json!({
+            "format": "freetv-collection",
+            "version": 1,
+            "name": "Fixture",
+            "sources": [
+                {"type":"tvbox","url":"Sources/TVBox.json","include":[]},
+                {"type":"kazumi","url":"Sources/Kazumi.json","include":[]},
+                {"type":"hpp","url":external,"include":[]},
+            ]
+        });
+        for final_location in [
+            "https://raw.githubusercontent.com/Example/FreeTV/HEAD/collection.json",
+            "https://raw.githubusercontent.com/example/freetv/HEAD/collection.json",
+        ] {
+            let document = Document {
+                text: String::new(),
+                byte_len: 0,
+                final_location: final_location.into(),
+            };
+            let (groups, _) = manager
+                .collection_candidates(
+                    &document,
+                    collection::parse_collection(manifest.clone(), 0).unwrap(),
+                    10,
+                    &mut 0,
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            let locations: Vec<_> = groups.iter().map(|group| group.location.as_str()).collect();
+            assert_eq!(
+                locations,
+                [
+                    "https://raw.githubusercontent.com/example/freetv/HEAD/Sources/TVBox.json",
+                    "https://raw.githubusercontent.com/example/freetv/HEAD/Sources/Kazumi.json",
+                    external,
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn collection_github_probe_only_falls_back_on_404() {
+        use axum::{extract::State, routing::get, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let slow_started = Arc::new(Notify::new());
+        let router = Router::new()
+            .route("/repo", get(|State((hits, _)): State<(Arc<AtomicUsize>, Arc<Notify>)>| async move {
+                hits.fetch_add(1, Ordering::Relaxed);
+                "<!doctype html>"
+            }))
+            .route("/repo/index.json", get(|| async {
+                r#"[{"package":"fixture.miru","name":"Fixture","version":"1.0.0","type":"bangumi","url":"fixture.js"}]"#
+            }))
+            .route("/forbidden", get(|| async { StatusCode::FORBIDDEN }))
+            .route("/slow", get(|State((_, started)): State<(Arc<AtomicUsize>, Arc<Notify>)>| async move {
+                started.notify_one();
+                std::future::pending::<StatusCode>().await
+            }))
+            .with_state((hits.clone(), slow_started.clone()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let root = tempfile::tempdir().unwrap();
+        let manager = PluginManager::with_mode(root.path().into(), Some(false)).unwrap();
+        let repo = format!("{base}/repo");
+        let cancel = CancellationToken::new();
+
+        let forbidden = format!("{base}/forbidden");
+        let error = manager.load_repository_collection(&repo, &forbidden, &cancel).await.err().unwrap();
+        assert_eq!(error.code, "NETWORK");
+        assert_eq!(error.details.unwrap()["status"], 403);
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+
+        let slow = format!("{base}/slow");
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(manager.load_repository_collection(&repo, &slow, &cancel), async {
+                slow_started.notified().await;
+                cancel.cancel();
+            })
+        }).await.unwrap();
+        assert_eq!(result.err().unwrap().code, "CANCELLED");
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+
+        let (location, document) = manager.load_repository_collection(
+            &repo, &format!("{base}/missing"), &CancellationToken::new(),
+        ).await.unwrap();
+        assert_eq!(location, repo);
+        assert_eq!(document.final_location, format!("{repo}/index.json"));
+        assert!(matches!(detect_document(&document), Ok(DetectedImport::Source(ImportKind::Miru))));
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+        server.abort();
     }
 
     #[tokio::test]

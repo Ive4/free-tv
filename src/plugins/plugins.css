@@ -28,6 +28,9 @@
 .hpp-read-kind{display:flex;gap:9px;align-items:center;margin:12px 0;color:var(--p-mut)}
 .hpp-read-kind select{min-width:126px;min-height:36px}
 .hpp-distribution-buttons{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.hpp-distribution-location{display:flex;width:100%;gap:12px}.hpp-distribution-preview,.hpp-distribution-results{padding:22px;border:1px solid #8883;border-radius:14px;margin-top:20px}.hpp-distribution-items{max-height:360px;overflow:auto;margin:14px 0}.hpp-distribution-item{display:flex;gap:12px;align-items:flex-start;padding:14px 0;border-top:1px solid #8882}.hpp-distribution-item span{min-width:0;overflow-wrap:anywhere}.hpp-distribution-item small{display:block;opacity:.55;font-size:11px;line-height:1.8}.hpp-distribution-item input{margin-top:4px}.hpp-danger{color:var(--p-danger)}.hpp-distribution-results p{margin-top:8px}.hpp-plugin-footer>div{flex-wrap:wrap}
+.hpp-distribution-group{min-width:0;margin:0 0 12px;padding:0 12px;border:1px solid #8883;border-radius:10px}
+.hpp-distribution-group legend{padding:0 6px;font-weight:600;overflow-wrap:anywhere;max-width:100%}
+.hpp-distribution-group > small{display:block;overflow-wrap:anywhere;margin:0 0 8px}
 .hpp-import textarea{display:block;width:100%;height:150px;margin:15px 0 10px;padding:14px;background:#0003;border:1px solid #8883;border-radius:9px;color:inherit;font-family:monospace;resize:vertical}
 .hpp-check{display:flex;align-items:center;gap:7px;font-size:11px;opacity:.6}
 .hpp-page input[type=checkbox]{accent-color:var(--p-primary)}

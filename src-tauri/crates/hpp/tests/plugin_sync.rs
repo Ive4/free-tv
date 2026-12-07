@@ -8,7 +8,10 @@ use axum::{
 use hghub_hpp::{ipc::dispatch, PluginManager};
 use serde_json::{json, Value};
 use std::io::Read;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 
 const SOURCE: &str = include_str!("fixtures/synthetic.js");
 const FILE: &str = "/dav/hghub-plugin-config.json";
@@ -581,4 +584,159 @@ async fn webdav_previews_applies_and_keeps_private_and_unlisted_data_on_each_hos
     assert_eq!(subscriptions, vec![subscription, private_subscription]);
     assert_eq!(receiver.list().await.len(), 3);
     handle.abort();
+}
+
+#[tokio::test]
+async fn collection_survives_v3_overwrite() {
+    let remote = Remote::default();
+    let collection_root = Arc::new(AtomicBool::new(false));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new()
+        .route(
+            "/source/shared.json",
+            axum::routing::get({
+                let collection_root = collection_root.clone();
+                move || {
+                    let is_collection = collection_root.load(Ordering::Relaxed);
+                    async move {
+                        if is_collection {
+                            json!({"format":"freetv-collection","version":1,"name":"Fixture collection",
+                                   "sources":[{"type":"hpp","url":"list.json"}]})
+                        } else {
+                            json!({"plugins":[{"id":"fixture.a","name":"A","version":"1.0.0","url":"a.js"}]})
+                        }
+                        .to_string()
+                    }
+                }
+            }),
+        )
+        .fallback(serve)
+        .with_state(remote.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let [sender_dir, receiver_dir] = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let sender = Arc::new(PluginManager::with_mode(sender_dir.path().into(), Some(false)).unwrap());
+    let receiver =
+        Arc::new(PluginManager::with_mode(receiver_dir.path().into(), Some(false)).unwrap());
+    let location = format!("{base}/source/shared.json");
+    let mut connection = json!({
+        "url":format!("{base}/dav/"),"username":"dav","password":"fixture",
+        "backupPassword":"separate backup passphrase","order":[]
+    });
+
+    let preview = command(
+        &sender,
+        "distribution.preview",
+        json!({
+            "kind":"hpp","locations":[location],"requestId":"ordinary-preview"
+        }),
+    )
+    .await;
+    let state = command(
+        &sender,
+        "subscriptions.save",
+        json!({
+            "token":preview["token"],"location":location
+        }),
+    )
+    .await;
+    assert_eq!(state["subscriptions"][0]["kind"], "hpp");
+    let upload = command(&sender, "sync.upload.prepare", connection.clone()).await;
+    command(&sender, "sync.upload", json!({"token":upload["token"]})).await;
+    assert!(remote
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .0
+        .starts_with(b"HGHUBBK\x01"));
+
+    let before_collection = command(&receiver, "sync.download", connection.clone()).await;
+    assert_eq!(before_collection["subscriptions"], json!([location]));
+    collection_root.store(true, Ordering::Relaxed);
+    let preview = command(
+        &receiver,
+        "distribution.preview",
+        json!({
+            "kind":"auto","locations":[location],"requestId":"collection-preview"
+        }),
+    )
+    .await;
+    let state = command(
+        &receiver,
+        "subscriptions.save",
+        json!({
+            "token":preview["token"],"location":location
+        }),
+    )
+    .await;
+    let id = state["subscriptions"][0]["id"].clone();
+    let local_root = format!("{location}?device=local");
+    let preview = command(
+        &receiver,
+        "distribution.preview",
+        json!({
+            "kind":"auto","locations":[local_root],"requestId":"local-collection-preview"
+        }),
+    )
+    .await;
+    command(
+        &receiver,
+        "subscriptions.save",
+        json!({
+            "token":preview["token"],"location":local_root
+        }),
+    )
+    .await;
+
+    let stale = dispatch(
+        &receiver,
+        "sync.apply".into(),
+        json!({
+            "token":before_collection["token"],"order":[]
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(stale.code, "INVALID_ARGUMENT");
+    assert!(stale.message.contains("本机插件配置已变化"));
+    for mode in ["merge", "overwrite"] {
+        connection["mode"] = json!(mode);
+        let download = command(&receiver, "sync.download", connection.clone()).await;
+        assert_eq!(download["subscriptions"], json!([]));
+        assert_eq!(download["updatedSubscriptions"], json!([]));
+        assert_eq!(download["removedSubscriptions"], json!([]));
+        command(
+            &receiver,
+            "sync.apply",
+            json!({"token":download["token"],"order":[]}),
+        )
+        .await;
+        let state = command(&receiver, "updates.state", json!({})).await;
+        let same_address_subscriptions: Vec<_> = state["subscriptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|sub| sub["location"] == location)
+            .collect();
+        assert_eq!(same_address_subscriptions.len(), 1);
+        assert_eq!(same_address_subscriptions[0]["kind"], "collection");
+        assert_eq!(same_address_subscriptions[0]["id"], id);
+        assert!(state["subscriptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|sub| { sub["location"] == local_root && sub["kind"] == "collection" }));
+        let refreshed = command(
+            &receiver,
+            "subscriptions.refresh",
+            json!({
+                "id":id,"requestId":format!("refresh-{mode}")
+            }),
+        )
+        .await;
+        assert_eq!(refreshed["items"][0]["id"], "fixture.a");
+        assert!(refreshed["items"][0]["error"].is_null());
+    }
+    server.abort();
 }
