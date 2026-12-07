@@ -173,7 +173,7 @@ private final class TVDiscovery: NSObject, NetServiceDelegate {
         self.browser = browser
         browser.stateUpdateHandler = { [weak self] state in
             if case .failed(let error) = state { self?.finish(error.localizedDescription) }
-            if case .waiting(let error) = state { self?.finish("请在系统设置允许 HGhub 访问局域网。" + error.localizedDescription) }
+            if case .waiting(let error) = state { self?.finish("请在系统设置允许 FreeTV 访问局域网。" + error.localizedDescription) }
         }
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             self?.update(results)

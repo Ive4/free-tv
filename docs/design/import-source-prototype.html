@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HGhub · 读取来源原型</title>
+<title>FreeTV · 读取来源原型</title>
 <style>
   :root { color-scheme: dark; font: 14px/1.55 "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; color: #f4f3ef; background: #111112; --line: #38383b; --muted: #adadb0; }
   * { box-sizing: border-box; }
@@ -46,14 +46,14 @@
   @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } }
 </style>
 <main>
-  <header><strong>HGhub</strong><span>插件中心</span><small>交互原型 · 示例数据</small></header>
+  <header><strong>FreeTV</strong><span>插件中心</span><small>交互原型 · 示例数据</small></header>
   <h1>导入与订阅</h1>
   <div class="layout">
     <section class="panel" aria-label="读取来源">
       <label class="types">来源类型
         <select id="kind">
           <option value="auto">自动识别</option>
-          <option value="hpp">HGhub 插件</option>
+          <option value="hpp">FreeTV 插件</option>
           <option value="tvbox">TVBox 源</option>
           <option value="kazumi">Kazumi 源</option>
         </select>
@@ -91,7 +91,7 @@
 <style>.field[hidden] { display: none; }</style>
 <script>
   const $ = id => document.getElementById(id);
-  const names = { hpp: "HGhub 插件", tvbox: "TVBox 源", kazumi: "Kazumi 源" };
+  const names = { hpp: "FreeTV 插件", tvbox: "TVBox 源", kazumi: "Kazumi 源" };
   const hpp = { name: "精选插件列表", plugins: [{ id: "demo.studio", name: "青岚剧场", version: "1.0.0", url: "./studio.js" }] };
   const tvbox = { name: "家庭片库", sites: [{ key: "film", name: "山间放映", type: 1, api: "./vod" }, { key: "show", name: "北岸剧集", type: 0, api: "./series" }] };
   const rule = { name: "森屿影库", version: "1.0.0", baseURL: "https://example.invalid", searchURL: "/search?q=@keyword", searchList: "//li", searchName: "//a", searchResult: "//a", chapterResult: "//a" };
@@ -103,7 +103,7 @@
   ]);
   const examples = [
     ["TVBox 地址", "address", "https://example.invalid/library"],
-    ["HGhub 列表", "address", "https://example.invalid/plugins"],
+    ["FreeTV 列表", "address", "https://example.invalid/plugins"],
     ["Kazumi 分享链接", "address", share],
     ["粘贴插件代码", "content", 'export const meta = { id: "demo.echo", name: "回声放映", version: "1.0.0", protocol: 1 };\nexport default function (hg) { /* 演示代码 */ }'],
     ["无法识别的地址", "address", "https://example.invalid/unknown"],

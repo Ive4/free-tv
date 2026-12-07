@@ -2,9 +2,9 @@
 import PackageDescription
 
 let package = Package(
-    name: "huangguo-client",
+    name: "free-tv",
     platforms: [.iOS(.v15)],
-    products: [.library(name: "huangguo-client", type: .static, targets: ["HGhubRemote"])],
+    products: [.library(name: "free-tv", type: .static, targets: ["HGhubRemote"])],
     dependencies: [.package(name: "Tauri", path: "../.tauri/tauri-api")],
     targets: [
         .target(name: "HGhubRemote", dependencies: ["Tauri", "RemoteAsr"]),

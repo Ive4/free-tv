@@ -1,4 +1,4 @@
-//! HGhub Plugin Protocol host. No content providers or upstream-specific code.
+//! FreeTV Plugin Protocol host. No content providers or upstream-specific code.
 pub mod capabilities;
 mod content;
 mod disk_cache;

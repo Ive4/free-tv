@@ -19,11 +19,11 @@ for (const value of ['latest', 'v1.2', '1.02.3', '1.2.3-01', '1.2.3\n', '1.2.3/f
   assert.throws(() => compareVersions(value, '0.0.1'), /版本号/);
 }
 const controller = new AbortController();
-const release = (tag = 'v0.0.2') => ({ tag_name: tag, html_url: `https://github.com/Minireel/HGhub/releases/tag/${tag}`, draft: false, prerelease: false });
+const release = (tag = 'v0.0.2') => ({ tag_name: tag, html_url: `https://github.com/Ive4/free-tv/releases/tag/${tag}`, draft: false, prerelease: false });
 function respond(body, status = 200, headers = {}) {
   globalThis.fetch = async (url, options) => {
     calls++;
-    assert.equal(url, 'https://api.github.com/repos/Minireel/HGhub/releases/latest');
+    assert.equal(url, 'https://api.github.com/repos/Ive4/free-tv/releases/latest');
     assert.equal(options.credentials, 'omit');
     assert.equal(options.cache, 'no-store');
     assert.equal(options.signal, controller.signal);
@@ -44,6 +44,7 @@ for (const [body, status, headers, pattern] of [
   [{ ...release(), prerelease: true }, 200, {}, /发布信息无效/],
   [{ ...release(), draft: true }, 200, {}, /发布信息无效/],
   [{ ...release(), html_url: 'https://example.com/update' }, 200, {}, /发布链接无效/],
+  [{ ...release(), html_url: 'https://github.com/Minireel/HGhub/releases/tag/v0.0.2' }, 200, {}, /发布链接无效/],
   [{ ...release(), html_url: release('v9.0.0').html_url }, 200, {}, /发布链接无效/],
   [{}, 200, {}, /发布信息无效/],
 ]) { respond(body, status, headers); await assert.rejects(checkAppUpdate('0.0.1', controller.signal), pattern); }

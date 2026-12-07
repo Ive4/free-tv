@@ -1,4 +1,4 @@
-/* HGhub application surfaces: shared desktop and touch hierarchy. */
+/* FreeTV application surfaces: shared desktop and touch hierarchy. */
 .hpp-page [hidden]{display:none!important}
 .hpp-header{min-height:76px;padding:20px 24px 14px;border:0;flex-shrink:0}
 .hpp-header h1{font-size:25px;font-weight:750;letter-spacing:-.7px}

@@ -35,7 +35,7 @@ pub enum ImportKind {
 impl ImportKind {
     fn label(self) -> &'static str {
         match self {
-            Self::Hpp => "HGhub 插件",
+            Self::Hpp => "FreeTV 插件",
             Self::TvBox => "TVBox 配置",
             Self::Kazumi => kazumi::LABEL,
             Self::Miru => miru::LABEL,
@@ -432,7 +432,7 @@ fn import_list(text: &str, kind: ImportKind) -> Result<Option<ImportList>> {
         }));
     }
     let (name, field, max_bytes) = match kind {
-        ImportKind::Hpp => ("HGhub 插件列表", "plugins", MANIFEST_LIMIT),
+        ImportKind::Hpp => ("FreeTV 插件列表", "plugins", MANIFEST_LIMIT),
         ImportKind::TvBox => ("TVBox 配置", "sites", TVBOX_LIMIT),
         ImportKind::Kazumi => {
             let entries = kazumi::entries(text)?;

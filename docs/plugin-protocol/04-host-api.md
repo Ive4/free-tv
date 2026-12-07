@@ -147,7 +147,7 @@ interface HostEnv {
 - 插件**应当**用 `features` 与 `media` 做能力探测，而不是根据 `platform` 或 `app.version` 推断。
 - 媒体能力以当前播放路径的能力 API 探测为依据；编码名是编码家族，不保证该家族所有 profile、
   分辨率、码率或音视频组合均能播放，也不等同于实际样本解码验收。未探测或没有可靠支持结果时允许空列表，
-  不得默认宣称 H.264 或按操作系统名称猜测。HGhub 当前探测方式与保守范围见 [实现说明](IMPLEMENTATION.md#播放能力探测2026-11-16)。
+  不得默认宣称 H.264 或按操作系统名称猜测。FreeTV 当前探测方式与保守范围见 [实现说明](IMPLEMENTATION.md#播放能力探测2026-11-16)。
 - 点播、直播及解析器收到的 `params.codecs` 必须与该插件加载快照的 `hg.env.media.codecs` 一致，
   包括正常播放、预加载和刷新。宿主探测结果变化时重建运行时，不能原地修改已有只读快照。
 - 需要"设备号"的上游，请自行生成随机值并存入 `hg.storage`。
@@ -367,7 +367,7 @@ hg.webview.open(params: {
   Cookie 条件针对起始 origin 的当前主框架地址判定。完成时只提交该地址匹配的 Cookie，并按照 [§5.1](#51-宿主管理的网页登录会话) 在宿主保存。`open` 返回 `finalUrl`，插件随后使用同源账号接口确认登录态。页面 localStorage 不进入返回值。
 - 宿主确认 `doneWhen` 满足后完成登录。用户在完成前关闭视图时抛 `CANCELLED`，超时抛 `TIMEOUT`。
   打开期间暂停本次调用的剩余预算，`ctx.deadline` 动态为 `null`，关闭后按剩余预算恢复。用户离开、取消与应用挂起仍可结束该调用并关闭视图。
-- 同一插件同时至多一个网页视图。HGhub 只允许用户提交认证表单时从 `auth.submit` 打开，其他入口抛 `UNSUPPORTED`。窗口已打开时，同一插件的第二次打开请求抛 `RATE_LIMITED`。
+- 同一插件同时至多一个网页视图。FreeTV 只允许用户提交认证表单时从 `auth.submit` 打开，其他入口抛 `UNSUPPORTED`。窗口已打开时，同一插件的第二次打开请求抛 `RATE_LIMITED`。
 
 用户点击插件的网页登录方式后，`auth.submit` 可采用以下流程。
 

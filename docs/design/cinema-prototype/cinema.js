@@ -178,7 +178,7 @@ setInterval(()=>{
 window.addEventListener("pagehide",save);
 const phoneLayout = matchMedia("(width <= 760px) or ((pointer: coarse) and (orientation: landscape) and (width <= 1000px) and (height <= 520px))");
 function updatePreviewTitle() {
-  document.title = phoneLayout.matches ? "HGhub · 手机版原型" : "HGhub · PC 版原型";
+  document.title = phoneLayout.matches ? "FreeTV · 手机版原型" : "FreeTV · PC 版原型";
 }
 phoneLayout.addEventListener("change", updatePreviewTitle);
 updatePreviewTitle();

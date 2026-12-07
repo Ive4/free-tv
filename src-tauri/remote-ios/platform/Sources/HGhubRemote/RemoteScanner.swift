@@ -37,7 +37,7 @@ final class RemoteScanner: UIViewController, AVCaptureMetadataOutputObjectsDeleg
         close.setTitleColor(.white, for: .normal)
         close.addTarget(self, action: #selector(cancel), for: .touchUpInside)
         let label = UILabel()
-        label.text = "扫描 HGhub 电视的遥控二维码"
+        label.text = "扫描 FreeTV 电视的遥控二维码"
         label.textColor = .white
         label.numberOfLines = 0
         let toolbar = UIStackView(arrangedSubviews: [label, close])

@@ -119,7 +119,7 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
 
 function AppUpdateSetting() {
   const [checking, setChecking] = useState(false), [opening, setOpening] = useState(false);
-  const [message, setMessage] = useState("手动检查 GitHub 正式 Release"), [error, setError] = useState("");
+  const [message, setMessage] = useState("从 GitHub 检查正式版"), [error, setError] = useState("");
   const [release, setRelease] = useState<AppRelease | null>(null);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => { active.current?.abort(); active.current = null; }, []);
@@ -151,9 +151,9 @@ function AppUpdateSetting() {
     finally { setOpening(false); }
   };
   return <div>
-    <Setting icon={<IRefresh size={16}/>} title="检查更新" description={<span role="status">{message}</span>}>
+    <Setting icon={<IRefresh size={16}/>} title="应用更新" description={<span role="status">{message}</span>}>
       <div className="flex flex-col items-end gap-2 text-[12px] text-primary">
-        {release?.available && <button className="pressable disabled:opacity-50" disabled={opening || checking} onClick={() => void open()}>{opening ? "正在打开…" : "前往 Release"}</button>}
+        {release?.available && <button className="pressable disabled:opacity-50" disabled={opening || checking} onClick={() => void open()}>{opening ? "正在打开…" : "前往下载"}</button>}
         <button className="pressable disabled:opacity-50" disabled={checking || opening} onClick={() => void check()}>{checking ? "检查中…" : release ? "重新检查" : "检查更新"}</button>
       </div>
     </Setting>

@@ -242,6 +242,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   if ((await dispatch({ action: "proxy.get", params: {} })).value.builtinAvailable) {
     await proxy.getByRole("button", { name: "内置代理", exact: true }).click();
     await proxy.getByLabel("默认选路").selectOption("auto");
+    await proxy.getByRole("button", { name: "添加订阅", exact: true }).click();
     assert.equal(await proxy.getByLabel("订阅地址").getAttribute("type"), "password");
     assert.equal(await proxy.locator("[data-tv-fill-private]").count(), 1);
     assert.equal(await proxy.getByRole("button", { name: "保存代理", exact: true }).isDisabled(), true);
@@ -458,7 +459,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await page.waitForFunction(() => window.testTvPlayback === null);
   await focused(work);
 
-  const item = { id: "one", title: "合成影像 · HGhub", cover: `${base}/cover.svg` };
+  const item = { id: "one", title: "合成影像 · FreeTV", cover: `${base}/cover.svg` };
   assert((await dispatch({ action: "library.put", params: { pluginId: "fixture.local", item, favorite: true } })).ok);
   assert((await dispatch({ action: "library.progress.set", params: {
     pluginId: "fixture.local", mediaId: item.id, playlistId: "main", episodeId: "progressive", positionSec: 2, durationSec: 6,

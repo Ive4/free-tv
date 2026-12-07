@@ -111,7 +111,7 @@ class LoginWebViewPlugin(private val activity: Activity) : Plugin(activity) {
             snapshot.delete()
             val profile = File(activity.dataDir, "app_webview_hpp-login-${session.id}")
             kotlin.concurrent.thread(name = "login-profile-cleanup") {
-                if (!profile.deleteRecursively()) Log.w("HGhub", "网页登录目录等待下次清理")
+                if (!profile.deleteRecursively()) Log.w("FreeTV", "网页登录目录等待下次清理")
             }
         }
     }

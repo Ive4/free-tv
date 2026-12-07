@@ -1002,6 +1002,7 @@ dependencies = [
  "futures-util",
  "hmac 0.12.1",
  "httpdate",
+ "hyper-util",
  "jni",
  "md-5",
  "ndk-context",

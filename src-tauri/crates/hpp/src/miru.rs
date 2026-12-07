@@ -54,7 +54,7 @@ pub(crate) fn identity(entry: &Value) -> Result<(&str, String, &str)> {
         Some("bangumi") => Ok((package, version.into(), name)),
         Some("manga" | "fikushon") => Err(PluginError::new(
             "UNSUPPORTED",
-            "HGhub 支持 Miru 影视扩展，漫画与小说扩展需要阅读器",
+            "FreeTV 支持 Miru 影视扩展，漫画与小说扩展需要阅读器",
         )),
         _ => Err(PluginError::invalid("Miru 扩展的 type 无效")),
     }

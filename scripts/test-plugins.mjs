@@ -54,7 +54,7 @@ try {
     const context = canvas.getContext("2d"), stream = canvas.captureStream(20), recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 200000 });
     const chunks = [], finished = new Promise(resolve => { recorder.onstop = resolve; }); recorder.ondataavailable = event => chunks.push(event.data);
     recorder.start(); const started = performance.now();
-    await new Promise(resolve => { const draw = () => { const elapsed = performance.now() - started; context.fillStyle = "#19334a"; context.fillRect(0, 0, 320, 180); context.fillStyle = "#60cdff"; context.fillRect((elapsed / 15) % 280, 120, 40, 20); context.font = "24px sans-serif"; context.fillText("HGhub / local fixture", 24, 75); if (elapsed < 6000) requestAnimationFrame(draw); else resolve(); }; draw(); });
+    await new Promise(resolve => { const draw = () => { const elapsed = performance.now() - started; context.fillStyle = "#19334a"; context.fillRect(0, 0, 320, 180); context.fillStyle = "#60cdff"; context.fillRect((elapsed / 15) % 280, 120, 40, 20); context.font = "24px sans-serif"; context.fillText("FreeTV / local fixture", 24, 75); if (elapsed < 6000) requestAnimationFrame(draw); else resolve(); }; draw(); });
     recorder.stop(); await finished; stream.getTracks().forEach(t => t.stop());
     const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer()); let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte); return btoa(binary);
   });
@@ -80,8 +80,8 @@ try {
     if (url.pathname === "/") { res.writeHead(200); return res.end("fixture root"); }
     if (req.headers["x-fixture-token"] !== "local-fixture") { res.writeHead(403); return res.end("missing provider header"); }
     let body, type;
-    if (url.pathname === "/search") { type = "application/json"; body = Buffer.from(JSON.stringify({ items: [{ id: "one", title: "合成影像 · HGhub", type: "short", cover: `${base}/cover.svg`, episodeCount: 3 }], next: null })); }
-    else if (url.pathname === "/cover.svg") { type = "image/svg+xml"; body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#173b50"/><circle cx="220" cy="160" r="120" fill="#245e78"/><text x="35" y="340" fill="#b9e8ff" font-size="42">HGhub</text><text x="35" y="380" fill="#7babbf" font-size="17">LOCAL FIXTURE</text></svg>'); }
+    if (url.pathname === "/search") { type = "application/json"; body = Buffer.from(JSON.stringify({ items: [{ id: "one", title: "合成影像 · FreeTV", type: "short", cover: `${base}/cover.svg`, episodeCount: 3 }], next: null })); }
+    else if (url.pathname === "/cover.svg") { type = "image/svg+xml"; body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#173b50"/><circle cx="220" cy="160" r="120" fill="#245e78"/><text x="35" y="340" fill="#b9e8ff" font-size="42">FreeTV</text><text x="35" y="380" fill="#7babbf" font-size="17">LOCAL FIXTURE</text></svg>'); }
     else if (url.pathname === "/clip.mp4") { body = clip; type = "video/mp4"; }
     else if (url.pathname === "/test-en.vtt" || url.pathname === "/test-zh.vtt") { body = Buffer.from("WEBVTT\n\n00:00.000 --> 00:06.000\nFixture subtitle\n"); type = "text/vtt"; }
     else if (url.pathname === "/hls/init.mp4") { body = initialization; type = "video/mp4"; }
@@ -154,7 +154,7 @@ try {
     await page.locator("summary").filter({ hasText: "粘贴内容" }).click();
     await page.getByRole("textbox", { name: "来源内容", exact: true }).fill(code);
     await page.getByRole("button", { name: "读取内容", exact: true }).click();
-    await preview.getByText("已识别为 HGhub 插件", { exact: true }).waitFor();
+    await preview.getByText("已识别为 FreeTV 插件", { exact: true }).waitFor();
     assert.deepEqual((await dispatch({ action: "list", params: {} })).value, []);
     await preview.getByRole("checkbox", { name: "仅安装，暂不启用" }).check();
     await preview.getByRole("button", { name: "导入所选（1）", exact: true }).click();
@@ -318,7 +318,7 @@ export default class extends Extension {
     for (const [flag, suite] of Object.entries(suites)) if (process.argv.includes(flag)) await suite({page,dispatch,root,base,output,report,rail:page.getByRole('navigation',{name:'主导航'})});
   } else {
   await openPluginCenter(page);
-  await importTab(page, "HGhub 插件");
+  await importTab(page, "FreeTV 插件");
   const code = (await readFile(join(root, "tests/fixtures/plugin-local.js"), "utf8")).replaceAll("__FIXTURE_BASE__", base);
   await pasteSource(page, code);
   await installedTab(page);
@@ -332,7 +332,7 @@ export default class extends Extension {
   await page.getByLabel("展示名称", { exact: true }).waitFor();
   await page.getByRole("button", { name: "搜索", exact: true }).first().click();
   await page.getByRole("textbox", { name: "搜索所有插件" }).fill("虚构"); await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click();
-  await page.getByText("合成影像 · HGhub", { exact: true }).waitFor();
+  await page.getByText("合成影像 · FreeTV", { exact: true }).waitFor();
   await page.waitForFunction(() => document.querySelector(".legacy-search-poster img")?.naturalWidth > 0);
   await page.screenshot({ path: join(output, "library-dark.png") });
   await page.evaluate(() => document.documentElement.classList.add("theme-light")); await page.screenshot({ path: join(output, "library-light.png") }); await page.evaluate(() => document.documentElement.classList.remove("theme-light"));
@@ -422,7 +422,7 @@ export default class extends Extension {
   // Exercise the production navigation and the new host-owned library.
   const rail = page.getByRole("navigation", { name: "主导航" });
   assert.equal(await rail.getByRole("button", { name: "排行榜", exact: true }).count(), 0);
-  assert.equal(await rail.getByRole("button", { name: "登录 HGhub", exact: true }).count(), 0);
+  assert.equal(await rail.getByRole("button", { name: "登录 FreeTV", exact: true }).count(), 0);
   await openRecommendations(page,"本地虚构影院");
   await page.getByRole("heading", { name: "虚构推荐本地虚构影院" }).waitFor();
   await page.getByRole("button", { name: "查看更多", exact: true }).click();
@@ -479,7 +479,7 @@ export default class extends Extension {
   });
   assert.deepEqual(searchRules, { compatible: 1, conflict: 2, typeConflict: 2, symbolConflict: 2, identity: "right", ambiguous: true, indexOnly: true });
   report.passed.push("Plugin home and category navigation, filters/sort, local favorites and tracking, actual episode-ID resume, title/year/type merging, unambiguous season/episode alignment and removal of legacy account/rank entries");
-  const echo = `export const meta={id:"fixture.echo",name:"另一个虚构来源",version:"1.0.0",protocol:1};export default ()=>({media:{getDetail(){return {id:"echo",title:"合成影像 · HGhub",playlists:[{id:"p",episodes:[]}]};},resolvePlayback(){}},search:{search({query}){return {items:[{id:"echo",title:"合成影像 · HGhub",type:"short"}],next:null};}}});`;
+  const echo = `export const meta={id:"fixture.echo",name:"另一个虚构来源",version:"1.0.0",protocol:1};export default ()=>({media:{getDetail(){return {id:"echo",title:"合成影像 · FreeTV",playlists:[{id:"p",episodes:[]}]};},resolvePlayback(){}},search:{search({query}){return {items:[{id:"echo",title:"合成影像 · FreeTV",type:"short"}],next:null};}}});`;
   assert((await dispatch({action:"import",params:{code:echo}})).ok);
   await page.reload();
   await rail.getByRole("button", { name: "搜索", exact: true }).click();
@@ -499,7 +499,7 @@ export default class extends Extension {
   await openPluginCenter(page);
   // Exercise production host-rendered forms, including every protocol field type.
   const formCode = (await readFile(join(root, "src-tauri/crates/hpp/tests/fixtures/forms.js"), "utf8")).replaceAll("__FIXTURE_BASE__", base);
-  await importTab(page, "HGhub 插件");
+  await importTab(page, "FreeTV 插件");
   await pasteSource(page, formCode);
   await installedTab(page);
   const formCard = page.locator("article.hpp-plugin").filter({ has: page.getByRole("heading", { name: "虚构账号与表单" }) });
@@ -528,7 +528,7 @@ export default class extends Extension {
   await formPlugin.getByLabel("验证数字", { exact: true }).fill("12.5");
   await formPlugin.getByLabel("区域", { exact: true }).selectOption("local");
   await formPlugin.getByLabel("短信码", { exact: true }).fill("123456");
-  await formPlugin.getByLabel("图形验证码", { exact: true }).fill("HGhub");
+  await formPlugin.getByLabel("图形验证码", { exact: true }).fill("FreeTV");
   await page.screenshot({ path: join(output, "forms-multistep.png") });
   await formPlugin.getByRole("button", { name: "完成登录", exact: true }).click();
   await formPlugin.getByText("虚构观众", { exact: true }).waitFor();
@@ -581,7 +581,7 @@ export default class extends Extension {
       auth:{getMethods(){return {methods:[{id:"direct",label:"解析器虚构登录"}]};},submit(){return {status:"ok",user:{id:"resolver-user",name:"虚构解析器用户"}};},getProfile(){return null;},logout(){}}
     });`;
   await openPluginCenter(page);
-  await importTab(page, "HGhub 插件");
+  await importTab(page, "FreeTV 插件");
   await pasteSource(page, resolverCode);
   await installedTab(page);
   const resolverPlugin = page.locator("article.hpp-plugin").filter({ has: page.getByRole("heading", { name: "虚构账号解析器" }) });
@@ -640,7 +640,7 @@ export default class extends Extension {
   await writeFile(join(importDir, "manifest.json"), JSON.stringify({ name: "本地插件集", plugins: [{ id:"fixture.distributed", name:"分发虚构影院", description:"虚构源列表简介", version:"1.0.0", url:"source.js" }] }));
   await openPluginCenter(page);
   await page.evaluate(paths => { window.__HPP_TEST_FILE_PATHS__ = paths; }, [join(importDir, "manifest.json")]);
-  await importTab(page, "HGhub 插件");
+  await importTab(page, "FreeTV 插件");
   await page.getByRole("button", { name: "读取文件", exact: true }).click();
   await page.getByRole("heading", { name: "本地插件集", exact: true }).waitFor();
   await page.getByLabel("读取预览").getByText("虚构源列表简介", { exact: true }).waitFor();
@@ -652,7 +652,7 @@ export default class extends Extension {
   await distributed.getByText("禁用", { exact: true }).waitFor({ state: "attached" });
   await distributed.getByRole("button", { name: /设置与日志/ }).click();
   await page.locator(".plugin-overview").getByText("本地插件集", { exact: true }).waitFor();
-  await importTab(page, "HGhub 插件");
+  await importTab(page, "FreeTV 插件");
   const remoteList = version => JSON.stringify({ name:"远程插件集", plugins:[
     {id:"fixture.distributed",name:"分发虚构影院",version,url:"source"},
     {id:"fixture.wrong",name:"身份不一致",version,url:"source"},

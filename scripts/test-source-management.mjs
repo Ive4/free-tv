@@ -22,7 +22,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   const good = 'return {items:[{id:"letter",title:"山间来信",year:2026,type:"movie"}]};';
   const twoTitles = 'return {items:[{id:"letter",title:"山间来信"},{id:"rain",title:"雨落之后"}]};';
   const gone = 'throw new hg.PluginError("UPSTREAM_CHANGED","虚构站点已变化");';
-  const group = { name: "虚构 HGhub 合集", plugins: [
+  const group = { name: "虚构 FreeTV 合集", plugins: [
     { id: "fixture.health-good", name: "虚构好片库", version: "1.0.0", url: "./good.js" },
     { id: "fixture.health-gone", name: "虚构旧片库", version: "1.0.0", url: "./gone.js" },
   ] };
@@ -45,11 +45,11 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   const main = page.getByRole("navigation", { name: "主导航" });
   await openPluginCenter(page);
   await page.getByRole("button", { name: /已安装插件.*3/ }).waitFor();
-  const groupButton = page.getByRole("button", { name: "虚构 HGhub 合集", exact: true });
+  const groupButton = page.getByRole("button", { name: "虚构 FreeTV 合集", exact: true });
   assert.equal(await groupButton.count(), 1, "Sources from one manifest form one collapsed group");
   await page.getByText(base + "/distribution/box.json", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "复制地址", exact: true }).count(), 0);
-  const groupSwitch = page.getByRole("switch", { name: "启用 虚构 HGhub 合集 插件组", exact: true });
+  const groupSwitch = page.getByRole("switch", { name: "启用 虚构 FreeTV 合集 插件组", exact: true });
   const singletonSwitch = page.getByRole("switch", { name: "启用 虚构 TVBox 订阅 插件组", exact: true });
   assert.equal(await groupSwitch.count(), 1, "A manifest group has its own switch");
   assert.equal(await singletonSwitch.count(), 1, "A manifest with one installed plugin still has a group switch");
@@ -58,7 +58,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await groupButton.click();
   const groupDetail = page.getByRole("region", { name: "分组详情" });
   assert(await groupDetail.isVisible(), "Selecting a group opens its details");
-  await groupDetail.getByRole("heading", { name: "虚构 HGhub 合集", exact: true }).waitFor();
+  await groupDetail.getByRole("heading", { name: "虚构 FreeTV 合集", exact: true }).waitFor();
   await groupDetail.getByRole("button", { name: "复制地址", exact: true }).waitFor();
   await groupDetail.getByRole("button", { name: /^虚构好片库/ }).click();
   const pluginDetail = page.getByRole("region", { name: "插件详情" });
@@ -72,11 +72,11 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   assert.deepEqual(await checked(), ["fixture.health-gone", "fixture.health-good"]);
   await groupDetail.getByText(base + "/distribution/group.json", { exact: true }).waitFor();
   await groupDetail.getByRole("button", { name: /虚构旧片库.*失效/ }).waitFor();
-  const collapseGroup = page.getByRole("button", { name: "收起 虚构 HGhub 合集", exact: true });
+  const collapseGroup = page.getByRole("button", { name: "收起 虚构 FreeTV 合集", exact: true });
   await collapseGroup.click();
   assert(await groupDetail.isVisible(), "Collapsing members keeps the group details open");
   assert.equal(await page.getByRole("button", { name: /查看 虚构好片库/ }).count(), 0);
-  await page.getByRole("button", { name: "展开 虚构 HGhub 合集", exact: true }).click();
+  await page.getByRole("button", { name: "展开 虚构 FreeTV 合集", exact: true }).click();
   await page.getByRole("button", { name: /查看 虚构好片库/ }).waitFor();
   const goodSwitch = page.getByRole("switch", { name: "启用 虚构好片库", exact: true });
   const goneSwitch = page.getByRole("switch", { name: "启用 虚构旧片库", exact: true });
@@ -136,7 +136,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
     await phone.addInitScript(() => localStorage.setItem("hpp.preferences", JSON.stringify({ homeMode: "multiple", homeIds: [] })));
     await phone.goto(page.url());
     await openPluginCenter(phone);
-    const group = phone.getByRole("button", { name: "虚构 HGhub 合集", exact: true });
+    const group = phone.getByRole("button", { name: "虚构 FreeTV 合集", exact: true });
     await group.click();
     const detail = phone.getByRole("region", { name: "分组详情" });
     await detail.getByRole("button", { name: "检测此组", exact: true }).waitFor();
@@ -187,12 +187,12 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await page.getByRole("textbox", { name: "搜索所有插件" }).fill("山间来信");
   await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click();
   const merged = page.locator(".legacy-search-poster").filter({ hasText: "山间来信" });
-  await merged.filter({ hasText: "TVBox" }).filter({ hasText: "HGhub" }).waitFor();
+  await merged.filter({ hasText: "TVBox" }).filter({ hasText: "FreeTV" }).waitFor();
   await page.screenshot({ path: join(output, "search-source-labels.png") });
   await merged.click();
   const choice = page.locator(".hpp-source-choice");
   await choice.getByRole("button", { name: /虚构盒子片库.*TVBox/ }).waitFor();
-  await choice.getByRole("button", { name: /虚构好片库.*HGhub/ }).waitFor();
+  await choice.getByRole("button", { name: /虚构好片库.*free-tv/ }).waitFor();
   assert.equal(await choice.getByRole("button", { name: /虚构旧片库/ }).count(), 0);
   await page.screenshot({ path: join(output, "mixed-source-search.png") });
 

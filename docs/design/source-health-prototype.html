@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>HGhub · 片源检测原型</title>
+  <title>FreeTV · 片源检测原型</title>
   <style>
     :root {
       color-scheme: dark;
@@ -115,7 +115,7 @@
 <body>
   <main class="shell">
     <header class="masthead">
-      <span class="wordmark">HGhub</span>
+      <span class="wordmark">FreeTV</span>
       <span class="breadcrumb">插件中心</span>
       <span class="prototype">交互原型 · 演示数据</span>
     </header>
@@ -188,12 +188,12 @@
         ["搜索抽样", "待确认", "没有可复用的已知作品，也没有分类入口"],
         ["处理", "保留", "提供一个已知片名，查到作品后检查它的播放链路"],
       ] },
-      { id: "xing", name: "星河放映", type: "HGhub", group: "订阅片库", state: "pass", note: "一部作品下架，另一部通过验证", steps: [
+      { id: "xing", name: "星河放映", type: "FreeTV", group: "订阅片库", state: "pass", note: "一部作品下架，另一部通过验证", steps: [
         ["冬日来信 · 正片", "失败", "作品详情明确返回已下架"],
         ["晨雾 · 正片", "通过", "取得正片媒体数据"],
         ["处理", "保留", "另一部作品可播，继续保留此片源"],
       ] },
-      { id: "qing", name: "青岚剧场", type: "HGhub", group: "自选片源", state: "pass", note: "样本已取到可播放媒体", steps: [
+      { id: "qing", name: "青岚剧场", type: "FreeTV", group: "自选片源", state: "pass", note: "样本已取到可播放媒体", steps: [
         ["内容入口", "通过", "作品列表返回一部剧集"],
         ["沿海公路 · 第 1 集", "通过", "HLS 播放列表和首个媒体分片均可读取"],
       ] },

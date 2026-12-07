@@ -58,7 +58,7 @@ pub async fn pick_plugin_files(app: tauri::AppHandle, kind: Option<ImportKind>) 
     tauri::async_runtime::spawn_blocking(move || {
         let (label, extensions): (&str, &[&str]) = match kind {
             None => ("插件或配置文件", &["js", "mjs", "json"]),
-            Some(ImportKind::Hpp) => ("HGhub 插件或列表", &["js", "mjs", "json"]),
+            Some(ImportKind::Hpp) => ("FreeTV 插件或列表", &["js", "mjs", "json"]),
             Some(ImportKind::TvBox) => ("TVBox 配置", &["json"]),
             Some(ImportKind::Kazumi) => ("Kazumi 规则或列表", &["json"]),
             Some(ImportKind::Miru) => ("Miru 扩展或索引", &["js", "mjs", "json"]),

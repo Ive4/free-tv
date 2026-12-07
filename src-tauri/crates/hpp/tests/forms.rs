@@ -70,7 +70,7 @@ async fn auth_multistep_ui_logout_and_reopen() {
     .unwrap();
     assert_eq!(next["status"], "next");
     assert_eq!(next["form"]["fields"][0]["value"], "second");
-    let ok = submit(&manager, "auth", "password", json!({"account":"viewer","password":"synthetic-password","challenge":"second","email":"viewer@example.com","number":"12.5","region":"local","otp":"123456","captcha":"HGhub"})).await.unwrap();
+    let ok = submit(&manager, "auth", "password", json!({"account":"viewer","password":"synthetic-password","challenge":"second","email":"viewer@example.com","number":"12.5","region":"local","otp":"123456","captcha":"FreeTV"})).await.unwrap();
     assert_eq!(ok["user"]["name"], "虚构观众");
     assert!(ok["user"].get("ignored").is_none());
     assert_eq!(

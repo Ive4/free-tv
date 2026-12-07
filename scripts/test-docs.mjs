@@ -29,8 +29,8 @@ for(const page of pages){
  }
  assert(!/kanju|huangguohub\.js|signingConfig|client_secret/.test(html),'Private site content found');
 }
-const zip=new AdmZip(join(root,'downloads/hghub-plugin-dev.zip'));const entries=zip.getEntries();
-for(const entry of entries)assert(entry.entryName.startsWith('hghub-plugin-dev/')&&!/(?:local-plugins|test-results|\.env|\.keystore)/.test(entry.entryName));
+const zip=new AdmZip(join(root,'downloads/free-tv-plugin-dev.zip'));const entries=zip.getEntries();
+for(const entry of entries)assert(entry.entryName.startsWith('free-tv-plugin-dev/')&&!/(?:local-plugins|test-results|\.env|\.keystore)/.test(entry.entryName));
 let archiveLinks=0;
 for(const entry of entries.filter(e=>e.entryName.endsWith('.md'))){
  for(const match of entry.getData().toString('utf8').matchAll(/\]\(([^)]+)\)/g)){
@@ -39,13 +39,13 @@ for(const entry of entries.filter(e=>e.entryName.endsWith('.md'))){
   assert(zip.getEntry(target),'Broken archive link '+href+' in '+entry.entryName);archiveLinks++;
  }
 }
-for(const name of ['SKILL.md','assets/protocol.ts','assets/plugin-hello.js','references/status.md','references/protocol/04-host-api.md'])assert(zip.getEntry('hghub-plugin-dev/'+name),'Missing skill resource '+name);
+for(const name of ['SKILL.md','assets/protocol.ts','assets/plugin-hello.js','references/status.md','references/protocol/04-host-api.md'])assert(zip.getEntry('free-tv-plugin-dev/'+name),'Missing skill resource '+name);
 const stage=await mkdtemp(join(tmpdir(),'hghub-docs-install-'));
 try{
  const python=process.env.PYTHON||'python';
- let result=spawnSync(python,['tools/plugin-dev/install.py','--archive',join(root,'downloads/hghub-plugin-dev.zip'),'--destination',stage],{encoding:'utf8'});
- assert.equal(result.status,0,result.stderr);assert((await stat(join(stage,'hghub-plugin-dev/SKILL.md'))).isFile());
- result=spawnSync(python,['tools/plugin-dev/install.py','--archive',join(root,'downloads/hghub-plugin-dev.zip'),'--destination',stage],{encoding:'utf8'});
+ let result=spawnSync(python,['tools/plugin-dev/install.py','--archive',join(root,'downloads/free-tv-plugin-dev.zip'),'--destination',stage],{encoding:'utf8'});
+ assert.equal(result.status,0,result.stderr);assert((await stat(join(stage,'free-tv-plugin-dev/SKILL.md'))).isFile());
+ result=spawnSync(python,['tools/plugin-dev/install.py','--archive',join(root,'downloads/free-tv-plugin-dev.zip'),'--destination',stage],{encoding:'utf8'});
  assert.notEqual(result.status,0,'Installer overwrote an existing skill');
 }finally{await rm(stage,{recursive:true,force:true});}
 console.log(JSON.stringify({pages:pages.length,localLinksChecked:links,archiveLinks,skillFiles:entries.length,installation:'passed; overwrite rejected'}));

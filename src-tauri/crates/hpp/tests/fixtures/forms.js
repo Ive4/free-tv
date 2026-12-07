@@ -34,7 +34,7 @@ export default function(hg) {
           { key: "otp", type: "otp", label: "短信码", required: true },
           { key: "captcha", type: "captcha", label: "图形验证码", required: true, image: base + "/cover.svg" },
         ] } };
-        if (values.challenge !== "second" || values.otp !== "123456" || values.captcha !== "HGhub" || values.region !== "local" || values.number !== "12.5" || values.email !== "viewer@example.com") throw new hg.PluginError("AUTH_INVALID", "虚构验证未通过");
+        if (values.challenge !== "second" || values.otp !== "123456" || values.captcha !== "FreeTV" || values.region !== "local" || values.number !== "12.5" || values.email !== "viewer@example.com") throw new hg.PluginError("AUTH_INVALID", "虚构验证未通过");
         await hg.storage.set("session", true);
         return { status: "ok", user: user() };
       },

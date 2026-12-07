@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "HGhub 默认能力",
+  "description": "FreeTV 默认能力",
   "windows": ["main"],
   "permissions": [
     "core:default",

@@ -39,8 +39,8 @@ XCODE_TOOLCHAIN="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain"
 test -d "$XCODE_TOOLCHAIN/usr/lib/swift/iphoneos"
 xcodebuild build \
   -toolchain com.apple.dt.toolchain.XcodeDefault \
-  -project src-tauri/gen/apple/huangguo-client.xcodeproj \
-  -scheme huangguo-client_iOS \
+  -project src-tauri/gen/apple/free-tv.xcodeproj \
+  -scheme free-tv_iOS \
   -configuration release \
   -sdk iphoneos \
   -destination 'generic/platform=iOS' \

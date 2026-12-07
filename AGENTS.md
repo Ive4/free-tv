@@ -72,11 +72,11 @@ model_path = config["model_path"]
 
 - 避免不必要的二级标签和描述，让布局来解释。（Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.）
 
-## 7. HGhub 开发约束
+## 7. FreeTV 开发约束
 
 ### 7.1 仓库定位与两条维护路线
 
-HGhub 同时维护 **HPP 插件协议文档及其宿主实现**，以及 **播放器交互、UI/UX 和 Tauri 多平台适配**。两条路线可以独立推进，但共享插件调用与媒体播放边界。
+FreeTV 同时维护 **HPP 插件协议文档及其宿主实现**，以及 **播放器交互、UI/UX 和 Tauri 多平台适配**。两条路线可以独立推进，但共享插件调用与媒体播放边界。
 
 - **协议路线：**维护插件文件、数据模型、宿主 API、能力发现、运行时、网络/存储、媒体传输及兼容规则。协议、类型、实际实现、示例和公开开发资料必须一致。
 - **播放器路线：**维护播放响应、连播、控件、手势、布局、可访问性及 Windows / macOS / Linux / Android / iOS 适配。保留用户认可的交互，以实际运行结果判断体验。

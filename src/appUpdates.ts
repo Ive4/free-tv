@@ -1,5 +1,6 @@
-const RELEASE_API = "https://api.github.com/repos/Minireel/HGhub/releases/latest";
-const RELEASE_PREFIX = "https://github.com/Minireel/HGhub/releases/tag/";
+const RELEASE_REPOSITORY = "Ive4/free-tv";
+const RELEASE_API = `https://api.github.com/repos/${RELEASE_REPOSITORY}/releases/latest`;
+const RELEASE_PREFIX = `https://github.com/${RELEASE_REPOSITORY}/releases/tag/`;
 
 export type AppRelease = { tag: string; url: string; available: boolean };
 

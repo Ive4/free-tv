@@ -14,7 +14,7 @@ mkdirSync(targetDir, { recursive: true });
 const target = realpathSync(targetDir);
 const temp = mkdtempSync(join(target, "win-build-"));
 const toolchain = "x86_64-pc-windows-msvc";
-const rustVersion = process.env.HGHUB_BUILD_RUST_VERSION || "stable";
+const rustVersion = process.env.FREE_TV_BUILD_RUST_VERSION || "stable";
 const args = process.argv.slice(2);
 
 try {

@@ -127,7 +127,7 @@ pub fn run() {
             remote_platform::phone_remote
         ])
         .build(context)
-        .expect("error while building HGhub")
+        .expect("error while building FreeTV")
         .run(|app, event| {
             #[cfg(desktop)]
             match event {

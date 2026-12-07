@@ -1,15 +1,16 @@
 [package]
-name = "huangguo-client"
+name = "free-tv"
+repository = "https://github.com/Ive4/free-tv"
 version = "0.1.0"
-description = "HGhub · 插件视频播放器"
-authors = ["HGhub"]
+description = "FreeTV · 插件视频播放器"
+authors = ["FreeTV"]
 license = "PolyForm-Noncommercial-1.0.0"
 edition = "2021"
 rust-version = "1.91"
-links = "huangguo-client"
+links = "free-tv"
 
 [lib]
-name = "huangguo_client_lib"
+name = "free_tv_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]

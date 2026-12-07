@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>HGhub 手机遥控原型</title>
+  <title>FreeTV 手机遥控原型</title>
   <style>
     :root {
       color-scheme: dark;
@@ -225,7 +225,7 @@
 </head>
 <body>
   <header class="top">
-    <span class="brand"><img class="logo" alt="">HGhub</span>
+    <span class="brand"><img class="logo" alt="">FreeTV</span>
     <button class="quiet" data-action="reset">重置演示</button>
   </header>
   <main>
@@ -278,7 +278,7 @@
     const ttl = 90_000;
     const sources = ["北岸影像", "远山片库"];
     const fields = { source: "片源地址", subscription: "订阅地址" };
-    const channels = { app: "HGhub App", web: "扫码网页" };
+    const channels = { app: "FreeTV App", web: "扫码网页" };
     const tvIdentity = "living-room-tv";
     const shows = [
       { title: "火影忍者", tag: "番剧", year: "2002" },
@@ -287,7 +287,7 @@
       { title: "潮汐来信", tag: "剧情", year: "2026", art: "tide" },
     ];
     const voiceExamples = ["我想看火影忍者", "帮我找一下火影忍者", "快进三十秒"];
-    const sampleAddress = "https://example.com/HGhub/Public/Autumn%20List.json?region=CN&quality=HD";
+    const sampleAddress = "https://example.com/free-tv/Public/Autumn%20List.json?region=CN&quality=HD";
     const scenarios = {
       match: "从手机扫描局域网并请求配对，在电视选择允许、拒绝或永久拒绝。配对后可模拟换 IP、重装 App。",
       voice: "在 App 模拟扫码，电视点「允许」。再试试「我想看火影忍者」和「帮我找一下火影忍者」。",
@@ -687,7 +687,7 @@
 
     const formatTime = seconds => Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
     const escape = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
-    const mark = '<span class="brand"><img src="' + assets.logo + '" alt="">HGhub</span>';
+    const mark = '<span class="brand"><img src="' + assets.logo + '" alt="">FreeTV</span>';
     const tv = document.querySelector("#tv-frame");
     const mobile = document.querySelector("#phone-shell");
     document.querySelector(".top .logo").src = assets.logo;
@@ -745,7 +745,7 @@
         channels[state.connected] + ' 正在控制客厅电视</p><div class="row">' + tvButton("disconnect", "断开连接") + '</div></div></div>';
       return '<div class="pair-layout"><div class="qr-box ' + (expired ? "expired" : "") + '"><canvas id="qr" width="112" height="112" role="img" aria-label="配对二维码示意"></canvas></div>' +
         '<div class="pair-copy"><span id="pair-time" class="indicator ' + (expired ? "" : "online") + '">' + (expired ? "二维码已过期" : "二维码有效 · " + Math.ceil((state.expires - Date.now()) / 1000) + " 秒") +
-        '</span><h3>扫码遥控电视</h3><p class="muted">用系统相机或 HGhub App 扫码打开遥控页。</p><div class="row">' +
+        '</span><h3>扫码遥控电视</h3><p class="muted">用系统相机或 FreeTV App 扫码打开遥控页。</p><div class="row">' +
         tvButton("renew", "刷新二维码", expired ? "primary" : "") + (expired ? "" : tvButton("expire", "模拟过期", "quiet")) + '</div></div></div>';
     }
 

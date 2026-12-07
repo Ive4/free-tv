@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { prepareRemoteSpeech } from "./prepare-remote-speech.mjs";
 
-// Reapply HGhub's Android sources and resources after android init.
+// Reapply FreeTV's Android sources and resources after android init.
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const app = JSON.parse(readFileSync(join(root, "src-tauri/tauri.conf.json"), "utf8"));
 const packagePath = app.identifier.split(".");
@@ -86,5 +86,5 @@ if (existsSync(manifest)) {
     xml = xml.replace("</application>", '    <activity android:name=".LoginWebViewActivity" android:exported="false" android:process=":hpp_login" android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode" android:theme="@android:style/Theme.Material.Light.NoActionBar" />\n    </application>');
   }
   writeFileSync(manifest, xml);
-  console.log("[android] 已同步 HGhub 原生源码、电视启动资源和媒体回环网络配置");
+  console.log("[android] 已同步 FreeTV 原生源码、电视启动资源和媒体回环网络配置");
 }

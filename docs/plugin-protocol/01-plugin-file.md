@@ -138,7 +138,7 @@ settings: [
 | URL | 读取插件、配置、规则或列表，也可输入 Miru 仓库根地址。一次读取多个地址时每行填写一个。网址无需扩展名 |
 | 粘贴内容 | 读取插件源码、配置、规则或分享链接。含相对引用的列表使用原始地址或文件 |
 
-宿主默认按内容自动识别。HGhub 列表使用 `plugins` 数组，TVBox 配置使用 `sites` 数组，Kazumi 支持规则、规则数组、索引和分享链接。Miru 使用 `MiruExtension` 注释头或包含 `package`、`version`、`type` 与 `url` 的索引数组。HGhub 源码按 JS 模块读取元信息。URL 路径扩展名与 `Content-Type` 仅作提示。内容符合多种格式时请手动选择类型。读取阶段展示预览，确认后才写入安装数据。订阅保存识别后的具体类型。
+宿主默认按内容自动识别。FreeTV 列表使用 `plugins` 数组，TVBox 配置使用 `sites` 数组，Kazumi 支持规则、规则数组、索引和分享链接。Miru 使用 `MiruExtension` 注释头或包含 `package`、`version`、`type` 与 `url` 的索引数组。FreeTV 源码按 JS 模块读取元信息。URL 路径扩展名与 `Content-Type` 仅作提示。内容符合多种格式时请手动选择类型。读取阶段展示预览，确认后才写入安装数据。订阅保存识别后的具体类型。
 粘贴的 HPP 源码需要声明 `updateUrl` 才能检查更新。
 相对地址以重定向后的最终列表 URL 为基准；下载仍受宿主网络规则与对应文件大小限制约束。
 
@@ -179,7 +179,7 @@ JS Spider 在来源首次被调用时加载到该来源的独立 QuickJS。远�
 
 #### 分类目录扩展
 
-在单条规则的顶层添加可选对象 `hghubCatalog`，宿主启用 [`catalog` 能力](06-capabilities.md#6-catalog)。此字段是 HGhub 导入扩展，普通 Kazumi 规则仍可直接导入并从搜索使用。目录独立选择解析模式。
+在单条规则的顶层添加可选对象 `hghubCatalog`，宿主启用 [`catalog` 能力](06-capabilities.md#6-catalog)。此字段是 FreeTV 导入扩展，普通 Kazumi 规则仍可直接导入并从搜索使用。目录独立选择解析模式。
 
 | 字段 | 说明 |
 | --- | --- |

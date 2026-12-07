@@ -26,7 +26,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm docs:build
         env:
-          HGHUB_DOCS_BASE: /HGhub/
+          FREE_TV_DOCS_BASE: /free-tv/
       - run: pnpm docs:test
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

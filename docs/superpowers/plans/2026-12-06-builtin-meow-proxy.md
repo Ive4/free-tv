@@ -1,4 +1,4 @@
-# HGhub 内置代理实施计划
+# FreeTV 内置代理实施计划
 
 > 按已确认的执行方式使用 `executing-plans` 或 `subagent-driven-development`，用复选框跟踪，每个任务独立验证后提交。
 
@@ -8,7 +8,7 @@
 
 **技术栈** Tauri 2、Rust、Tokio、reqwest、meow-rs、React、Playwright。
 
-**设计** [HGhub 内置代理](../specs/2026-12-06-builtin-meow-proxy-design.md) · [已实现的单插件代理](../specs/2026-12-06-per-plugin-proxy-design.md)
+**设计** [FreeTV 内置代理](../specs/2026-12-06-builtin-meow-proxy-design.md) · [已实现的单插件代理](../specs/2026-12-06-per-plugin-proxy-design.md)
 
 ## 约束
 

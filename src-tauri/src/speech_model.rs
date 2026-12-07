@@ -169,7 +169,7 @@ async fn install(storage: &Path, staging: &Path) -> Result<(), String> {
     remove_directory(staging).await.map_err(io_error)?;
     tokio::fs::create_dir_all(staging).await.map_err(io_error)?;
     let client = reqwest::Client::builder()
-        .user_agent(concat!("HGhub/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("free-tv/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(60))

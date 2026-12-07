@@ -1,2 +1,2 @@
-// All plugin playback uses the restored HGhub player.
+// All plugin playback uses the restored FreeTV player.
 export { default } from "../components/Feed";

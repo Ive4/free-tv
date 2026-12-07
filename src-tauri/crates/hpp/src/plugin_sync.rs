@@ -898,7 +898,7 @@ impl PluginManager {
                 let order = order()?;
                 let mode = mode()?;
                 let file = dav.read().await?.ok_or_else(|| {
-                    PluginError::new("NOT_FOUND", "此 WebDAV 目录还没有 HGhub 插件配置")
+                    PluginError::new("NOT_FOUND", "此 WebDAV 目录还没有 FreeTV 插件配置")
                 })?;
                 let password = password();
                 let remote = tokio::task::spawn_blocking(move || {

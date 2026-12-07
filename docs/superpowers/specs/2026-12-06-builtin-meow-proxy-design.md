@@ -1,8 +1,8 @@
-# HGhub 内置代理设计
+# FreeTV 内置代理设计
 
 ## 目标与首版平台
 
-用户可以在 HGhub 内导入自己的代理配置，让需要代理的插件访问内容和播放视频。选择自动后，HGhub 根据实际连接选路，代理节点掉线时继续尝试可用节点。HGhub 按需运行 meow-rs，代理入口只供宿主使用，系统代理、VPN、路由表和系统 DNS 保持原样。
+用户可以在 FreeTV 内导入自己的代理配置，让需要代理的插件访问内容和播放视频。选择自动后，FreeTV 根据实际连接选路，代理节点掉线时继续尝试可用节点。FreeTV 按需运行 meow-rs，代理入口只供宿主使用，系统代理、VPN、路由表和系统 DNS 保持原样。
 
 用户选择现有发布线同一批支持，覆盖 Windows x64、macOS Apple Silicon／Intel／通用版，以及 Android 手机和 Android TV。Android 沿用 `arm64-v8a`、`armeabi-v7a`、`x86_64` 三种 APK 与现有最低系统版本。[现有发布矩阵](../../../.github/workflows/release.yml)
 
@@ -64,7 +64,7 @@
 ### 内置代理自动换节点
 
 - 节点默认为「自动」。按配置规则选对应代理组，在该组的可用成员内选主用及备用，复用 meow 健康检查和 `fallback` 的优先级。当前节点继续工作时保留它，连接失败时在拨号期限内选择至多一个可用备用节点。自动换节点发生在应用向目标发送 HTTP 请求前，探测与失败只影响对应代理组。固定节点也按组生效。配置明确匹配的 `DIRECT` 和 `REJECT` 规则按配置执行。[meow-rs 代理组](https://meow-rs.github.io/meow-rs/guide/guide/proxy-groups#fallback-first-alive) · [上游拨号实现](https://github.com/Ive4/meow-rs/blob/fc3bc4db193fda13bfe382f19ea3954d60091f5d/crates/meow-proxy/src/group/fallback.rs)
-- HGhub 在嵌入层把所选节点绑定到实际拨号，节点失效后为新连接创建新的有效路径。组的界面显示值只用于展示。组内节点不可用时返回连接失败，由插件选路策略处理。现有连接完成或取消后回收，活动代理组的探测随其使用启动和停止。
+- FreeTV 在嵌入层把所选节点绑定到实际拨号，节点失效后为新连接创建新的有效路径。组的界面显示值只用于展示。组内节点不可用时返回连接失败，由插件选路策略处理。现有连接完成或取消后回收，活动代理组的探测随其使用启动和停止。
 
 ### 播放恢复与隔离
 
@@ -79,7 +79,7 @@
             HPP 宿主请求选路
             ├─ 直连
             ├─ 跟随系统 / 自定义
-            └─ HGhub 私有代理入口 → 同进程 meow → 节点或配置规则的直连
+            └─ FreeTV 私有代理入口 → 同进程 meow → 节点或配置规则的直连
 ```
 
 - 插件接口、解析、检测及其图片、字幕、MP4 和 HLS 请求沿用资源提供者的偏好。例如数据源直连、解析器使用代理时，数据源的详情和封面直连，解析器的取流请求、返回的视频及该视频的 HLS 子资源使用代理。插件文件下载、订阅清单及插件更新检查用应用默认规则。独立网页登录按 HPP 走平台 WebView 网络，界面明确标明内置代理的宿主请求范围。[宿主网络规则](../../plugin-protocol/03-host-rules.md#2-网络) · [媒体资源归属](../../plugin-protocol/09-media-transport.md#1-会话与资源归属)
@@ -94,7 +94,7 @@
 
 ## 依赖与验收
 
-- 依赖为 Ive4 维护的 meow-rs `0.30.0`，提交 `fc3bc4db193fda13bfe382f19ea3954d60091f5d`。从 `meow-config` 构建配置，通过 `meow-tunnel` 选路并调用出站适配器；启用本功能所需的 crate 和 feature。上游 Rust 最低版本为 1.91，HGhub 当前声明 1.90。验证目标架构链接后固定依赖和工具链，记录 BoringSSL 等原生构建要求与许可证。Linux、iOS 现有构建保持可用，首版范围以当前发布矩阵为准。[维护版提交](https://github.com/Ive4/meow-rs/commit/fc3bc4db193fda13bfe382f19ea3954d60091f5d) · [路由入口](https://github.com/Ive4/meow-rs/blob/fc3bc4db193fda13bfe382f19ea3954d60091f5d/crates/meow-tunnel/src/tunnel.rs) · [Android 嵌入参考](https://github.com/meow-rs/meow-android/blob/main/core/src/main/rust/meow-android-ffi/Cargo.toml)
+- 依赖为 Ive4 维护的 meow-rs `0.30.0`，提交 `fc3bc4db193fda13bfe382f19ea3954d60091f5d`。从 `meow-config` 构建配置，通过 `meow-tunnel` 选路并调用出站适配器；启用本功能所需的 crate 和 feature。上游 Rust 最低版本为 1.91，FreeTV 当前声明 1.90。验证目标架构链接后固定依赖和工具链，记录 BoringSSL 等原生构建要求与许可证。Linux、iOS 现有构建保持可用，首版范围以当前发布矩阵为准。[维护版提交](https://github.com/Ive4/meow-rs/commit/fc3bc4db193fda13bfe382f19ea3954d60091f5d) · [路由入口](https://github.com/Ive4/meow-rs/blob/fc3bc4db193fda13bfe382f19ea3954d60091f5d/crates/meow-tunnel/src/tunnel.rs) · [Android 嵌入参考](https://github.com/meow-rs/meow-android/blob/main/core/src/main/rust/meow-android-ffi/Cargo.toml)
 - 按优先级表验证应用默认策略、代理来源与插件覆盖。用受控源站和真实 meow 节点验证直连成功不启用代理、直连失败试代理并记住结果、主节点故障后使用备用节点、组合故障顺序和尝试耗尽后的提示。覆盖显式直连或代理、固定节点、并发、取消、`retry: 0` 下的重定向目标连接故障、写请求只发送一次、证书或策略错误限制、重启与同 ID 更新。
 - 让源站把播放地址绑定到出口，验证 HLS 分片并发失败时仅触发一次共享刷新，切换节点或直连／代理后可按原位置续播。验证接口、封面、字幕、HLS 分片、MP4 Range、缓存、预取和片源检测都能区分实际路径。
 - 覆盖真正经过节点的 `hg.http`、解析器媒体、字幕、HLS 子资源、MP4 Range、订阅导入、草稿测试和取消。检查宿主严格模式仍拒绝受限目标及跳转，私有入口拒绝未授权连接，应用启动和关闭前后的系统代理及路由设置一致。

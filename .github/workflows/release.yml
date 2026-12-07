@@ -20,7 +20,7 @@ concurrency:
 
 env:
   CI: "true"
-  HGHUB_BUILD_RUST_VERSION: "1.98.1"
+  FREE_TV_BUILD_RUST_VERSION: "1.100.1"
 
 jobs:
   # ================= Windows：NSIS 安装包 + 便携包 =================
@@ -48,7 +48,7 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: ${{ env.HGHUB_BUILD_RUST_VERSION }}
+          toolchain: ${{ env.FREE_TV_BUILD_RUST_VERSION }}
       - name: 准备 meow 原生依赖
         shell: pwsh
         run: |
@@ -125,7 +125,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: ${{ env.HGHUB_BUILD_RUST_VERSION }}
+          toolchain: ${{ env.FREE_TV_BUILD_RUST_VERSION }}
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: swatinem/rust-cache@v2
         with:
@@ -152,7 +152,7 @@ jobs:
           if [ -z "${KEYSTORE_BASE64:-}" ]; then
             echo "::error::缺少 ANDROID_KEY_BASE64 secret，无法签名"; exit 1
           fi
-          KS="$(mktemp "$RUNNER_TEMP/freetv-keystore.XXXXXX")"
+          KS="$(mktemp "$RUNNER_TEMP/free-tv-keystore.XXXXXX")"
           trap 'rm -f "$KS"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KS"
           APKSIGNER="$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner"
@@ -229,7 +229,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: ${{ env.HGHUB_BUILD_RUST_VERSION }}
+          toolchain: ${{ env.FREE_TV_BUILD_RUST_VERSION }}
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: 准备 meow 原生依赖
@@ -289,7 +289,7 @@ jobs:
           name: FreeTV ${{ github.ref_name }}
           body: |
             ## 初期版本说明
-            FreeTV 支持导入 HGhub、TVBox、Kazumi 和 Miru 影视来源。插件可以后台批量导入，结束后会提示结果。
+            FreeTV 支持导入 FreeTV、TVBox、Kazumi 和 Miru 影视来源。插件可以后台批量导入，结束后会提示结果。
 
             ## 下载说明
             - Windows x64 提供安装包 `.exe` 和免安装 `_portable.zip`。

@@ -22,7 +22,7 @@ const importKinds: { kind: ReadKind; label: string }[] = [
   { kind: "auto", label: "自动识别" },
   {
     kind: "hpp",
-    label: "HGhub 插件",
+    label: "FreeTV 插件",
   },
   {
     kind: "tvbox",

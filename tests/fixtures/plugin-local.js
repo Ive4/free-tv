@@ -1,7 +1,7 @@
 // Synthetic fixture. The integration runner substitutes its loopback server URL.
 export const meta = {
   id:"fixture.local",name:"本地虚构影院",version:"1.0.0",protocol:1,allowInsecureHttp:true,
-  description:"仅含本地生成的测试画面，用于验证 HGhub 插件协议。",
+  description:"仅含本地生成的测试画面，用于验证 FreeTV 插件协议。",
   defaultHeaders:{"X-Fixture-Token":"local-fixture"},
   settings:[{key:"label",type:"text",label:"展示名称",default:"本地虚构影院"}]
 };
@@ -9,7 +9,7 @@ export default function(hg) {
   const base="__FIXTURE_BASE__";
   return {
     endpoints:{list(){return [{id:"local",label:"本机测试线路",url:base}];}},
-    home:{getSections(){return {items:[{id:"recommended",title:"虚构推荐",layout:"row",items:[{id:"one",title:"合成影像 · HGhub",type:"short",year:2026,cover:base+"/cover.svg"}],more:true}],next:null};},listSection(){return {items:[{id:"one",title:"合成影像 · HGhub",type:"short"}],next:null};}},
+    home:{getSections(){return {items:[{id:"recommended",title:"虚构推荐",layout:"row",items:[{id:"one",title:"合成影像 · FreeTV",type:"short",year:2026,cover:base+"/cover.svg"}],more:true}],next:null};},listSection(){return {items:[{id:"one",title:"合成影像 · FreeTV",type:"short"}],next:null};}},
     catalog:{getCategories(){return [{id:"shorts",label:"虚构短剧",filters:[{id:"year",label:"年份",options:[{id:"2026",label:"2026"}]}],sorts:[{id:"latest",label:"最新"}]}];},list({filters,sort}){return {items:[{id:"one",title:filters?.year?.[0]?"筛选后的虚构短剧":"分类中的虚构短剧",badge:sort==="latest"?"最新":undefined}],next:null};}},
     feed:{async list(){return (await hg.http.fetch({url:base+"/search",headers:{"X-Fixture-Token":"local-fixture"},responseType:"json"})).data;}},
     search:{async search({query}){if(query==="fail")throw new hg.PluginError("UPSTREAM_ERROR","虚构源暂时不可用");return (await hg.http.fetch({url:base+"/search",query:{query},headers:{"X-Fixture-Token":"local-fixture"},responseType:"json"})).data;}},

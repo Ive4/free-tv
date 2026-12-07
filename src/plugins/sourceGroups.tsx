@@ -1,9 +1,9 @@
 import type { InstalledPlugin, SourceCheck } from "./client";
 
-export type SourceType = "TVBox" | "HGhub" | "Kazumi" | "Miru";
+export type SourceType = "TVBox" | "FreeTV" | "Kazumi" | "Miru";
 
 const manifestNames: Record<SourceType, string> = {
-  HGhub: "HGhub 列表",
+  "FreeTV": "FreeTV 列表",
   TVBox: "TVBox 配置",
   Kazumi: "Kazumi 规则列表",
   Miru: "Miru 扩展列表",
@@ -19,7 +19,7 @@ export function sourceType(plugin: InstalledPlugin): SourceType {
     case "miru":
       return "Miru";
     default:
-      return "HGhub";
+      return "FreeTV";
   }
 }
 

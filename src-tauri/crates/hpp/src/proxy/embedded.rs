@@ -67,7 +67,7 @@ async fn install_link_group(
     links: &str,
     expected: usize,
 ) -> Result<(), String> {
-    // Only parse the bytes HGhub has already read. This provider has no fetchable URL.
+    // Only parse the bytes FreeTV has already read. This provider has no fetchable URL.
     let definition = serde_json::from_value(serde_json::json!({
         "type": "http", "url": "about:blank"
     }))

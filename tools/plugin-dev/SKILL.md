@@ -1,9 +1,9 @@
 ---
-name: hghub-plugin-dev
-description: Develop and validate standalone JavaScript content-source or resolver plugins for HGhub HPP. Use for capabilities, host API integration, manifests and plugin debugging, not for changing the application UI.
+name: free-tv-plugin-dev
+description: Develop and validate standalone JavaScript content-source or resolver plugins for FreeTV HPP. Use for capabilities, host API integration, manifests and plugin debugging, not for changing the application UI.
 ---
 
-# HGhub plugin development
+# FreeTV plugin development
 
 Read references/status.md first: the public protocol is a design contract while the development host still has gaps. Read references/quickstart.md for workflow and references/protocol/README.md for the protocol map. Use assets/protocol.ts for shapes and assets/plugin-hello.js as a fictional example.
 

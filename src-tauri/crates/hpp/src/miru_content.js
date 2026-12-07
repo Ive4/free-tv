@@ -122,7 +122,7 @@ function createMiruSource(hg, ExtensionType, webSite, settings, responseUrl, htt
     const extension = await ready();
     const result = await extension.watch(await locator(episodeId));
     if (result?.type === "torrent" || /^magnet:/i.test(result?.url ?? "")) {
-      throw new hg.PluginError("UNSUPPORTED", "HGhub 暂不支持 Miru 的 BT / 磁力流");
+      throw new hg.PluginError("UNSUPPORTED", "FreeTV 暂不支持 Miru 的 BT / 磁力流");
     }
     const url = httpUrl(result?.url, responseUrl());
     if (!url) throw new hg.PluginError("UPSTREAM_CHANGED", "Miru 播放结果缺少有效地址");
