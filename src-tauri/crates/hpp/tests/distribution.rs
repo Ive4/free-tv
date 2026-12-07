@@ -610,6 +610,76 @@ async fn collection_isolates_failures_and_limits() {
 }
 
 #[tokio::test]
+async fn collection_rejects_null_include_without_expanding_that_source() {
+    let (base, state, server) = server().await;
+    let list = |id| {
+        json!({"plugins":[{"id":id,"name":"Fixture","version":"1.0.0","url":"plugin.js"}]})
+            .to_string()
+    };
+    state.lock().unwrap().files.extend([
+        ("/root".into(), collection(json!([
+            {"type":"hpp","url":"null-include","include":null},
+            {"type":"hpp","url":"valid-list"}
+        ]))),
+        ("/null-include".into(), list("fixture.unrequested")),
+        ("/valid-list".into(), list("fixture.source")),
+    ]);
+    let data = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(data.path().into(), Some(false)).unwrap());
+    let preview = collection_preview(&manager, &format!("{base}/root"), "null-include")
+        .await
+        .unwrap();
+    let rows = preview["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["error"]["code"], "INVALID_ARGUMENT");
+    assert_eq!(rows[0]["id"], "");
+    assert_eq!(rows[1]["id"], "fixture.source");
+    assert!(rows[1]["error"].is_null());
+    assert!(!state.lock().unwrap().requests.iter().any(|(path, _)| path == "/null-include"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn collection_missing_ids_count_toward_batch_cap() {
+    let (base, state, server) = server().await;
+    let manifest = |count| {
+        let mut include: Vec<_> = (0..count).map(|index| format!("missing.{index}")).collect();
+        include.push("missing.0".into());
+        collection(json!([
+            {"type":"hpp","url":"valid-list"},
+            {"type":"hpp","url":"empty-list","include":include},
+            {"type":"hpp","url":"final-empty-list"}
+        ]))
+    };
+    state.lock().unwrap().files.extend([
+        ("/at-missing-cap".into(), manifest(1_999)),
+        ("/over-missing-cap".into(), manifest(20_000)),
+        ("/valid-list".into(), json!({"plugins":[
+            {"id":"fixture.source","name":"Fixture","version":"1.0.0","url":"plugin.js"}
+        ]}).to_string()),
+        ("/empty-list".into(), json!({"plugins":[]}).to_string()),
+        ("/final-empty-list".into(), json!({"plugins":[]}).to_string()),
+    ]);
+    let data = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(data.path().into(), Some(false)).unwrap());
+    let at_cap = collection_preview(&manager, &format!("{base}/at-missing-cap"), "at-missing-cap")
+        .await
+        .unwrap();
+    let rows = at_cap["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2_000);
+    assert!(rows[0]["error"].is_null());
+    assert!(rows[1..].iter().all(|row| row["error"]["code"] == "NOT_FOUND"));
+    state.lock().unwrap().requests.clear();
+
+    let over_cap = collection_preview(&manager, &format!("{base}/over-missing-cap"), "over-missing-cap")
+        .await
+        .unwrap_err();
+    assert_eq!(over_cap.code, "INVALID_ARGUMENT");
+    assert!(!state.lock().unwrap().requests.iter().any(|(path, _)| path == "/final-empty-list"));
+    server.abort();
+}
+
+#[tokio::test]
 async fn collection_respects_batch_cap_and_cancel() {
     let (base, state, server) = server().await;
     let list = |prefix: &str, count: usize| {

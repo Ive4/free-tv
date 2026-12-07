@@ -14,7 +14,27 @@ pub(super) struct CollectionSource {
     #[serde(rename = "type")]
     pub(super) kind: String,
     pub(super) url: String,
-    pub(super) include: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_include")]
+    pub(super) include: CollectionInclude,
+}
+
+#[derive(Default)]
+pub(super) enum CollectionInclude {
+    #[default]
+    All,
+    Ids(Vec<String>),
+    Invalid,
+}
+
+fn deserialize_include<'de, D>(deserializer: D) -> std::result::Result<CollectionInclude, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(match serde_json::from_value::<Vec<String>>(value) {
+        Ok(ids) if !ids.is_empty() => CollectionInclude::Ids(ids),
+        _ => CollectionInclude::Invalid,
+    })
 }
 
 pub(super) fn parse_collection(value: Value, byte_len: usize) -> Result<CollectionManifest> {
@@ -136,6 +156,9 @@ mod tests {
         assert!(collection_source_url(base, "file:///tmp/feed", false).is_err());
         let loopback = "http://127.0.0.1/feed";
         assert!(collection_source_url(base, loopback, false).is_err());
-        assert_eq!(collection_source_url(base, loopback, true).unwrap(), loopback);
+        assert_eq!(
+            collection_source_url(base, loopback, true).unwrap(),
+            loopback
+        );
     }
 }

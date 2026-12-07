@@ -1,6 +1,6 @@
 //! Distribution is a host operation. Downloads never inherit a plugin's credentials.
 use super::*;
-use super::distribution_collection::{self as collection, CollectionManifest};
+use super::distribution_collection::{self as collection, CollectionInclude, CollectionManifest};
 use crate::{kazumi, miru, tvbox};
 use crate::disk_cache::{Entry as CacheEntry, Kind as CacheKind, Metadata as CacheMetadata};
 use reqwest::{header::HeaderMap, Method, StatusCode};
@@ -839,6 +839,7 @@ impl PluginManager {
         let mut groups = Vec::new();
         let mut items = Vec::new();
         let mut seen_sources = HashSet::new();
+        let over_limit = || PluginError::invalid("本次导入超过 2000 个条目，请拆分聚合清单");
         for source in manifest.sources {
             if cancel.is_cancelled() { return Err(PluginError::cancelled()); }
             let mut address = source.url.clone();
@@ -853,38 +854,50 @@ impl PluginManager {
                 if !seen_sources.insert((source_kind, canonical)) {
                     return Err(PluginError::invalid("聚合清单包含重复的来源"));
                 }
-                if source.include.as_ref().is_some_and(Vec::is_empty) {
+                if matches!(source.include, CollectionInclude::Invalid) {
                     return Err(PluginError::invalid("include 需要非空插件 ID 数组"));
                 }
                 let child = self.load_import_document(&address, kind, cancel).await?;
                 collection::collection_source_url(&address, &child.final_location, self.strict == Some(false))?;
-                let (mut name, _, mut candidates, _) = self.document_candidates(&address, child, source_kind, cancel).await?;
+                let (mut name, _, candidates, _) = self.document_candidates(&address, child, source_kind, cancel).await?;
                 if let [candidate] = candidates.as_slice() {
                     if candidate.origin.manifest.is_none() {
                         name.clone_from(&candidate.info.name);
                     }
                 }
-                if let Some(include) = source.include {
-                    let included: HashSet<&str> = include.iter().map(String::as_str).collect();
-                    candidates.retain(|row| included.contains(row.info.id.as_str()));
-                    let mut found: HashSet<String> = candidates.iter().map(|row| row.info.id.clone()).collect();
-                    for id in include.into_iter().filter(|id| found.insert(id.clone())) {
-                        let mut missing = failed_candidate(address.clone(), kind,
-                            PluginError::new("NOT_FOUND", format!("来源未提供插件 {id}")));
-                        missing.info.name = id.clone();
-                        missing.info.id = id;
-                        candidates.push(missing);
-                    }
-                }
-                Ok((name, candidates))
+                Ok((name, candidates, source.include))
             }.await;
-            let (name, mut candidates) = match result {
+            let (name, mut candidates, include) = match result {
                 Ok(result) => result,
                 Err(error) if error.code == "CANCELLED" => return Err(error),
-                Err(error) => (address.clone(), vec![failed_candidate(address.clone(), kind, error)]),
+                Err(error) => (
+                    address.clone(),
+                    vec![failed_candidate(address.clone(), kind, error)],
+                    CollectionInclude::All,
+                ),
             };
-            if candidates.len() > remaining_entries.saturating_sub(items.len()) {
-                return Err(PluginError::invalid("本次导入超过 2000 个条目，请拆分聚合清单"));
+            let remaining = remaining_entries.saturating_sub(items.len());
+            if let CollectionInclude::Ids(include) = include {
+                let mut missing_ids: HashSet<&str> = include.iter().map(String::as_str).collect();
+                candidates.retain(|row| missing_ids.contains(row.info.id.as_str()));
+                for candidate in &candidates {
+                    missing_ids.remove(candidate.info.id.as_str());
+                }
+                if candidates.len() + missing_ids.len() > remaining {
+                    return Err(over_limit());
+                }
+                for id in include.iter().filter(|id| missing_ids.remove(id.as_str())) {
+                    let mut missing = failed_candidate(
+                        address.clone(),
+                        kind,
+                        PluginError::new("NOT_FOUND", format!("来源未提供插件 {id}")),
+                    );
+                    missing.info.name = id.clone();
+                    missing.info.id = id.clone();
+                    candidates.push(missing);
+                }
+            } else if candidates.len() > remaining {
+                return Err(over_limit());
             }
             bound_staged_code(&mut candidates, staged_bytes, false);
             let id = uuid::Uuid::new_v4().to_string();
