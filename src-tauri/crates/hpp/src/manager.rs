@@ -18,6 +18,8 @@ use std::{
 
 #[path = "distribution.rs"]
 mod distribution;
+#[path = "distribution_collection.rs"]
+mod distribution_collection;
 #[path = "content_snapshot.rs"]
 mod content_snapshot;
 #[path = "endpoints.rs"]
@@ -31,9 +33,10 @@ mod source_health;
 #[path = "updater.rs"]
 mod updater;
 pub use distribution::{
-    DocumentReader, ImportKind, ImportPreview, ImportReport, PluginOrigin, PluginTransferFile, UpdateCheck,
+    DocumentReader, ImportKind, ImportPreview, ImportReport, ImportSourceGroup, PluginOrigin,
+    PluginTransferFile, UpdateCheck,
 };
-pub(crate) use distribution::ImportInput;
+pub(crate) use distribution::{ImportInput, PreviewMode};
 pub use source_health::{AvailabilityChange, SourceCheck, SourceCheckUpdate, SourceTarget};
 pub use updater::{Subscription, UpdatePolicy, UpdateState};
 

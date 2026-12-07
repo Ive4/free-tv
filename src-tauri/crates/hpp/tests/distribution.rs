@@ -441,12 +441,24 @@ async fn local_manifest_selection_identity_failures_install_only_and_recovery() 
 #[derive(Default)]
 struct Fixture {
     files: HashMap<String, String>,
+    redirects: HashMap<String, String>,
     requests: Vec<(String, HeaderMap)>,
 }
 type Shared = Arc<Mutex<Fixture>>;
 async fn serve(State(state): State<Shared>, uri: Uri, headers: HeaderMap) -> Response<Body> {
     let path = uri.path().to_string();
-    state.lock().unwrap().requests.push((path.clone(), headers));
+    let redirect = {
+        let mut fixture = state.lock().unwrap();
+        fixture.requests.push((path.clone(), headers));
+        fixture.redirects.get(&path).cloned()
+    };
+    if let Some(redirect) = redirect {
+        return Response::builder()
+            .status(302)
+            .header("location", redirect)
+            .body(Body::empty())
+            .unwrap();
+    }
     if path == "/download" {
         return Response::builder()
             .status(302)
@@ -479,6 +491,213 @@ async fn server() -> (String, Shared, tokio::task::JoinHandle<()>) {
         axum::serve(listener, router).await.unwrap();
     });
     (base, state, task)
+}
+
+fn collection(sources: serde_json::Value) -> String {
+    json!({"format":"freetv-collection","version":1,"name":"Fixture collection","sources":sources}).to_string()
+}
+
+async fn collection_preview(
+    manager: &Arc<PluginManager>, location: &str, request_id: &str,
+) -> hghub_hpp::Result<serde_json::Value> {
+    hghub_hpp::ipc::dispatch(manager, "distribution.preview".into(),
+        json!({"kind":"auto","locations":[location],"requestId":request_id})).await
+}
+
+#[tokio::test]
+async fn collection_preserves_origin_and_redirect_bases() {
+    let (base, state, server) = server().await;
+    let box_url = format!("{base}/box?list=one");
+    let kazumi_url = format!("{base}/rule");
+    let hpp = |id: &str| json!({"plugins":[
+        {"id":id,"name":id,"version":"1.0.0","url":"plugin.js"}
+    ]}).to_string();
+    {
+        let mut fixture = state.lock().unwrap();
+        fixture.redirects.extend([("/start".into(), "/root/collection".into()),
+            ("/root/list".into(), "/real/list".into()), ("/box".into(), "/upstream/box".into())]);
+        fixture.files.extend([
+            ("/root/collection".into(), collection(json!([
+                {"type":"hpp","url":"list"},
+                {"type":"tvbox","url":box_url},
+                {"type":"kazumi","url":kazumi_url},
+                {"type":"miru","url":"miru.json"},
+                {"type":"hpp","url":"second.json"}
+            ]))),
+            ("/real/list".into(), hpp("fixture.source")),
+            ("/real/plugin.js".into(), code("1.0.0")),
+            ("/root/second.json".into(), hpp("fixture.second")),
+            ("/upstream/box".into(), json!({"sites":[{"key":"demo","name":"Box","type":1,"api":"./vod"}]}).to_string()),
+            ("/rule".into(), json!({"name":"Fixture rule","version":"1.0","baseURL":"https://example.com",
+                "searchURL":"https://example.com/?q=@keyword","searchList":"//a",
+                "searchName":".","searchResult":".","chapterResult":"//a"}).to_string()),
+            ("/root/miru.json".into(), json!([{"package":"fixture.miru","name":"Fixture Miru",
+                "type":"bangumi","version":"1.0.0","url":"miru.js"}]).to_string()),
+        ]);
+    }
+    let data = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(data.path().into(), Some(false)).unwrap());
+    let preview = collection_preview(&manager, &format!("{base}/start"), "collection").await.unwrap();
+    assert_eq!(preview["name"], "Fixture collection");
+    assert_eq!(preview["groups"].as_array().unwrap().len(), 5);
+    let rows = preview["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().all(|row| row["error"].is_null()), "{rows:?}");
+    assert_eq!(preview["groups"][1]["location"], box_url);
+    assert_eq!(preview["groups"][2]["name"], "Fixture rule");
+    let box_only = manager.preview_import(ImportKind::TvBox, vec![box_url], "box-only").await.unwrap();
+    let kazumi_only = manager.preview_import(ImportKind::Kazumi, vec![kazumi_url], "rule-only").await.unwrap();
+    assert_eq!(rows[1]["id"], box_only.items[0].id);
+    assert_eq!(rows[2]["id"], kazumi_only.items[0].id);
+    let plain_preview = serde_json::to_value(box_only).unwrap();
+    assert!(plain_preview.get("groups").is_none());
+    assert!(plain_preview["items"][0].get("groupId").is_none());
+    assert!(plain_preview["items"][0].get("matchesInstalledOrigin").is_none());
+    assert!(state.lock().unwrap().requests.iter().all(|(path, _)| !path.ends_with(".js")));
+    let installed = manager.apply_import(preview["token"].as_str().unwrap(),
+        vec![rows[0]["key"].as_str().unwrap().into()], false, false, "install").await.unwrap();
+    assert_eq!(installed.items[0].plugin.as_ref().unwrap().meta.id, "fixture.source");
+    let requests = &state.lock().unwrap().requests;
+    assert!(requests.iter().any(|(path, _)| path == "/real/plugin.js"));
+    assert!(!requests.iter().any(|(path, _)| path == "/root/repo/miru.js"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn collection_isolates_failures_and_limits() {
+    let (base, state, server) = server().await;
+    state.lock().unwrap().files.extend([
+        ("/sources".into(), collection(json!([
+            {"type":"future","url":"unsupported"},
+            {"type":"tvbox","url":"not-found"},
+            {"type":"hpp","url":"empty-include","include":[]},
+            {"type":"hpp","url":"list","include":["fixture.source","fixture.missing"]},
+            {"type":"hpp","url":"list"}
+        ]))),
+        ("/list".into(), json!({"plugins":[
+            {"id":"fixture.source","name":"Example","version":"1.0.0","url":"plugin.js"},
+            {"id":"fixture.excluded","name":"Excluded","version":"1.0.0","url":"other.js"}
+        ]}).to_string()),
+        ("/plugin.js".into(), code("1.0.0")),
+        ("/future".into(), json!({"format":"freetv-collection","version":2,"name":"Future","sources":[]}).to_string()),
+        ("/empty".into(), collection(json!([]))),
+        ("/oversized".into(), format!("{}{}", collection(json!([])), " ".repeat(1_048_577))),
+        ("/too-many".into(), collection(json!(vec![json!({"type":"hpp","url":"list"}); 501]))),
+    ]);
+    let data = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(data.path().into(), Some(false)).unwrap());
+    let preview = collection_preview(&manager, &format!("{base}/sources"), "partial").await.unwrap();
+    let rows = preview["items"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["error"]["code"] == "UNSUPPORTED"));
+    assert!(rows.iter().any(|row| row["error"]["code"] == "NETWORK"));
+    assert!(rows.iter().any(|row| row["source"].as_str().unwrap().ends_with("/empty-include")
+        && row["error"]["code"] == "INVALID_ARGUMENT"));
+    assert!(rows.iter().any(|row| row["id"] == "fixture.missing" && !row["error"].is_null()));
+    assert!(!rows.iter().any(|row| row["id"] == "fixture.excluded"));
+    let selected = rows.iter().find(|row| row["id"] == "fixture.source").unwrap();
+    let report = manager.apply_import(preview["token"].as_str().unwrap(),
+        vec![selected["key"].as_str().unwrap().into()], false, false, "selected").await.unwrap();
+    assert!(report.items[0].plugin.is_some());
+    assert_eq!(state.lock().unwrap().requests.iter().filter(|(path,_)| path == "/list").count(), 1);
+    assert!(!state.lock().unwrap().requests.iter().any(|(path, _)| path == "/empty-include"));
+    for path in ["future", "oversized", "too-many"] {
+        let invalid = collection_preview(&manager, &format!("{base}/{path}"), path).await.unwrap();
+        assert_eq!(invalid["items"][0]["error"]["code"], "INVALID_ARGUMENT");
+    }
+    let empty = collection_preview(&manager, &format!("{base}/empty"), "empty").await.unwrap();
+    assert_eq!(empty["items"], json!([]));
+    server.abort();
+}
+
+#[tokio::test]
+async fn collection_respects_batch_cap_and_cancel() {
+    let (base, state, server) = server().await;
+    let list = |prefix: &str, count: usize| {
+        let plugins: Vec<_> = (0..count)
+            .map(|index| json!({"id":format!("fixture.{prefix}{index}"),"name":"Fixture",
+                "version":"1.0.0","url":"plugin.js"}))
+            .collect();
+        json!({"plugins":plugins}).to_string()
+    };
+    state.lock().unwrap().files.extend([
+        ("/below-cap".into(), collection(json!([
+            {"type":"hpp","url":"list-a"}, {"type":"hpp","url":"list-b"}
+        ]))),
+        ("/at-cap".into(), collection(json!([
+            {"type":"hpp","url":"list-a"}, {"type":"hpp","url":"list-c"},
+            {"type":"hpp","url":"list-d"}, {"type":"hpp","url":"list-e"}
+        ]))),
+        ("/cancel-collection".into(), collection(json!([
+            {"type":"hpp","url":"slow"}, {"type":"hpp","url":"after-cancel"}
+        ]))),
+        ("/list-a".into(), list("a", 500)),
+        ("/list-b".into(), list("b", 9)),
+        ("/list-c".into(), list("c", 500)),
+        ("/list-d".into(), list("d", 500)),
+        ("/list-e".into(), list("e", 500)),
+        ("/ordinary".into(), list("plain", 1)),
+        ("/slow".into(), list("slow", 1)),
+    ]);
+    let data = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(data.path().into(), Some(false)).unwrap());
+    let preview = collection_preview(&manager, &format!("{base}/below-cap"), "below-cap").await.unwrap();
+    assert_eq!(preview["items"].as_array().unwrap().len(), 509);
+    for paths in [["ordinary", "at-cap"], ["at-cap", "ordinary"]] {
+        let error = hghub_hpp::ipc::dispatch(&manager, "distribution.preview".into(), json!({
+            "kind":"auto", "locations":paths.map(|path| format!("{base}/{path}")), "requestId":"over-cap"
+        })).await.err().unwrap();
+        assert_eq!(error.code, "INVALID_ARGUMENT");
+    }
+
+    let cancelling_manager = manager.clone();
+    let location = format!("{base}/cancel-collection");
+    let pending = tokio::spawn(async move {
+        collection_preview(&cancelling_manager, &location, "cancel-collection").await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !state.lock().unwrap().requests.iter().any(|(path, _)| path == "/slow") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    manager.cancel("cancel-collection").await;
+    let error = tokio::time::timeout(Duration::from_millis(350), pending)
+        .await.unwrap().unwrap().err().unwrap();
+    assert_eq!(error.code, "CANCELLED");
+    assert!(!state.lock().unwrap().requests.iter().any(|(path, _)| path == "/after-cancel"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn collection_rejects_two_selected_candidates_with_one_id() {
+    let (base, state, server) = server().await;
+    let list = |version: &str| json!({"plugins":[{"id":"fixture.source","name":"Example","version":version,"url":"plugin.js"}]}).to_string();
+    state.lock().unwrap().files.extend([
+        ("/collection".into(), collection(json!([{"type":"hpp","url":"a/list"},{"type":"hpp","url":"b/list"}]))),
+        ("/a/list".into(), list("1.0.0")), ("/b/list".into(), list("1.0.1")),
+        ("/a/plugin.js".into(), code("1.0.0")), ("/b/plugin.js".into(), code("1.0.1")),
+    ]);
+    let data = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(data.path().into(), Some(false)).unwrap());
+    let first = manager.preview_import(ImportKind::Hpp, vec![format!("{base}/a/list")], "first").await.unwrap();
+    manager.apply_import(&first.token, keys(&first), false, false, "first-install").await.unwrap();
+    let preview = collection_preview(&manager, &format!("{base}/collection"), "conflict").await.unwrap();
+    let rows = preview["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["matchesInstalledOrigin"], true);
+    assert_eq!(rows[1]["matchesInstalledOrigin"], false);
+    let chosen: Vec<String> = rows.iter().map(|row| row["key"].as_str().unwrap().into()).collect();
+    let token = preview["token"].as_str().unwrap();
+    match manager.apply_import(token, chosen.clone(), false, false, "duplicate").await {
+        Err(error) => assert_eq!(error.code, "INVALID_ARGUMENT"),
+        Ok(_) => panic!("one plugin ID must not install from two sources"),
+    }
+    let installed = manager.list().await;
+    assert_eq!(installed[0].meta.version, "1.0.0");
+    assert_eq!(installed[0].origin.as_ref().unwrap().manifest.as_deref(), Some(format!("{base}/a/list").as_str()));
+    assert!(!state.lock().unwrap().requests.iter().any(|(path, _)| path == "/b/plugin.js"));
+    let report = manager.apply_import(token, vec![chosen[1].clone()], false, false, "one-source").await.unwrap();
+    assert_eq!(report.items[0].plugin.as_ref().unwrap().meta.version, "1.0.1");
+    server.abort();
 }
 
 #[tokio::test]

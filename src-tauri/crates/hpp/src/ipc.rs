@@ -137,11 +137,11 @@ pub async fn dispatch(
             Value::Null
         }
         "distribution.preview" => {
-            use crate::manager::ImportInput;
+            use crate::manager::{ImportInput, PreviewMode};
             let mode = if p["kind"] == "auto" {
-                None
+                PreviewMode::Auto
             } else {
-                Some(serde_json::from_value(p["kind"].clone())
+                PreviewMode::Source(serde_json::from_value(p["kind"].clone())
                     .map_err(|_| PluginError::invalid("请选择自动识别、FreeTV 插件、TVBox 源、Kazumi 规则或 Miru 扩展"))?)
             };
             let input = match (p.get("locations"), p.get("content")) {
