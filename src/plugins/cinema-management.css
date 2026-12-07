@@ -27,7 +27,14 @@
   font-size: 14px;
   color: var(--p-mut);
 }
-.cinema-settings .refined-settings-group > section > button:hover { background: var(--p-hover); }
+.cinema-settings .settings-entry { display: block; width: 100%; text-align: start; }
+.cinema-settings summary.settings-entry { cursor: pointer; list-style: none; }
+.cinema-settings summary.settings-entry::-webkit-details-marker { display: none; }
+.cinema-settings details[open] > summary .settings-disclosure-arrow { transform: rotate(90deg); }
+@media (hover: hover) and (pointer: fine) {
+  .cinema-settings .settings-entry:hover { background: var(--p-hover); }
+}
+.cinema-settings .settings-action { font-size: 13px; white-space: nowrap; }
 .cinema-settings .settings-select { min-height: 36px; max-width: 100%; }
 .cinema-settings .settings-appearance { grid-column: 1 / -1; }
 .cinema-settings .settings-appearance > section {
@@ -59,8 +66,6 @@
     border-top: 1px solid var(--surface-border);
   }
 }
-.cinema-settings .hpp-resolver-preferences summary { min-height: 32px; line-height: 32px; }
-
 .hpp-plugins-page.cinema-management .cinema-management-header { flex-wrap: wrap; }
 .hpp-plugins-page.cinema-management .cinema-management-header h1 {
   flex: 1 1 7rem;
@@ -329,8 +334,7 @@
 }
 .refined-mobile.cinema-settings > .cinema-settings-scroll { padding: 0 16px 28px; }
 .refined-mobile.cinema-settings .settings-select,
-.refined-mobile.cinema-settings .hpp-resolver-preferences button,
-.refined-mobile.cinema-settings .hpp-resolver-preferences summary { min-height: 44px; }
+.refined-mobile.cinema-settings .settings-action { min-height: 44px; }
 .refined-mobile.hpp-plugins-page.cinema-management .cinema-management-header > .hpp-provider-tabs { flex-basis: 100%; }
 .refined-mobile.hpp-plugins-page.cinema-management .cinema-management-header h1 { flex-basis: 0; }
 .refined-mobile.hpp-plugins-page.cinema-management .plugin-management-segments { width: 100%; }

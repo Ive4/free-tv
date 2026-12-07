@@ -1,9 +1,9 @@
 import ProxySettings from "./ProxySettings";
 import { CacheSettingsEntry } from "./CacheSettings";
 import { playbackSources, SourcePicker, type SourcePickerOpening } from "./ImmersiveHome";
-import { IPlugin, IBack, IChevR, IGrid, IHome, IMoon, ISun, IVolMute, IPlayF, IRefresh, IHeart, IInfo, ISparkF, ITelevision, ISquare, ISource, INext, IShuffle, ILayers, ITimer, IDownload, IEye, IShield } from "../icons";
+import { IPlugin, IBack, IChevR, IGrid, IHome, IMoon, ISun, IVolMute, IPlayF, IRefresh, IHeart, IHist, IInfo, ISparkF, ITelevision, ISquare, ISource, INext, IShuffle, ILayers, ITimer, IDownload, IEye, IShield } from "../icons";
 import type { ReactNode } from "react";
-import { IconButton, Panel, Toggle } from "../components/ui";
+import { Button, IconButton, Panel, Toggle } from "../components/ui";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { checkAppUpdate, type AppRelease } from "../appUpdates";
@@ -16,6 +16,7 @@ import { pluginError } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import { pendingUpdates, type UpdatePolicy } from "./updateClient";
 import { MAX_SOURCE_CHECK_CONCURRENCY, MAX_SOURCE_CHECK_TIMEOUT } from "./useSourceChecks";
+import { Setting } from "./Setting";
 import "./cinema-management.css";
 export default function ApplicationSettings({ onBack, managePlugins, setDesktopTvMode, changingTvMode }: {
   onBack: () => void;
@@ -45,7 +46,7 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
     <header className="cinema-management-header">
       <IconButton onClick={onBack} aria-label="返回" className="pressable"><IBack size={20}/></IconButton>
       <h1>设置</h1>
-      <button className="cinema-settings-plugin" onClick={managePlugins} aria-label="插件中心" data-tv-remote-confirm>
+      <button type="button" className="cinema-settings-plugin" onClick={managePlugins} aria-label="插件中心" data-tv-remote-confirm>
         <Setting icon={<IPlugin size={19}/>} title="插件中心" description={updates ? `${updates} 个插件有更新` : undefined}><IChevR size={17}/></Setting>
       </button>
     </header>
@@ -70,7 +71,7 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
       <div className="refined-settings-column">
       <Section title="播放">
         <Setting icon={<IPlayF size={16}/>} title="首页自动播放"><Toggle label="首页自动播放" on={host.prefs.homeAutoPlay} onChange={homeAutoPlay=>host.setPrefs({homeAutoPlay})}/></Setting>
-        <button className="w-full text-left" onClick={event=>setPicker(event.detail>0?"pointer":"keyboard")} aria-haspopup="dialog"><Setting icon={<ISource size={16}/>} title="首页播放片源" description={host.prefs.homeMode==="all"?`全部片源 · ${available.length} 个`:host.prefs.homeMode==="single"?selected[0]?.meta.name||"尚未选择片源":`已选择 ${selected.length} 个片源`}><IChevR size={15}/></Setting></button>
+        <button type="button" className="settings-entry" onClick={event=>setPicker(event.detail>0?"pointer":"keyboard")} aria-haspopup="dialog"><Setting icon={<ISource size={16}/>} title="首页播放片源" description={host.prefs.homeMode==="all"?`全部片源 · ${available.length} 个`:host.prefs.homeMode==="single"?selected[0]?.meta.name||"尚未选择片源":`已选择 ${selected.length} 个片源`}><IChevR size={16}/></Setting></button>
         <Setting icon={<IVolMute size={16}/>} title="启动时静音" description="开启后，下次启动时静音"><Toggle label="启动时静音" on={app.muteOnStartup} onChange={app.setMuteOnStartup}/></Setting>
         <Setting icon={<INext size={16}/>} title="自动播放下一条" description="播完后继续下一集或下一部作品"><Toggle label="自动播放下一条" on={host.prefs.autoNext} onChange={autoNext=>host.setPrefs({autoNext})}/></Setting>
         <Setting icon={<IShuffle size={16}/>} title="播放失败后尝试其他播放流" description="尝试当前来源可用的其他播放流"><Toggle label="播放失败后尝试其他播放流" on={host.prefs.playbackFallback} onChange={playbackFallback=>host.setPrefs({playbackFallback})}/></Setting>
@@ -93,10 +94,19 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
         <Setting icon={<IEye size={16}/>} title="显示成人内容" description="控制来源中的成人内容展示"><Toggle label="显示成人内容" on={host.prefs.mature} onChange={mature=>host.setPrefs({mature})}/></Setting>
       </Section>
       </div><div className="refined-settings-column"><Section title="本地数据"><Setting icon={<IHeart size={16}/>} title="本地片库" description={`${host.library.filter(e=>e.favorite).length} 部收藏 · ${host.library.filter(e=>e.lastProgress).length} 条观看记录`}/>
-        <details className="px-3.5 py-3 hpp-resolver-preferences" aria-label="解析器站点偏好"><summary className="text-[12.5px] cursor-pointer">解析器站点偏好</summary><div className="mt-3 text-xs text-mut">
-          {Object.entries(resolverPrefs).map(([site,id])=><div className="flex gap-2 py-2" key={site}><span className="flex-1 break-all">{site} · {host.plugins.find(p=>p.meta.id===id)?.meta.name||id}</span><button aria-label={`忘记 ${site} 的解析器`} disabled={clearing} onClick={()=>void clearResolver(site)}>忘记</button></div>)}
-          {!Object.keys(resolverPrefs).length&&<p>暂无记住的站点。</p>}<button className="mt-3 text-primary" disabled={clearing||!Object.keys(resolverPrefs).length} onClick={()=>void clearResolver()}>清空解析器偏好</button>
-        </div></details>
+        <details className="hpp-resolver-preferences" aria-label="解析器站点偏好">
+          <summary className="settings-entry">
+            <Setting icon={<IHist size={16}/>} title="解析器站点偏好"><IChevR size={16} className="settings-disclosure-arrow"/></Setting>
+          </summary>
+          <div className="flex flex-col gap-2 p-3.5 text-[13px] text-mut">
+            {Object.entries(resolverPrefs).map(([site, id]) => <div className="flex items-center gap-3" key={site}>
+              <span className="min-w-0 flex-1 break-all">{site} · {host.plugins.find(p=>p.meta.id===id)?.meta.name||id}</span>
+              <Button className="settings-action shrink-0" aria-label={`忘记 ${site} 的解析器`} disabled={clearing} onClick={()=>void clearResolver(site)}>忘记</Button>
+            </div>)}
+            {!Object.keys(resolverPrefs).length && <p>暂无记住的站点。</p>}
+            <Button className="settings-action self-end" disabled={clearing || !Object.keys(resolverPrefs).length} onClick={()=>void clearResolver()}>清空解析器偏好</Button>
+          </div>
+        </details>
       </Section>
       <Section title="网络">
         {!isMobile && <Setting icon={<ITelevision size={16}/>} title="电视模式" description="允许手机配对和遥控这台电脑">
@@ -152,9 +162,9 @@ function AppUpdateSetting() {
   };
   return <div>
     <Setting icon={<IRefresh size={16}/>} title="应用更新" description={<span role="status">{message}</span>}>
-      <div className="flex flex-col items-end gap-2 text-[12px] text-primary">
-        {release?.available && <button className="pressable disabled:opacity-50" disabled={opening || checking} onClick={() => void open()}>{opening ? "正在打开…" : "前往下载"}</button>}
-        <button className="pressable disabled:opacity-50" disabled={checking || opening} onClick={() => void check()}>{checking ? "检查中…" : release ? "重新检查" : "检查更新"}</button>
+      <div className="flex flex-col items-stretch gap-2">
+        {release?.available && <Button className="settings-action" variant="primary" disabled={opening || checking} onClick={() => void open()}>{opening ? "正在打开…" : "前往下载"}</Button>}
+        <Button className="settings-action" disabled={checking || opening} onClick={() => void check()}>{checking ? "检查中…" : release ? "重新检查" : "检查更新"}</Button>
       </div>
     </Setting>
     {error && <div className="px-3.5 pb-3"><Notice error={error}/></div>}
@@ -162,5 +172,4 @@ function AppUpdateSetting() {
 }
 
 // Reused Settings row/section structure from 5f88442.
-function Section({title,children,className=""}:{title:string;children:ReactNode;className?:string}) {return <div className={`refined-settings-group ${className}`}><h2 className="text-[10.5px] font-semibold text-dim tracking-wide px-1 mt-4 mb-1.5">{title}</h2><Panel as="section" className="divide-y divide-s3">{children}</Panel></div>;}
-function Setting({icon,title,description,children,remoteConfirm}:{icon:ReactNode;title:string;description?:ReactNode;children?:ReactNode;remoteConfirm?:boolean}) {return <div className="flex items-center gap-3 px-3.5 py-3" data-icon-trigger data-tv-remote-confirm={remoteConfirm}><span className="shrink-0 w-8 h-8 rounded-full bg-s3 flex items-center justify-center text-primary">{icon}</span><div className="flex-1 min-w-0"><div className="text-[12.5px] text-on">{title}</div>{description&&<div className="text-[10.5px] text-mut">{description}</div>}</div><div className="shrink-0 flex">{children}</div></div>;}
+function Section({title,children,className=""}:{title:string;children:ReactNode;className?:string}) {return <div className={`refined-settings-group ${className}`}><h2 className="text-[10.5px] font-semibold text-dim tracking-wide px-1 mt-4 mb-1.5">{title}</h2><Panel as="section" className="divide-y divide-(--surface-border)">{children}</Panel></div>;}

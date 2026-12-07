@@ -173,20 +173,19 @@
 .hpp-picker-heading>div{flex:1}
 .hpp-picker-heading h2{font-size:20px;font-weight:650}
 .hpp-picker-heading p{font-size:11px;color:var(--p-mut);margin-top:7px;line-height:1.6}
-.hpp-source-picker button{border:0;padding:8px 12px;border-radius:var(--r-sm);background:var(--hg-quiet-button-glass);color:var(--p-on);cursor:pointer}
-.hpp-source-picker button.primary{background:var(--hg-button-glass);color:var(--p-on);box-shadow:var(--hg-button-rim)}
-.hpp-source-picker button:disabled{opacity:.4;cursor:default}
-.hpp-picker-heading>button{padding:6px;background:transparent}
-.hpp-segmented{display:flex;background:var(--p-s1);border-radius:8px;padding:4px;gap:4px;margin-bottom:16px}
-.hpp-segmented button{flex:1;background:transparent;font-size:12px}
-.hpp-segmented button[aria-pressed=true]{background:var(--p-s3);color:var(--p-primary)}
+.hpp-source-picker .hg-button{min-height:44px;font-size:13px;white-space:nowrap}
+.hpp-picker-modes{display:flex;margin-bottom:16px}
+.hpp-picker-modes > .hg-segment{flex:1;min-height:44px}
 .hpp-picker-list{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;max-height:320px;overflow:auto;margin-bottom:20px}
 .hpp-picker-list label{display:flex;align-items:center;gap:12px;padding:12px 5px;cursor:pointer}
 .hpp-picker-list label>span:nth-child(2){flex:1;min-width:0}
 .hpp-picker-list strong{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hpp-picker-list small{display:block;font-size:10px;color:var(--p-mut);margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hpp-picker-list input{width:16px;height:16px;accent-color:var(--p-primary)}
-.hpp-source-picker footer{display:flex;justify-content:space-between;gap:12px;border-top:1px solid #8882;padding-top:16px}
+.hpp-source-picker footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;border-top:1px solid #8882;padding-top:16px}
+@media (max-width:480px) {
+  .hpp-source-picker footer .hg-button{padding-inline:10px}
+}
 .hpp-page button.hpp-source-setting{display:flex;gap:13px;width:100%;padding:14px;text-align:left;background:var(--p-s2)}
 .hpp-source-setting>span{flex:1}.hpp-source-setting strong{display:block;font-weight:600;font-size:13px}.hpp-source-setting small{display:block;margin-top:5px;color:var(--p-mut);font-size:11px}
 .hpp-now-playing,.hpp-home-navigation,.hpp-home-hint,.hpp-content-settings{transition:opacity .2s}

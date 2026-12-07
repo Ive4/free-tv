@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler } from "react";
 import { registerBackHandler } from "../back";
 import LoadingStatus from "../components/LoadingStatus";
+import { Button, IconButton, SegmentedControl } from "../components/ui";
 import { IClose, IGrid, IPlayF } from "../icons";
 import { libraryKey, useHost, type LibraryEntry, type LocalProgress } from "./HostContext";
 import { pluginError, type InstalledPlugin } from "./client";
@@ -207,10 +208,23 @@ export function SourcePicker({ opening, plugins, close, manage }: { opening: Sou
   return <dialog ref={ref} className="hpp-source-picker" aria-labelledby="source-picker-title"
     onCancel={event => { event.preventDefault(); dismiss(); }}
     onClick={event => { if (event.target === event.currentTarget) dismiss(event.detail > 0); }}>
-    <div className="hpp-picker-heading"><div><h2 id="source-picker-title">选择首页片源</h2><p>从选中的片源随机播放，选择会自动记住</p></div><button aria-label="关闭片源选择" onClick={event => dismiss(event.detail > 0)}><IClose size={20}/></button></div>
-    <div className="hpp-segmented" role="group" aria-label="片源选择模式">{([["single", "单选"], ["multiple", "多选"], ["all", "全选"]] as const).map(([id, title]) => <button key={id} aria-pressed={mode === id} onClick={() => { setMode(id); if (id === "single") setIds(ids.filter(v => plugins.some(p => p.meta.id === v)).slice(0, 1)); }}>{title}</button>)}</div>
+    <div className="hpp-picker-heading">
+      <div><h2 id="source-picker-title">选择首页片源</h2><p>从选中的片源随机播放，选择会自动记住</p></div>
+      <IconButton aria-label="关闭片源选择" onClick={event => dismiss(event.detail > 0)}><IClose size={20}/></IconButton>
+    </div>
+    <SegmentedControl className="hpp-picker-modes" label="片源选择模式" value={mode}
+      options={[{ value: "single", label: "单选" }, { value: "multiple", label: "多选" }, { value: "all", label: "全选" }]}
+      onChange={nextMode => {
+        setMode(nextMode);
+        if (nextMode === "single") setIds(ids.filter(id => plugins.some(plugin => plugin.meta.id === id)).slice(0, 1));
+      }}/>
     <div className="hpp-picker-list">{plugins.map(p => <label key={p.meta.id}><span className="hpp-plugin-icon"><IGrid size={20}/></span><span><strong>{p.meta.name}</strong><small>{p.meta.description || "已启用的数据源"}</small></span><input name="home-source" type={mode === "single" ? "radio" : "checkbox"} disabled={mode === "all"} checked={mode === "all" || ids.includes(p.meta.id)} onChange={e => setIds(mode === "single" ? [p.meta.id] : e.target.checked ? [...ids, p.meta.id] : ids.filter(id => id !== p.meta.id))}/></label>)}</div>
     {!plugins.length && (pluginList.kind !== "ready" ? <PluginListFeedback state={pluginList} retry={reload}/>
-      : <p className="hpp-muted">还没有可播放的片源。</p>)}<footer><button onClick={() => { dismiss(); manage(); }}>管理插件</button><button onClick={() => { setMode("multiple"); setIds([]); }}>清空选择</button><button className="primary" onClick={event => { setPrefs({ homeMode: mode, homeIds: ids }); dismiss(event.detail > 0); }}>保存选择</button></footer>
+      : <p className="hpp-muted">还没有可播放的片源。</p>)}
+    <footer>
+      <Button onClick={() => { dismiss(); manage(); }}>管理插件</Button>
+      <Button onClick={() => { setMode("multiple"); setIds([]); }}>清空选择</Button>
+      <Button variant="primary" onClick={event => { setPrefs({ homeMode: mode, homeIds: ids }); dismiss(event.detail > 0); }}>保存选择</Button>
+    </footer>
   </dialog>;
 }

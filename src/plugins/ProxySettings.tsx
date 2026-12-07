@@ -5,6 +5,7 @@ import { IChevR, IClose, IFileText, ILink, IPlus, IRefresh } from "../icons";
 import { registerBackHandler } from "../back";
 import { pluginCommand, pluginError, type ProxyConfig, type ProxyDraft, type ProxyPolicy, type ProxySource } from "./client";
 import { useHost } from "./HostContext";
+import { Setting } from "./Setting";
 
 type Probe = { ok: boolean; ms: number; error?: string; route?: ProxySource | "direct" };
 type ProfileChange = { kind: "replace"; draftId: string } | { kind: "remove" };
@@ -40,10 +41,8 @@ export default function ProxySettings() {
 
   const summary = saved ? `${policies[saved.policy]} · ${labels[saved.source]}` : "设置应用使用的代理";
   return <>
-    <button className="hg-proxy-setting" onClick={() => setOpen(true)} aria-haspopup="dialog">
-      <span className="hg-proxy-icon"><ILink size={17}/></span>
-      <span><b>代理访问</b><small>{summary}</small></span>
-      <IChevR size={16}/>
+    <button type="button" className="settings-entry" onClick={() => setOpen(true)} aria-haspopup="dialog">
+      <Setting icon={<ILink size={16}/>} title="代理访问" description={summary}><IChevR size={16}/></Setting>
     </button>
     {open && <ProxyDialog onClose={() => setOpen(false)} onSaved={setSaved}/>}
   </>;

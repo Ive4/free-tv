@@ -14,7 +14,7 @@
 .hg-cache-dialog .cache-settings { height: auto; padding: 0; overflow: visible; }
 .hg-cache-dialog .cache-settings > header { justify-content: space-between; }
 .hg-cache-dialog .cache-settings > header h1 { font-size: 18px; }
-.hg-cache-dialog .cache-settings > header button { width: 36px; height: 36px; padding: 0; }
+.cache-settings .hg-button { min-height: 44px; font-size: 13px; }
 
 .cache-settings header,
 .cache-settings-summary,

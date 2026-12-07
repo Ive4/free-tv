@@ -171,7 +171,6 @@
 .refined-settings-grid>.hpp-error {grid-column:1/-1}
 .refined-settings-group>h2 {font-size:13px;color:var(--p-dim);margin:0 12px 8px;letter-spacing:0}
 .refined-settings-group>section {padding:4px}
-.refined-settings-group>section>div {border-color:var(--surface-border)}
 .refined-settings-group section .text-\[12\.5px\] {font-size:14px}
 .refined-settings-group section .text-\[10\.5px\] {font-size:12px;line-height:18px;margin-top:3px}
 .refined-settings-group section .rounded-full {border-radius:var(--r-sm)}

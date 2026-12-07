@@ -29,7 +29,6 @@
 .hg-button[data-variant="primary"],
 .hpp-page button.primary,
 .hpp-plugins-page .hpp-distribution-location button,
-.hpp-source-picker button.primary,
 .hg-watch-action,
 .tv-remote-scan > button {
   -webkit-backdrop-filter: var(--hg-button-blur);

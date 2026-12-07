@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Button, Panel } from "../components/ui";
+import { Button, IconButton, Panel } from "../components/ui";
 import { IBack, ICache, IChevR, IClose } from "../icons";
 import { registerBackHandler } from "../back";
 import { pluginError } from "./client";
 import { notifyContentCacheCleared } from "./metadataCache";
+import { Setting } from "./Setting";
 import "./cache-settings.css";
 
 const cacheKinds = [
@@ -41,10 +42,8 @@ export function CacheSettingsEntry() {
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   return <>
-    <button type="button" className="hg-proxy-setting" aria-label="打开缓存设置" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-      <span className="hg-proxy-icon"><ICache size={17}/></span>
-      <span><b>缓存设置</b><small>查看占用与清理缓存</small></span>
-      <IChevR size={16}/>
+    <button type="button" className="settings-entry" aria-label="打开缓存设置" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <Setting icon={<ICache size={16}/>} title="缓存设置" description="查看占用与清理缓存"><IChevR size={16}/></Setting>
     </button>
     {open && <CacheSettingsDialog onClose={close}/>}
   </>;
@@ -105,9 +104,9 @@ export default function CacheSettings({ onBack, onClose }: CacheSettingsProps) {
 
   return <section className={`cache-settings ${onBack ? "cache-settings-page" : ""}`} aria-labelledby="cache-settings-title">
     <header>
-      {onBack && <Button onClick={onBack} aria-label="返回设置"><IBack size={16}/></Button>}
+      {onBack && <IconButton onClick={onBack} aria-label="返回设置"><IBack size={16}/></IconButton>}
       <h1 id="cache-settings-title">缓存设置</h1>
-      {onClose && <Button onClick={onClose} aria-label="关闭缓存设置"><IClose size={20}/></Button>}
+      {onClose && <IconButton onClick={onClose} aria-label="关闭缓存设置"><IClose size={20}/></IconButton>}
     </header>
     {state ? <>
       <div className="cache-settings-summary">
