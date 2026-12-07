@@ -8,11 +8,6 @@ fn text<'a>(p: &'a Value, key: &str) -> Result<&'a str> {
         .as_str()
         .ok_or_else(|| PluginError::invalid(format!("缺少 {key}")))
 }
-fn proxy_draft(p: &Value) -> Result<(crate::proxy::Source, bool, &str)> {
-    let source = crate::proxy::Source::parse(text(p, "source")?).map_err(PluginError::invalid)?;
-    let enabled = p["enabled"].as_bool().ok_or_else(|| PluginError::invalid("enabled 必须为布尔值"))?;
-    Ok((source, enabled, p["url"].as_str().unwrap_or("")))
-}
 fn stream_index(p: &Value, key: &str) -> Result<usize> {
     match p.get(key) {
         None => Ok(0),
@@ -51,15 +46,21 @@ pub async fn dispatch(
             serde_json::from_value(p.clone()).map_err(|_| PluginError::invalid("播放能力格式无效"))?
         ).await?}),
         "proxy.get" => crate::proxy::get(),
-        "proxy.set" => {
-            let (source, enabled, url) = proxy_draft(p)?;
-            manager.set_default_proxy(source, enabled, url).await?
-        }
-        "proxy.test" => {
-            let (source, enabled, url) = proxy_draft(p)?;
-            crate::proxy::probe(source, enabled, url, text(p, "target")?)
-                .await
-                .map_err(PluginError::invalid)?
+        "proxy.set" => manager.set_default_proxy(p).await?,
+        "proxy.test" => manager.probe_proxy(p, text(p, "target")?).await?,
+        "proxy.prepare" => {
+            let input = &p["input"];
+            match text(input, "kind")? {
+                "yaml" => crate::proxy::prepare(
+                    text(input, "yaml")?.to_owned(), text(input, "name")?.to_owned(), None,
+                ).await.map_err(PluginError::invalid)?,
+                "subscription" => manager.prepare_proxy_subscription(text(input, "url")?.to_owned()).await?,
+                "refresh" => {
+                    let url = crate::proxy::subscription().ok_or_else(|| PluginError::invalid("没有可更新的代理订阅"))?;
+                    manager.prepare_proxy_subscription(url).await?
+                }
+                _ => return Err(PluginError::invalid("代理配置来源无效")),
+            }
         }
         "proxy.plugin.set" => {
             let mode = serde_json::from_value(p["mode"].clone())

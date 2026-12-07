@@ -88,6 +88,7 @@ pub struct PluginInfo {
     pub revision: String,
     pub proxy_mode: crate::proxy::PluginMode,
     pub default_proxy_enabled: bool,
+    pub default_proxy_policy: crate::proxy::Policy,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_check: Option<SourceCheck>,
 }
@@ -100,6 +101,7 @@ pub struct PluginManager {
     mutation: tokio::sync::Mutex<()>,
     strict: Option<bool>,
     cooldown: Arc<Mutex<HashMap<String, Instant>>>,
+    distribution_network: Arc<Network>,
     distribution: distribution::Distribution,
     sync: plugin_sync::PluginSync,
     updater: updater::Updater,
@@ -160,6 +162,7 @@ impl PluginManager {
             root.join("resolver-preferences.json"),
         )?;
         let disk_cache = Arc::new(crate::disk_cache::DiskCache::open(&root, cache_dir)?);
+        let distribution_network = Arc::new(Self::new_distribution_network(&root, strict, cooldown.clone())?);
         Ok(Self {
             media_capabilities: Default::default(),
             root,
@@ -169,6 +172,7 @@ impl PluginManager {
             mutation: tokio::sync::Mutex::new(()),
             strict,
             cooldown,
+            distribution_network,
             distribution: Default::default(),
             sync: Default::default(),
             updater,
@@ -562,7 +566,8 @@ impl PluginManager {
             revision: p.revision.clone(),
             proxy_mode: p.entry.proxy_mode,
             default_proxy_enabled: crate::proxy::default_enabled(),
-            source_check: p.source_health.current(&p.entry, &p.network.proxy_route().cache_key()),
+            default_proxy_policy: crate::proxy::default_policy(),
+            source_check: p.source_health.current(&p.entry, &p.network.proxy_fingerprint()),
         }
     }
     pub async fn list(&self) -> Vec<PluginInfo> {
@@ -586,7 +591,7 @@ impl PluginManager {
                 .join("plugin.previous.json")
                 .exists();
             if info.meta.kind == "resolver" {
-                resolver_routes.insert(info.meta.id.clone(), p.network.proxy_route().cache_key());
+                resolver_routes.insert(info.meta.id.clone(), p.network.proxy_fingerprint());
             }
             if let Some(routes) = p.source_health.resolver_routes()
                 .filter(|routes| info.source_check.is_some() && !routes.is_empty())
@@ -988,9 +993,9 @@ impl PluginManager {
         Ok(Self::settings(&self.get(id).await?.lock().await.entry))
     }
 
-    pub(crate) async fn set_default_proxy(&self, source: crate::proxy::Source, enabled: bool, url: &str) -> Result<Value> {
+    pub(crate) async fn set_default_proxy(&self, options: &Value) -> Result<Value> {
         let _mutation = self.mutation.lock().await;
-        crate::proxy::set(source, enabled, url).map_err(PluginError::invalid)
+        crate::proxy::save_options(options).await.map_err(PluginError::invalid)
     }
 
     pub(crate) async fn set_proxy_mode(&self, id: &str, mode: crate::proxy::PluginMode) -> Result<PluginInfo> {

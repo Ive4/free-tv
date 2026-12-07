@@ -73,12 +73,18 @@ pub struct Network {
     cache: Mutex<ResponseCache>,
     private_requests: AtomicU64,
     clients: tokio::sync::Mutex<HashMap<String, (Instant, reqwest::Client)>>,
+    auto_routes: Mutex<proxy::auto::Routes>,
     pub cooldown: Arc<Mutex<HashMap<String, Instant>>>,
 }
 #[derive(Clone)]
 struct RedactedSetCookie;
 #[derive(Clone)]
 struct CredentialedResponse;
+#[derive(Clone)]
+pub(crate) struct Egress {
+    pub(crate) path: Option<String>,
+    pub(crate) via_proxy: bool,
+}
 
 #[derive(Clone)]
 struct CachedResponse {
@@ -139,6 +145,7 @@ impl Network {
             cache: Default::default(),
             private_requests: AtomicU64::new(0),
             clients: Default::default(),
+            auto_routes: Default::default(),
             cooldown,
         })
     }
@@ -152,6 +159,14 @@ impl Network {
 
     pub(crate) fn proxy_route(&self) -> Route {
         proxy::route(*self.proxy_mode.lock().unwrap())
+    }
+
+    pub(crate) fn proxy_fingerprint(&self) -> String {
+        let route = self.proxy_route();
+        if route.stable() {
+            return route.cache_key();
+        }
+        format!("{}:{}:{}", route.cache_key(), route.builtin_revision(), self.auto_routes.lock().unwrap().fingerprint())
     }
     pub fn target(&self, raw: &str) -> Result<Url> {
         crate::model::url(raw, self.meta.allow_insecure_http, false)?;
@@ -425,7 +440,7 @@ impl Network {
     }
     // A pool is bound to validated DNS answers and the effective network policy.
     // Revalidate periodically; never reuse a pool across proxy/security changes.
-    async fn client(&self, route: &Route, target: &Url, cancel: &CancellationToken) -> Result<reqwest::Client> {
+    async fn client(&self, route: &Route, target: &Url, cancel: &CancellationToken) -> Result<(reqwest::Client, Option<proxy::DialReceipt>)> {
         let strict = self.strict();
         let key = format!(
             "{}:{}:{}",
@@ -438,12 +453,12 @@ impl Network {
             guard = self.clients.lock() => guard,
         };
         pools.retain(|_, (created, _)| created.elapsed() < Duration::from_secs(60));
-        if let Some((_, client)) = pools.get(&key) {
-            return Ok(client.clone());
+        if let Some((_, client)) = pools.get(&key).filter(|_| route.stable()) {
+            return Ok((client.clone(), None));
         }
         let addrs = tokio::select! {
             _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-            value = network_policy::resolve_target(target, strict) => value.map_err(|e| PluginError::new("NETWORK", e))?,
+            value = proxy::resolve(route, target, strict) => value.map_err(|e| PluginError::new("NETWORK", e))?,
         };
         let builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -453,10 +468,13 @@ impl Network {
             .pool_max_idle_per_host(6)
             .user_agent("HGhub/HPP-dev")
             .resolve_to_addrs(target.host_str().unwrap(), &addrs);
-        let client = proxy::configure(builder, route)
-            .map_err(|e| PluginError::new("NETWORK", e))?
-            .build()
+        let (builder, receipt) = proxy::configure_target(builder, route, target, &addrs).await
+            .map_err(|e| PluginError::new("NETWORK", e))?;
+        let client = builder.build()
             .map_err(|_| PluginError::new("NETWORK", "无法创建 HTTP 客户端"))?;
+        if !route.stable() {
+            return Ok((client, receipt));
+        }
         if pools.len() >= 32 {
             if let Some(oldest) = pools
                 .iter()
@@ -467,7 +485,7 @@ impl Network {
             }
         }
         pools.insert(key, (Instant::now(), client.clone()));
-        Ok(client)
+        Ok((client, receipt))
     }
     pub async fn request(
         &self,
@@ -488,6 +506,9 @@ impl Network {
     }
 
     pub(crate) fn cache_target_for(&self, raw: &str, headers: &HeaderMap, artwork: bool) -> Option<Url> {
+        if !self.proxy_route().stable() {
+            return None;
+        }
         let target = self.target(raw).ok()?;
         let (session, cookies) = self.request_cookies(&target, true);
         if (target.query().is_some() && !(artwork && public_artwork_query(&target)))
@@ -501,6 +522,9 @@ impl Network {
     }
 
     pub(crate) fn public_catalog(&self) -> bool {
+        if !self.proxy_route().stable() {
+            return false;
+        }
         let jar = self.jar.lock().unwrap();
         jar.len() == 0 && jar.web_logins.is_empty()
             && self.meta.default_headers.keys().all(|name| is_public_header(&name.to_ascii_lowercase()))
@@ -597,7 +621,7 @@ impl Network {
             || controls.iter().any(|value| value == "no-store") {
             self.private_requests.fetch_add(1, Ordering::AcqRel);
         }
-        let eligible = mode != HttpCacheMode::Bypass && method == "GET" && ttl_ms > 0 && p.field("body").is_none()
+        let eligible = route.stable() && mode != HttpCacheMode::Bypass && method == "GET" && ttl_ms > 0 && p.field("body").is_none()
             && !controls.iter().any(|value| value == "no-store")
             && !effective.keys().any(|header| matches!(header.as_str(),
                 "authorization" | "cookie" | "range" | "if-range" | "if-none-match" | "if-modified-since"

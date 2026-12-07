@@ -5,7 +5,7 @@ description = "HGhub · 插件视频播放器"
 authors = ["HGhub"]
 license = "PolyForm-Noncommercial-1.0.0"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.91"
 links = "huangguo-client"
 
 [lib]
@@ -50,6 +50,9 @@ keyring-core = "1.1"
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "android"))'.dependencies]
+hghub-hpp = { path = "crates/hpp", features = ["builtin-proxy"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "android"))'.dependencies]
 futures-util = "0.3"

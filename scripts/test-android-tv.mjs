@@ -239,6 +239,14 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await press("Escape");
   await page.getByRole("button", { name: /代理访问/ }).click();
   const proxy = page.getByRole("dialog", { name: "代理访问", exact: true });
+  if ((await dispatch({ action: "proxy.get", params: {} })).value.builtinAvailable) {
+    await proxy.getByRole("button", { name: "内置代理", exact: true }).click();
+    await proxy.getByLabel("默认选路").selectOption("auto");
+    assert.equal(await proxy.getByLabel("订阅地址").getAttribute("type"), "password");
+    assert.equal(await proxy.locator("[data-tv-fill-private]").count(), 1);
+    assert.equal(await proxy.getByRole("button", { name: "保存代理", exact: true }).isDisabled(), true);
+    report.passed.push("TV proxy settings expose automatic routing and keep the subscription field private");
+  }
   await proxy.getByRole("button", { name: "自定义", exact: true }).click();
   await auditTvButtons(page, report, "代理设置", proxy);
   await press("Escape");

@@ -510,15 +510,42 @@ fn resolve_entry(
 }
 
 impl PluginManager {
-    fn distribution_network(&self) -> Result<Network> {
+    pub(crate) async fn prepare_proxy_subscription(&self, url: String) -> Result<Value> {
+        let address = Url::parse(&url).map_err(|_| PluginError::invalid("代理订阅地址无效"))?;
+        if address.scheme() != "https" {
+            return Err(PluginError::invalid("代理订阅必须使用 HTTPS"));
+        }
+        let name = address.host_str().ok_or_else(|| PluginError::invalid("代理订阅缺少主机"))?.to_owned();
+        let input = Transfer::from_json(json!({
+            "url": url, "responseType": "bytes", "credentials": "omit",
+            "maxBytes": crate::proxy::MAX_PROFILE_BYTES, "timeoutMs": 15000, "retry": 0,
+        }));
+        let result = self.distribution_network.fetch(input, CancellationToken::new(), crate::network::HttpCacheMode::Bypass).await?;
+        if result.json()["ok"] != true {
+            return Err(PluginError::new("NETWORK", format!("代理订阅下载失败：HTTP {}", result.json()["status"])));
+        }
+        let bytes = result.field("data").ok_or_else(|| PluginError::internal("代理订阅响应缺少内容"))?.bytes()?;
+        let contents = String::from_utf8(bytes.to_vec()).map_err(|_| PluginError::invalid("代理订阅不是 UTF-8 文本"))?;
+        crate::proxy::prepare(contents, name, Some(url)).await.map_err(PluginError::invalid)
+    }
+
+    pub(super) fn new_distribution_network(
+        root: &std::path::Path,
+        strict: Option<bool>,
+        cooldown: Arc<Mutex<HashMap<String, Instant>>>,
+    ) -> Result<Network> {
         Network::new(
             Meta::parse(
                 json!({"id":"host.distribution","name":"插件分发","version":"0.0.1","protocol":1,"allowInsecureHttp":true}),
             )?,
-            self.root.join(".distribution"),
-            self.strict,
-            self.cooldown.clone(),
+            root.join(".distribution"),
+            strict,
+            cooldown,
         )
+    }
+    pub(crate) async fn probe_proxy(&self, input: &Value, target: &str) -> Result<Value> {
+        let network = Self::new_distribution_network(&self.root, self.strict, self.cooldown.clone())?;
+        crate::proxy::probe_options(&network, input, target).await.map_err(PluginError::invalid)
     }
     async fn cached_document(
         &self,
@@ -599,8 +626,8 @@ impl PluginManager {
             });
         }
         let (bytes, final_location) = if remote(location) {
-            let network = Arc::new(self.distribution_network()?);
-            if let Some(cached) = self.cached_document(&network, location, limit, cancel).await? {
+            let network = &self.distribution_network;
+            if let Some(cached) = self.cached_document(network, location, limit, cancel).await? {
                 cached
             } else {
                 let response = network.fetch(Transfer::from_json(json!({"url":location,"responseType":"bytes","credentials":"omit","maxBytes":limit,"retry":0})), cancel.clone(), crate::network::HttpCacheMode::Bypass).await?;

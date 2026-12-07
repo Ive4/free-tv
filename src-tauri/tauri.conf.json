@@ -32,6 +32,7 @@
   },
   "bundle": {
     "active": true,
+    "resources": ["resources/licenses/meow-rs-MIT.txt"],
     "targets": [
       "nsis",
       "deb",

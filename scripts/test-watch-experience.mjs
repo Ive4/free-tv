@@ -204,16 +204,19 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await page.getByRole("button",{name:/代理访问/}).click();
   const proxyDialog=page.getByRole("dialog",{name:"代理访问"});
   await button(proxyDialog,"自定义").click();
-  await proxyDialog.getByLabel("代理地址",{exact:true}).fill("http://127.0.0.1:1");
-  await button(proxyDialog,"默认使用代理").click();
+  const proxyAddress = proxyDialog.getByLabel("代理地址", { exact: true });
+  assert.equal(await proxyAddress.getAttribute("type"), "text");
+  await proxyAddress.fill("http://127.0.0.1:1");
+  await proxyDialog.getByLabel("默认选路", { exact: true }).selectOption("direct");
   await button(proxyDialog,"保存代理").click();
   await proxyDialog.waitFor({ state: "hidden" });
   await page.getByRole("button",{name:/代理访问/}).click();
   assert.equal(await proxyDialog.getByLabel("代理地址",{exact:true}).inputValue(),"http://127.0.0.1:1");
-  assert.equal(await button(proxyDialog,"默认使用代理").getAttribute("aria-pressed"), "false");
+  assert.equal(await proxyDialog.getByLabel("默认选路", { exact: true }).inputValue(), "direct");
   await button(proxyDialog,"关闭代理设置").click();
-  assert.deepEqual((await dispatch({action:"proxy.get",params:{}})).value, {
-    source: "custom", enabled: false, url: "http://127.0.0.1:1",
+  const { source, policy, url } = (await dispatch({action:"proxy.get",params:{}})).value;
+  assert.deepEqual({ source, policy, url }, {
+    source: "custom", policy: "direct", url: "http://127.0.0.1:1",
   });
   await openPluginCenter(page);
   await page.getByRole("button", { name: "查看 光影放映室 的设置与日志", exact: true }).click();

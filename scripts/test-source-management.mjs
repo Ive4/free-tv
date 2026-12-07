@@ -240,7 +240,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
       const suffix = "scan-" + i;
       const name = "并发检测来源 " + i;
       distributionFiles.set("/distribution/" + suffix + ".js", makePlugin(suffix, name,
-        'await hg.http.fetch({url:' + JSON.stringify(url) + '});' + good));
+        'await hg.http.fetch({url:' + JSON.stringify(url) + ',cache:{ttlSec:0}});' + good));
       slowGroup.plugins.push({ id: "fixture.health-" + suffix, name, version: "1.0.0", url: "./" + suffix + ".js" });
     }
     distributionFiles.set("/distribution/slow.json", JSON.stringify(slowGroup));

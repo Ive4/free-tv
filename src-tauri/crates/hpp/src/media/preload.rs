@@ -321,6 +321,9 @@ impl PluginManager {
             .ok_or_else(PluginError::cancelled)?;
         let network = &session.providers[&r.provider].0;
         let route = network.proxy_route();
+        if !route.stable() {
+            return Err(PluginError::cancelled());
+        }
         let policy = (route.cache_key(), network.strict());
         if range.is_some() && r.transforms.get(&r.kind).is_some_and(|v| !v.is_null()) {
             return Err(PluginError::new(

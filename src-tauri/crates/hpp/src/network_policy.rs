@@ -184,7 +184,7 @@ pub fn check_addresses_with_mode(addrs: &[SocketAddr], strict: bool) -> Result<(
     Ok(())
 }
 
-fn validated_addresses(
+pub(crate) fn validated_addresses(
     mut addrs: Vec<SocketAddr>,
     strict: bool,
 ) -> Result<Vec<SocketAddr>, String> {

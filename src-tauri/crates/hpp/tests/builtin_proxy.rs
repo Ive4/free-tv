@@ -1,0 +1,318 @@
+#![cfg(all(
+    feature = "builtin-proxy",
+    any(target_os = "windows", target_os = "macos", target_os = "android")
+))]
+
+use hghub_hpp::{ipc::dispatch, proxy, PluginManager};
+use serde_json::json;
+use std::sync::{
+    atomic::{AtomicU16, Ordering},
+    Arc,
+};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+async fn node(
+    origin: std::net::SocketAddr,
+    name: &'static str,
+    connected: tokio::sync::mpsc::UnboundedSender<&'static str>,
+    connect_status: Arc<AtomicU16>,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        while let Ok((incoming, _)) = listener.accept().await {
+            let connected = connected.clone();
+            let connect_status = connect_status.clone();
+            tokio::spawn(async move {
+                let mut buffered = BufReader::new(incoming);
+                let mut line = String::new();
+                buffered.read_line(&mut line).await.unwrap();
+                let target: std::net::SocketAddr =
+                    line.split_whitespace().nth(1).unwrap().parse().unwrap();
+                assert_eq!(target.port(), origin.port());
+                assert!(target.ip().is_loopback());
+                assert!(line.starts_with("CONNECT "));
+                loop {
+                    line.clear();
+                    if buffered.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut incoming = buffered.into_inner();
+                let status = if target == origin {
+                    connect_status.load(Ordering::Acquire)
+                } else {
+                    503
+                };
+                if status != 200 {
+                    incoming
+                        .write_all(format!("HTTP/1.1 {status} Connect failed\r\n\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                    return;
+                }
+                let mut upstream = TcpStream::connect(origin).await.unwrap();
+                incoming
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await
+                    .unwrap();
+                connected.send(name).unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut incoming, &mut upstream).await;
+            });
+        }
+    });
+    (port, task)
+}
+
+#[tokio::test]
+async fn requests_go_through_meow_and_only_the_selected_plugin_uses_it() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let origin_task = tokio::spawn(async move {
+        let routes = axum::Router::new()
+            .route("/sample.mp4", axum::routing::get(|| async {
+                ([(axum::http::header::CONTENT_TYPE, "video/mp4")],
+                    b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x01isomiso2".as_slice())
+            }))
+            .fallback(|| async { "origin" });
+        axum::serve(origin, routes).await.unwrap();
+    });
+
+    let (connected, mut evidence) = tokio::sync::mpsc::unbounded_channel();
+    let primary_status = Arc::new(AtomicU16::new(200));
+    let (primary_port, primary) = node(
+        origin_addr,
+        "primary",
+        connected.clone(),
+        primary_status.clone(),
+    )
+    .await;
+    let backup_status = Arc::new(AtomicU16::new(200));
+    let (backup_port, backup) = node(origin_addr, "backup", connected, backup_status.clone()).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let proxy_yaml = |primary_port, backup_port| format!(
+        "mode: rule\ntun: {{ enable: true }}\nexternal-controller: 0.0.0.0:9090\nproxies:\n  - {{ name: Primary, type: http, server: 127.0.0.1, port: {primary_port} }}\n  - {{ name: Backup, type: http, server: 127.0.0.1, port: {backup_port} }}\nproxy-groups:\n  - {{ name: Fixture, type: fallback, proxies: [Primary, Backup] }}\nrules: [ 'MATCH,Fixture' ]\n"
+    );
+    let yaml = proxy_yaml(primary_port, backup_port);
+    let draft = dispatch(
+        &manager,
+        "proxy.prepare".into(),
+        json!({"input":{"kind":"yaml","name":"Fixture","yaml":yaml}}),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"builtin","policy":"direct","draftId":draft["draftId"]}),
+    )
+    .await
+    .unwrap();
+    let invalid = dispatch(&manager, "proxy.prepare".into(), json!({"input":{
+        "kind":"yaml", "name":"Invalid", "yaml":"proxy-providers:\n  Sample: { type: http, url: 'https://example.invalid/proxies' }"
+    }})).await.unwrap_err();
+    assert!(!invalid.message.contains("example.invalid"));
+    assert_eq!(proxy::get()["profile"]["name"], "Fixture");
+    assert!(proxy::get()["profile"].get("yaml").is_none());
+
+    for id in ["fixture.builtin", "fixture.direct"] {
+        let code = format!(
+            r#"export const meta = {{id:'{id}',name:'Fixture',version:'1.0.0',protocol:1,allowInsecureHttp:true}};
+export default hg => ({{
+    media: {{
+        getDetail({{id}}) {{
+            return {{id,title:'Fixture',playlists:[{{id:'main',episodes:[{{id:'1',index:1}}]}}]}};
+        }},
+        resolvePlayback({{reason}}) {{
+            const file = reason === 'preload' ? 'sample.mp4' : 'file.mp4';
+            return {{streams:[{{url:'http://{origin_addr}/' + file,format:'progressive'}}]}};
+        }},
+    }},
+    search: {{
+        async search({{query}}) {{
+            const r = await hg.http.fetch({{url:'http://{origin_addr}/',cache:{{ttlSec:0}}}});
+            if (query === 'slow') await new Promise(resolve => setTimeout(resolve, 2000));
+            return {{items:[{{id:'result',title:r.data}}]}};
+        }},
+    }},
+}});"#
+        );
+        manager.import_code(code, None, false).await.unwrap();
+    }
+    dispatch(
+        &manager,
+        "proxy.plugin.set".into(),
+        json!({"id":"fixture.builtin","mode":"proxy"}),
+    )
+    .await
+    .unwrap();
+    for id in ["fixture.direct", "fixture.builtin"] {
+        let response = manager
+            .call(
+                id,
+                "search.search",
+                json!({"query":"fixture"}),
+                id.to_owned(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response["items"][0]["title"], "origin");
+        if id == "fixture.direct" {
+            assert!(matches!(
+                evidence.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ));
+        } else {
+            assert_eq!(evidence.try_recv(), Ok("primary"));
+        }
+    }
+    let media = manager
+        .prepare_media(
+            "fixture.builtin",
+            json!({"mediaId":"video","playlistId":"main","episodeId":"1","reason":"play"}),
+            0,
+            None,
+            "play".into(),
+        )
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let initial = client.get(&media.url).send().await.unwrap();
+    assert_eq!(initial.text().await.unwrap(), "origin");
+    assert_eq!(evidence.try_recv(), Ok("primary"));
+    primary_status.store(503, Ordering::Release);
+    let probe = dispatch(
+        &manager,
+        "proxy.test".into(),
+        json!({
+            "source": "builtin", "policy": "proxy", "target": format!("http://{origin_addr}/test")
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(probe["ok"], true);
+    assert_eq!(evidence.try_recv(), Ok("backup"));
+    primary_status.store(200, Ordering::Release);
+    let unchanged = client.get(&media.url).send().await.unwrap();
+    assert_eq!(unchanged.text().await.unwrap(), "origin");
+    assert_eq!(evidence.try_recv(), Ok("primary"));
+
+    let dual_stack = dispatch(&manager, "proxy.test".into(), json!({
+        "source": "builtin", "policy": "proxy", "target": format!("http://localhost:{}/test", origin_addr.port())
+    })).await.unwrap();
+    assert_eq!(dual_stack["ok"], true);
+    assert_eq!(evidence.try_recv(), Ok("primary"));
+
+    primary_status.store(407, Ordering::Release);
+    let auth_failure = dispatch(
+        &manager,
+        "proxy.test".into(),
+        json!({
+            "source": "builtin", "policy": "proxy", "target": format!("http://{origin_addr}/test")
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(auth_failure["ok"], false);
+    assert!(
+        evidence.try_recv().is_err(),
+        "authentication failures are terminal"
+    );
+    primary_status.store(200, Ordering::Release);
+
+    let direct_draft = dispatch(&manager, "proxy.prepare".into(), json!({"input":{
+        "kind":"yaml", "name":"Direct group",
+        "yaml":yaml.replace("type: fallback, proxies: [Primary, Backup]", "type: select, proxies: [DIRECT, Primary]")
+    }})).await.unwrap();
+    let direct = dispatch(&manager, "proxy.test".into(), json!({
+        "source":"builtin","policy":"proxy","draftId":direct_draft["draftId"],"target":format!("http://{origin_addr}/direct")
+    })).await.unwrap();
+    assert_eq!(direct["route"], "direct");
+    assert!(evidence.try_recv().is_err());
+
+    primary_status.store(503, Ordering::Release);
+    let checked = dispatch(&manager, "source.check".into(), json!({
+        "id":"fixture.builtin","requestId":"source-slow","query":"slow","timeoutSec":1,
+    })).await.unwrap();
+    assert_eq!(evidence.try_recv(), Ok("backup"));
+    assert_eq!(checked["check"]["state"], "review");
+    assert_eq!(checked["check"]["evidence"][0]["label"], "检测超时");
+    let plugins = dispatch(&manager, "list".into(), json!({})).await.unwrap();
+    let plugin = plugins.as_array().unwrap().iter()
+        .find(|plugin| plugin["meta"]["id"] == "fixture.builtin").unwrap();
+    assert_eq!(plugin["sourceCheck"], checked["check"]);
+    assert_eq!(plugin["sourceInvalid"], false);
+
+    primary_status.store(200, Ordering::Release);
+    backup_status.store(503, Ordering::Release);
+    let checked = dispatch(&manager, "source.check".into(), json!({
+        "id":"fixture.builtin","requestId":"source-recheck","query":"fixture","timeoutSec":5,
+    })).await.unwrap();
+    assert_eq!(checked["check"]["state"], "available");
+    for _ in 0..4 {
+        assert_eq!(evidence.try_recv(), Ok("primary"));
+    }
+    assert!(evidence.try_recv().is_err(), "the sample is checked once on the current route");
+    backup_status.store(200, Ordering::Release);
+
+    primary.abort();
+    let _ = primary.await;
+    let terminal = client.get(&media.url).send().await.unwrap();
+    assert_eq!(terminal.status(), reqwest::StatusCode::BAD_GATEWAY);
+    assert_eq!(evidence.try_recv(), Ok("backup"));
+    let refreshed = manager
+        .refresh_media(&media.session_id, media.version, "refresh".into())
+        .await
+        .unwrap();
+    assert!(refreshed.version > media.version);
+    assert_eq!(
+        client
+            .get(&refreshed.url)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "origin"
+    );
+    assert_eq!(evidence.try_recv(), Ok("backup"));
+    origin_task.abort();
+    backup.abort();
+
+    let tls_origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tls_addr = tls_origin.local_addr().unwrap();
+    let close_on_hello = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = tls_origin.accept().await {
+            let mut record = [0; 5];
+            socket.read_exact(&mut record).await.unwrap();
+            assert_eq!(record[0], 22, "only TLS setup reached the target");
+            socket.shutdown().await.unwrap();
+        }
+    });
+    let (connected, mut evidence) = tokio::sync::mpsc::unbounded_channel();
+    let (tls_primary_port, tls_primary) = node(
+        tls_addr, "tls primary", connected.clone(), Arc::new(AtomicU16::new(200)),
+    ).await;
+    let (tls_backup_port, tls_backup) = node(
+        tls_addr, "tls backup", connected, Arc::new(AtomicU16::new(200)),
+    ).await;
+    let draft = dispatch(&manager, "proxy.prepare".into(), json!({"input":{
+        "kind":"yaml","name":"TLS fixture",
+        "yaml":proxy_yaml(tls_primary_port, tls_backup_port)
+    }})).await.unwrap();
+    let probe = dispatch(&manager, "proxy.test".into(), json!({
+        "source":"builtin","policy":"proxy","draftId":draft["draftId"],"target":format!("https://{tls_addr}/")
+    })).await.unwrap();
+    assert_eq!(probe["ok"], false);
+    assert_eq!(evidence.try_recv(), Ok("tls primary"));
+    assert_eq!(evidence.try_recv(), Ok("tls backup"));
+    assert!(evidence.try_recv().is_err(), "at most one backup is tried");
+    close_on_hello.abort();
+    tls_primary.abort();
+    tls_backup.abort();
+}

@@ -138,7 +138,7 @@ enum Content {
 struct Samples {
     entries: Vec<(String, Result<()>, bool)>,
     items: HashSet<(Content, String)>,
-    resolvers: HashSet<String>,
+    resolvers: BTreeMap<String, String>,
     needs_query: bool,
 }
 
@@ -307,7 +307,7 @@ impl PluginManager {
             };
             if !p
                 .source_health
-                .current(&p.entry, &p.network.proxy_route().cache_key())
+                .current(&p.entry, &p.network.proxy_fingerprint())
                 .is_some_and(|check| check.state == expected)
             {
                 return Err(PluginError::invalid(
@@ -328,7 +328,7 @@ impl PluginManager {
     async fn check_resolver_routes(&self, expected: Option<&BTreeMap<String, String>>) -> bool {
         for (id, route) in expected.into_iter().flatten() {
             let Ok(resolver) = self.get(id).await else { return false };
-            if resolver.lock().await.network.proxy_route().cache_key() != *route {
+            if resolver.lock().await.network.proxy_fingerprint() != *route {
                 return false;
             }
         }
@@ -349,7 +349,7 @@ impl PluginManager {
         }
         let deadline = tokio::time::Instant::now() + timeout;
         let proxy_generation = crate::proxy::generation();
-        let (revision, methods, load_error) = {
+        let (revision, mut route, methods, load_error) = {
             let plugin = self.get(id).await?;
             let mut p = plugin.lock().await;
             if !p.entry.effective_enabled() || p.entry.meta.kind == "resolver" {
@@ -362,48 +362,59 @@ impl PluginManager {
             };
             let info = Self::info(&p);
             let error = if loaded.is_err() { Some(PluginError::timeout()) } else { info.error };
-            (info.revision, info.methods, error)
+            (info.revision, p.network.proxy_fingerprint(), info.methods, error)
         };
-        let mut samples = Samples {
-            entries: vec![],
-            items: HashSet::new(),
-            resolvers: HashSet::new(),
-            needs_query: false,
-        };
-        if let Some(error) = load_error {
-            samples
-                .entries
-                .push(("来源初始化".into(), Err(error), false));
-        } else {
-            tokio::select! {
-                biased;
-                _ = operation.cancel.cancelled() => return Err(PluginError::cancelled()),
-                result = tokio::time::timeout_at(deadline,
-                    self.sample_source(id, request_id, &methods, query, &mut samples)) => {
-                    if result.is_err() {
-                        samples.entries.push(("检测超时".into(), Err(PluginError::timeout()), false));
+        let mut rechecked = false;
+        loop {
+            let mut samples = Samples {
+                entries: vec![],
+                items: HashSet::new(),
+                resolvers: BTreeMap::new(),
+                needs_query: false,
+            };
+            if let Some(error) = &load_error {
+                samples
+                    .entries
+                    .push(("来源初始化".into(), Err(error.clone()), false));
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = operation.cancel.cancelled() => return Err(PluginError::cancelled()),
+                    result = tokio::time::timeout_at(deadline,
+                        self.sample_source(id, request_id, &methods, query, &mut samples)) => {
+                        if result.is_err() {
+                            samples.entries.push(("检测超时".into(), Err(PluginError::timeout()), false));
+                        }
                     }
                 }
             }
+            let resolver_routes = std::mem::take(&mut samples.resolvers);
+            let mut check = samples.result()?;
+            let _mutation = self.mutation.lock().await;
+            if !self.check_resolver_routes(Some(&resolver_routes)).await {
+                return Err(PluginError::cancelled());
+            }
+            let mut p = self.get(id).await?.lock_owned().await;
+            if p.revision != revision || !p.entry.effective_enabled() || operation.cancel.is_cancelled()
+                || crate::proxy::generation() != proxy_generation
+            {
+                return Err(PluginError::cancelled());
+            }
+            let current_route = p.network.proxy_fingerprint();
+            if current_route != route && check.state != State::Review {
+                if !rechecked && tokio::time::Instant::now() < deadline {
+                    route = current_route;
+                    rechecked = true;
+                    continue;
+                }
+                check.state = State::Review;
+                check.reason = Some("检测期间自动换路，当前路径待复测".into());
+            }
+            let fingerprint = p.source_health.fingerprint(&p.entry, &current_route);
+            p.source_health
+                .save(&self.root.join(id), fingerprint, resolver_routes, check.clone())?;
+            return Ok(SourceCheckUpdate { revision, check });
         }
-        let resolvers = std::mem::take(&mut samples.resolvers);
-        let check = samples.result()?;
-        let _mutation = self.mutation.lock().await;
-        let mut resolver_routes = BTreeMap::new();
-        for resolver in resolvers {
-            let plugin = self.get(&resolver).await?;
-            resolver_routes.insert(resolver, plugin.lock().await.network.proxy_route().cache_key());
-        }
-        let mut p = self.get(id).await?.lock_owned().await;
-        if p.revision != revision || !p.entry.effective_enabled() || operation.cancel.is_cancelled()
-            || crate::proxy::generation() != proxy_generation
-        {
-            return Err(PluginError::cancelled());
-        }
-        let fingerprint = p.source_health.fingerprint(&p.entry, &p.network.proxy_route().cache_key());
-        p.source_health
-            .save(&self.root.join(id), fingerprint, resolver_routes, check.clone())?;
-        Ok(SourceCheckUpdate { revision, check })
     }
 
     async fn sample_source(
@@ -504,7 +515,7 @@ impl PluginManager {
         kind: Content,
         item: &Value,
         request_id: &str,
-        resolvers: &mut HashSet<String>,
+        resolvers: &mut BTreeMap<String, String>,
     ) -> Result<()> {
         let item_id = &item["id"];
         if matches!(kind, Content::Article) {
@@ -574,7 +585,7 @@ impl PluginManager {
         Err(representative_error(results))
     }
 
-    async fn probe_options(self: &Arc<Self>, id: &str, method: &str, args: Value, resolvers: &mut HashSet<String>) -> Result<()> {
+    async fn probe_options(self: &Arc<Self>, id: &str, method: &str, args: Value, resolvers: &mut BTreeMap<String, String>) -> Result<()> {
         let mut options = VecDeque::from([(None::<String>, 0)]);
         let mut results = Vec::new();
         let mut has_unchecked = false;
@@ -600,8 +611,12 @@ impl PluginManager {
                 Err(error) => error.playback_choices.as_ref(),
             };
             if let Some(choices) = choices {
-                if let Some(resolver) = choices["resolverRoute"]["selectedId"].as_str() {
-                    resolvers.insert(resolver.into());
+                if let Some(resolver) = choices["resolverRoute"]["selectedId"].as_str()
+                    .filter(|resolver| !resolvers.contains_key(*resolver))
+                {
+                    let plugin = self.get(resolver).await?;
+                    let route = plugin.lock().await.network.proxy_fingerprint();
+                    resolvers.insert(resolver.into(), route);
                 }
                 let streams = choices["source"]["streams"].as_array().map_or(0, Vec::len);
                 if stream_index == 0 {
