@@ -244,7 +244,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
               if (editor.url.trim()) void prepare("subscription", editor.url.trim());
             }}>
               <label data-tv-fill-private>订阅地址
-                <input autoFocus type="password" autoComplete="off" spellCheck={false} placeholder="https://…" value={editor.url}
+                <input autoFocus type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder="https://…" value={editor.url}
                   disabled={disabled} onChange={event => setEditor({ ...editor, url: event.target.value })}/>
               </label>
               <div className="hg-proxy-actions">

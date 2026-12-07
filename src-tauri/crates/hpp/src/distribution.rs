@@ -5,6 +5,7 @@ use crate::disk_cache::{Entry as CacheEntry, Kind as CacheKind, Metadata as Cach
 use reqwest::{header::HeaderMap, Method, StatusCode};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -509,23 +510,104 @@ fn resolve_entry(
         .map_err(|_| PluginError::invalid("本地列表条目只能使用文件或 HTTP(S) 地址"))
 }
 
+fn decode_extended_filename(value: &str) -> Option<String> {
+    let mut parts = value.splitn(3, '\'');
+    if !parts.next()?.eq_ignore_ascii_case("utf-8") {
+        return None;
+    }
+    parts.next()?; // Optional language tag.
+    let value = parts.next()?;
+    let mut bytes = value.bytes();
+    let mut decoded = Vec::with_capacity(value.len());
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)?;
+            let low = char::from(bytes.next()?).to_digit(16)?;
+            decoded.push(((high << 4) | low) as u8);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn proxy_subscription_name(response: &Value) -> Option<String> {
+    if response["ok"] != true {
+        return None;
+    }
+    let disposition = response["headers"]["content-disposition"].as_str()?;
+    static PARAMETERS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#";\s*([^;=\s]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^";]*)"#).unwrap()
+    });
+    static QUOTED_PAIR: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\\(.)").unwrap());
+    let mut plain_name = None;
+    for parameter in PARAMETERS.captures_iter(disposition) {
+        let key = &parameter[1];
+        let value = parameter[2].trim();
+        let extended = key.eq_ignore_ascii_case("filename*");
+        let filename = if extended {
+            decode_extended_filename(value)
+        } else if key.eq_ignore_ascii_case("filename") {
+            Some(match value.strip_prefix('"').and_then(|name| name.strip_suffix('"')) {
+                Some(name) => QUOTED_PAIR.replace_all(name, "$1").into_owned(),
+                None => value.to_owned(),
+            })
+        } else {
+            continue;
+        };
+        let Some(filename) = filename else { continue };
+        let name = filename.rsplit(['/', '\\']).next().unwrap().trim();
+        let name = match name.rsplit_once('.') {
+            Some((stem, ext)) if matches!(ext.to_ascii_lowercase().as_str(), "yaml" | "yml" | "txt") => {
+                stem.trim()
+            }
+            _ => name,
+        };
+        if matches!(name, "" | "." | "..") || name.chars().any(char::is_control) {
+            continue;
+        }
+        if extended {
+            return Some(name.to_owned());
+        }
+        plain_name = Some(name.to_owned());
+    }
+    plain_name
+}
+
 impl PluginManager {
     pub(crate) async fn prepare_proxy_subscription(&self, url: String) -> Result<Value> {
         let address = Url::parse(&url).map_err(|_| PluginError::invalid("代理订阅地址无效"))?;
         if address.scheme() != "https" {
             return Err(PluginError::invalid("代理订阅必须使用 HTTPS"));
         }
-        let name = address.host_str().ok_or_else(|| PluginError::invalid("代理订阅缺少主机"))?.to_owned();
+        let host = address.host_str().ok_or_else(|| PluginError::invalid("代理订阅缺少主机"))?;
+        let network = &self.distribution_network;
+        let cancel = CancellationToken::new();
+        let cache = crate::network::HttpCacheMode::Bypass;
         let input = Transfer::from_json(json!({
             "url": url, "responseType": "bytes", "credentials": "omit",
             "maxBytes": crate::proxy::MAX_PROFILE_BYTES, "timeoutMs": 15000, "retry": 0,
         }));
-        let result = self.distribution_network.fetch(input, CancellationToken::new(), crate::network::HttpCacheMode::Bypass).await?;
-        if result.json()["ok"] != true {
-            return Err(PluginError::new("NETWORK", format!("代理订阅下载失败：HTTP {}", result.json()["status"])));
+        let result = network.fetch(input, cancel.clone(), cache).await?;
+        let response = result.json();
+        if response["ok"] != true {
+            return Err(PluginError::new("NETWORK", format!("代理订阅下载失败：HTTP {}", response["status"])));
         }
         let bytes = result.field("data").ok_or_else(|| PluginError::internal("代理订阅响应缺少内容"))?.bytes()?;
-        let contents = String::from_utf8(bytes.to_vec()).map_err(|_| PluginError::invalid("代理订阅不是 UTF-8 文本"))?;
+        let contents = String::from_utf8(bytes).map_err(|_| PluginError::invalid("代理订阅不是 UTF-8 文本"))?;
+        let name = if let Some(name) = proxy_subscription_name(&response) {
+            name
+        } else {
+            // Some servers only name Clash downloads, whose YAML may require external rules.
+            let input = Transfer::from_json(json!({
+                "url": url, "method": "HEAD", "headers": { "user-agent": "clash.meta" },
+                "responseType": "bytes", "credentials": "omit", "timeoutMs": 4000,
+            }));
+            network.fetch(input, cancel, cache).await.ok()
+                .and_then(|result| proxy_subscription_name(&result.json()))
+                .unwrap_or_else(|| host.to_owned())
+        };
         crate::proxy::prepare(contents, name, Some(url)).await.map_err(PluginError::invalid)
     }
 
@@ -1845,6 +1927,25 @@ impl PluginManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_proxy_subscription_names_from_download_filenames() {
+        for (header, expected) in [
+            ("attachment;filename*=UTF-8''Example", Some("Example")),
+            (
+                "attachment; filename=plain.yml; FILENAME*=UTF-8'zh'%E6%B5%8B%E8%AF%95+Nodes.YAML",
+                Some("测试+Nodes"),
+            ),
+            (r#"attachment; filename="Example; nodes.txt""#, Some("Example; nodes")),
+            ("attachment; filename*=UTF-8''%FF; filename=plain.yml", Some("plain")),
+            ("attachment; filename*=UTF-8''bad%0Aname", None),
+            ("attachment", None),
+        ] {
+            let response = json!({"ok": true, "headers": {"content-disposition": header}});
+            assert_eq!(proxy_subscription_name(&response).as_deref(), expected, "{header}");
+        }
+        assert!(proxy_subscription_name(&json!({"ok": true, "headers": {}})).is_none());
+    }
 
     #[tokio::test]
     async fn cancelled_install_waiting_for_mutation_does_not_replace_plugin() {

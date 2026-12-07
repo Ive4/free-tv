@@ -35,7 +35,9 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
     assert.equal(await dialog.getByLabel("默认选路", { exact: true }).inputValue(), "auto");
     assert.equal(await dialog.getByLabel("GLOBAL 节点", { exact: true }).inputValue(), "main");
     await dialog.getByRole("button", { name: "添加订阅", exact: true }).click();
-    await dialog.getByLabel("订阅地址", { exact: true }).fill(`${base}/proxy.yaml`);
+    const subscriptionAddress = dialog.getByRole("textbox", { name: "订阅地址", exact: true });
+    assert.equal(await subscriptionAddress.count(), 1, "The subscription address is a visible text field");
+    await subscriptionAddress.fill(`${base}/proxy.yaml`);
     await dialog.getByRole("button", { name: "导入订阅", exact: true }).click();
     await dialog.getByRole("alert").filter({ hasText: "代理订阅必须使用 HTTPS" }).waitFor();
     assert.equal((await dispatch({ action: "proxy.get", params: {} })).value.profile.nodes.GLOBAL, "main");
