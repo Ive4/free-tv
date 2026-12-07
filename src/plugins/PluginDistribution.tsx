@@ -6,14 +6,20 @@ import { usePluginRequests } from "./usePluginRequests";
 import type { ActiveImport } from "./usePluginImport";
 import { useHost } from "./HostContext";
 import { platform } from "../environment";
-import type { ImportKind, Subscription } from "./updateClient";
+import type { ImportKind, Subscription, SubscriptionKind } from "./updateClient";
 import { IChevronDown, IFileText, ILink, IList, IRefresh } from "../icons";
 
 interface ImportItem {
   key: string; id: string; name: string; description: string; version: string; source: string;
   installedVersion?: string; error?: PluginFailure; kind?: ImportKind;
+  groupId?: string; matchesInstalledOrigin?: boolean;
 }
-export interface ImportPreview { token: string; name: string; description: string; items: ImportItem[]; updatesOnly: boolean; subscriptions: (Omit<Subscription, "id" | "kind"> & { kind: ImportKind })[] }
+interface ImportSourceGroup { id: string; name: string; location: string }
+export interface ImportPreview {
+  token: string; name: string; description: string; items: ImportItem[]; updatesOnly: boolean;
+  subscriptions: (Omit<Subscription, "id" | "kind"> & { kind: SubscriptionKind })[];
+  groups?: ImportSourceGroup[];
+}
 export type RemoteImport = { kind: "locations"; locations: string[] } | { kind: "preview"; preview: ImportPreview };
 interface ImportProgress { total: number; completed: number; failed: number; currentName: string }
 interface UpdateStatus { id: string; status: "current" | "available" | "failed" | "noSource"; error?: PluginFailure }
@@ -40,6 +46,27 @@ const newer = (next: string, current?: string) => {
   for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
   return false;
 };
+
+function defaultImportKeys(preview: ImportPreview | null, changedOnly: boolean): string[] {
+  if (!preview) return [];
+  const available = preview.items.filter(item => !item.error);
+  const canSelect = (item: ImportItem) => !changedOnly || newer(item.version, item.installedVersion);
+  if (!preview.groups?.length) return available.filter(canSelect).map(item => item.key);
+
+  const byId = new Map<string, ImportItem[]>();
+  for (const item of available) {
+    const matches = byId.get(item.id);
+    if (matches) matches.push(item);
+    else byId.set(item.id, [item]);
+  }
+
+  const selected: string[] = [];
+  for (const candidates of byId.values()) {
+    const preferred = candidates.length === 1 ? candidates : candidates.filter(item => item.matchesInstalledOrigin);
+    if (preferred.length === 1 && canSelect(preferred[0])) selected.push(preferred[0].key);
+  }
+  return selected;
+}
 
 function ImportProgressPanel({ task, onCancel }: { task: ActiveImport; onCancel: () => void }) {
   const [progress, setProgress] = useState<ImportProgress | null>(null);
@@ -80,7 +107,7 @@ export default function PluginDistribution({ plugins, reload, active, importResu
   const [location, setLocation] = useState(() => remoteImport?.kind === "locations" ? remoteImport.locations.join("\n") : "");
   const [code, setCode] = useState("");
   const [preview, setPreview] = useState<ImportPreview | null>(() => remoteImport?.kind === "preview" ? remoteImport.preview : null);
-  const [selected, setSelected] = useState<string[]>(() => preview?.items.filter(item => !item.error).map(item => item.key) ?? []);
+  const [selected, setSelected] = useState<string[]>(() => defaultImportKeys(preview, false));
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [downgrade, setDowngrade] = useState(false), [installOnly, setInstallOnly] = useState(false);
   const [updates, setUpdates] = useState<UpdateStatus[]>([]);
@@ -110,7 +137,9 @@ export default function PluginDistribution({ plugins, reload, active, importResu
   }, []);
   const replacePreview = (next: ImportPreview | null, changedOnly = false) => {
     if (token.current && token.current !== next?.token) void pluginCommand("distribution.discard", { token: token.current }).catch(() => {});
-    token.current = next?.token || null; setPreview(next); setSelected(next?.items.filter(i => !i.error && (!changedOnly || newer(i.version, i.installedVersion))).map(i => i.key) || []);
+    token.current = next?.token ?? null;
+    setPreview(next);
+    setSelected(defaultImportKeys(next, changedOnly));
   };
   const selectKind = (next: ReadKind) => {
     setKind(next);
@@ -152,6 +181,29 @@ export default function PluginDistribution({ plugins, reload, active, importResu
   const unsavedLocations = subscriptions.filter(subscription => !subscription.saved).map(subscription => subscription.location);
   const selectedKeys = new Set(selected);
   const available = preview?.items.filter(item => !item.error) ?? [];
+  const allKeys = defaultImportKeys(preview, false);
+  const rowsByGroup = new Map<string | undefined, ImportItem[]>();
+  for (const item of preview?.items ?? []) {
+    const rows = rowsByGroup.get(item.groupId);
+    if (rows) rows.push(item);
+    else rowsByGroup.set(item.groupId, [item]);
+  }
+  const toggleItem = (item: ImportItem, checked: boolean) => {
+    if (!checked) {
+      setSelected(old => old.filter(key => key !== item.key));
+      return;
+    }
+    const sameIdKeys = new Set(preview?.groups?.length
+      ? preview.items.filter(candidate => candidate.id === item.id).map(candidate => candidate.key)
+      : []);
+    setSelected(old => [...old.filter(key => !sameIdKeys.has(key)), item.key]);
+  };
+  const renderItem = (item: ImportItem) => <label key={item.key} className="hpp-distribution-item">
+    <input type="checkbox" aria-label={`选择 ${item.name}`} checked={selectedKeys.has(item.key)} disabled={busy || !!item.error} onChange={event => toggleItem(item, event.target.checked)} />
+    <span><strong>{item.name}</strong>{item.kind && <small>{importKinds.find(option => option.kind === item.kind)?.label}</small>}
+      {item.id && <small>{item.id} {item.version && `· v${item.version}`}{item.installedVersion && ` · 已安装 v${item.installedVersion}`}</small>}
+      {item.description && <small>{item.description}</small>}{item.source && item.source !== item.name && <small>{item.source}</small>}{item.error && <small className="hpp-danger">{item.error.message}</small>}</span>
+  </label>;
   const previewKinds = importKinds.filter(option => preview?.items.some(item => item.kind === option.kind));
   const canPickDirectory = platform === "android" && kind !== "tvbox";
   return <div className="plugin-distribution-grid">
@@ -166,7 +218,7 @@ export default function PluginDistribution({ plugins, reload, active, importResu
         e.preventDefault();
         if (locations.length && !busy) void run(() => read({ locations }));
       }}>
-        <textarea aria-label="来源地址" placeholder="每行一个网址、本地路径或分享链接" rows={3} spellCheck={false}
+        <textarea aria-label="来源地址" placeholder="每行一个网址、GitHub 仓库、本地路径或分享链接" rows={3} spellCheck={false}
           value={location} onChange={e => setLocation(e.target.value)}
           data-tv-fill-blocked={busy || undefined} />
         <button disabled={busy || !locations.length}>读取</button>
@@ -208,13 +260,15 @@ export default function PluginDistribution({ plugins, reload, active, importResu
           {subscription.saved ? "已保存订阅" : "保存订阅"} · {subscription.name}
         </button>)}
       </div>}
-      {available.length > 0 && <label className="hpp-check"><input type="checkbox" disabled={busy} checked={available.every(item => selectedKeys.has(item.key))} onChange={e => setSelected(e.target.checked ? available.map(item => item.key) : [])} />全选可导入条目</label>}
-      <div className="hpp-distribution-items">{preview.items.map(item => <label key={item.key} className="hpp-distribution-item">
-        <input type="checkbox" aria-label={`选择 ${item.name}`} checked={selectedKeys.has(item.key)} disabled={busy || !!item.error} onChange={e => setSelected(old => e.target.checked ? [...old, item.key] : old.filter(k => k !== item.key))} />
-        <span><strong>{item.name}</strong>{item.kind && <small>{importKinds.find(option => option.kind === item.kind)?.label}</small>}
-          {item.id && <small>{item.id} {item.version && `· v${item.version}`}{item.installedVersion && ` · 已安装 v${item.installedVersion}`}</small>}
-          {item.description && <small>{item.description}</small>}{item.source && item.source !== item.name && <small>{item.source}</small>}{item.error && <small className="hpp-danger">{item.error.message}</small>}</span>
-      </label>)}</div>
+      {allKeys.length > 0 && <label className="hpp-check"><input type="checkbox" disabled={busy} checked={allKeys.every(key => selectedKeys.has(key))} onChange={e => setSelected(e.target.checked ? allKeys : [])} />全选可导入条目</label>}
+      <div className="hpp-distribution-items">
+        {rowsByGroup.get(undefined)?.map(renderItem)}
+        {preview.groups?.map(group => <fieldset className="hpp-distribution-group" key={group.id}>
+          <legend>{group.name}</legend>
+          {group.location !== group.name && <small className="hpp-muted">{group.location}</small>}
+          {rowsByGroup.get(group.id)?.map(renderItem)}
+        </fieldset>)}
+      </div>
       {!preview.updatesOnly && available.length > 0 && <div className="hpp-distribution-buttons">
         <label className="hpp-check"><input type="checkbox" checked={downgrade} disabled={busy} onChange={e => setDowngrade(e.target.checked)} />允许导入更低版本</label>
         <label className="hpp-check"><input type="checkbox" checked={installOnly} disabled={busy} onChange={e => setInstallOnly(e.target.checked)} />仅安装，暂不启用</label>

@@ -1,7 +1,8 @@
 import { pluginCommand } from "./client";
 export interface UpdatePolicy { checkOnStartup: boolean; autoInstall: boolean }
 export type ImportKind = "hpp" | "tvbox" | "kazumi" | "miru";
-export interface Subscription { id: string; location: string; name: string; description: string; kind?: ImportKind }
+export type SubscriptionKind = ImportKind | "collection";
+export interface Subscription { id: string; location: string; name: string; description: string; kind?: SubscriptionKind }
 export interface UpdateNotice { id: string; name: string; version: string; installedVersion: string; status: "available" | "deferred" | "installed" | "current" | "failed"; error?: { message: string } }
 export interface UpdateState {
   policy: UpdatePolicy; subscriptions: Subscription[]; items: UpdateNotice[]; checking: boolean; changed: boolean;
