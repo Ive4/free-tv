@@ -52,25 +52,20 @@ pub(super) fn parse_collection(value: Value, byte_len: usize) -> Result<Collecti
     Ok(manifest)
 }
 
-pub(super) fn github_collection_url(location: &str) -> Option<String> {
-    let url = Url::parse(location).ok()?;
-    if url.scheme() != "https"
-        || url.host_str() != Some("github.com")
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return None;
-    }
-    let mut segments = url
-        .path()
-        .strip_suffix('/')
-        .unwrap_or(url.path())
-        .strip_prefix('/')?
-        .split('/');
-    let (owner, repository) = (segments.next()?, segments.next()?);
-    if segments.next().is_some()
-        || repository.ends_with(".git")
+const COLLECTION_PATH: &str = "/HEAD/collection.json";
+const GITHUB_RAW: &str = "raw.githubusercontent.com";
+
+fn github_alias_host(url: &Url, host: &str) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some(host)
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn canonical_repository_path(path: &str) -> Option<String> {
+    let (owner, repository) = path.strip_prefix('/')?.split_once('/')?;
+    if repository.ends_with(".git")
         || [owner, repository].iter().any(|name| {
             name.is_empty()
                 || !name
@@ -80,9 +75,27 @@ pub(super) fn github_collection_url(location: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!(
-        "https://raw.githubusercontent.com/{owner}/{repository}/HEAD/collection.json"
-    ))
+    Some(path.to_ascii_lowercase())
+}
+
+pub(super) fn github_collection_url(location: &str) -> Option<String> {
+    let url = Url::parse(location).ok()?;
+    if !github_alias_host(&url, "github.com") {
+        return None;
+    }
+    let path = url.path().strip_suffix('/').unwrap_or(url.path());
+    let repository = canonical_repository_path(path)?;
+    Some(format!("https://{GITHUB_RAW}{repository}{COLLECTION_PATH}"))
+}
+
+pub(super) fn canonical_raw_collection_url(url: &Url) -> Option<Url> {
+    if !github_alias_host(url, GITHUB_RAW) {
+        return None;
+    }
+    let repository = canonical_repository_path(url.path().strip_suffix(COLLECTION_PATH)?)?;
+    let mut canonical = url.clone();
+    canonical.set_path(&format!("{repository}{COLLECTION_PATH}"));
+    Some(canonical)
 }
 
 pub(super) fn collection_source_url(
@@ -131,12 +144,35 @@ mod tests {
     fn collection_maps_github_home_without_mapping_file_links() {
         assert_eq!(
             github_collection_url("https://github.com/Ive4/free-tv-plugins/").as_deref(),
-            Some("https://raw.githubusercontent.com/Ive4/free-tv-plugins/HEAD/collection.json")
+            Some("https://raw.githubusercontent.com/ive4/free-tv-plugins/HEAD/collection.json")
         );
         assert!(github_collection_url(
             "https://github.com/Ive4/free-tv-plugins/blob/main/collection.json"
         )
         .is_none());
+    }
+
+    #[test]
+    fn collection_canonicalizes_only_default_github_manifest_paths() {
+        let canonical = canonical_raw_collection_url(
+            &Url::parse(
+                "https://raw.githubusercontent.com/Ive4/Free-TV/HEAD/collection.json?Key=Value",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            canonical.as_str(),
+            "https://raw.githubusercontent.com/ive4/free-tv/HEAD/collection.json?Key=Value"
+        );
+        for location in [
+            "https://lists.example/Ive4/Free-TV/HEAD/collection.json",
+            "https://raw.githubusercontent.com/Ive4/Free-TV/main/collection.json",
+            "https://raw.githubusercontent.com/Ive4/Free-TV/HEAD/Collection.json",
+            "https://raw.githubusercontent.com/Ive4/Free-TV/HEAD/Sources/Manifest.json",
+        ] {
+            assert!(canonical_raw_collection_url(&Url::parse(location).unwrap()).is_none());
+        }
     }
 
     #[test]

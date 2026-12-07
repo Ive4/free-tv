@@ -206,12 +206,15 @@ impl SubscriptionKind {
     }
 
     pub(super) fn canonical_location(self, location: &str) -> Result<String> {
+        let mut url = Url::parse(location).map_err(|_| PluginError::invalid("订阅地址无效"))?;
         if self == Self::Collection {
-            if let Some(url) = collection::github_collection_url(location) {
-                return Ok(url);
+            if let Some(raw) = collection::github_collection_url(location) {
+                return Ok(raw);
+            }
+            if let Some(canonical) = collection::canonical_raw_collection_url(&url) {
+                url = canonical;
             }
         }
-        let mut url = Url::parse(location).map_err(|_| PluginError::invalid("订阅地址无效"))?;
         url.set_fragment(None);
         Ok(url.into())
     }
@@ -883,6 +886,13 @@ impl PluginManager {
         let mut groups = Vec::new();
         let mut items = Vec::new();
         let mut seen_sources = HashSet::new();
+        let github_base = Url::parse(&document.final_location)
+            .ok()
+            .as_ref()
+            .and_then(collection::canonical_raw_collection_url);
+        let base = github_base
+            .as_ref()
+            .map_or(document.final_location.as_str(), Url::as_str);
         let over_limit = || PluginError::invalid("本次导入超过 2000 个条目，请拆分聚合清单");
         for source in manifest.sources {
             if cancel.is_cancelled() { return Err(PluginError::cancelled()); }
@@ -892,7 +902,7 @@ impl PluginManager {
                 let source_kind = serde_json::from_value::<ImportKind>(json!(&source.kind))
                     .map_err(|_| PluginError::new("UNSUPPORTED", format!("不支持聚合来源类型 {}", source.kind)))?;
                 kind = Some(source_kind);
-                address = collection::collection_source_url(&document.final_location, &source.url, self.strict == Some(false))?;
+                address = collection::collection_source_url(base, &source.url, self.strict == Some(false))?;
                 let mut canonical = Url::parse(&address).expect("validated collection source URL");
                 canonical.set_fragment(None);
                 if !seen_sources.insert((source_kind, canonical)) {
@@ -2144,6 +2154,52 @@ impl PluginManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn collection_github_aliases_resolve_the_same_relative_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = PluginManager::with_mode(root.path().into(), Some(false)).unwrap();
+        let external = "https://Other.example/Mixed/Get.json";
+        let manifest = json!({
+            "format": "freetv-collection",
+            "version": 1,
+            "name": "Fixture",
+            "sources": [
+                {"type":"tvbox","url":"Sources/TVBox.json","include":[]},
+                {"type":"kazumi","url":"Sources/Kazumi.json","include":[]},
+                {"type":"hpp","url":external,"include":[]},
+            ]
+        });
+        for final_location in [
+            "https://raw.githubusercontent.com/Example/FreeTV/HEAD/collection.json",
+            "https://raw.githubusercontent.com/example/freetv/HEAD/collection.json",
+        ] {
+            let document = Document {
+                text: String::new(),
+                byte_len: 0,
+                final_location: final_location.into(),
+            };
+            let (groups, _) = manager
+                .collection_candidates(
+                    &document,
+                    collection::parse_collection(manifest.clone(), 0).unwrap(),
+                    10,
+                    &mut 0,
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            let locations: Vec<_> = groups.iter().map(|group| group.location.as_str()).collect();
+            assert_eq!(
+                locations,
+                [
+                    "https://raw.githubusercontent.com/example/freetv/HEAD/Sources/TVBox.json",
+                    "https://raw.githubusercontent.com/example/freetv/HEAD/Sources/Kazumi.json",
+                    external,
+                ]
+            );
+        }
+    }
 
     #[tokio::test]
     async fn collection_github_probe_only_falls_back_on_404() {

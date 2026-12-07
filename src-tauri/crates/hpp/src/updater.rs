@@ -507,8 +507,8 @@ mod tests {
     fn collection_subscription_deduplicates_github_alias() {
         let dir = tempfile::tempdir().unwrap();
         let updater = Updater::open(dir.path().into()).unwrap();
-        let github = "https://github.com/Example/free-tv-plugins/";
-        let raw = "https://raw.githubusercontent.com/Example/free-tv-plugins/HEAD/collection.json";
+        let github = "https://github.com/Example/FreeTV/";
+        let raw = "https://raw.githubusercontent.com/example/freetv/HEAD/collection.json";
         let preview = |location| {
             serde_json::from_value(json!({
                 "location":location,"name":"Fixture collection","description":"","kind":"collection"
@@ -519,10 +519,23 @@ mod tests {
         let first = updater.state();
         let first_id = &first.subscriptions[0].id;
         updater.subscriptions_save(vec![preview(raw)]).unwrap();
+        updater
+            .subscriptions_save(vec![preview(
+                "https://raw.githubusercontent.com/eXaMpLe/fReEtV/HEAD/collection.json",
+            )])
+            .unwrap();
         let saved = updater.state();
         assert_eq!(saved.subscriptions.len(), 1);
         assert_eq!(saved.subscriptions[0].id, *first_id);
         assert_eq!(saved.subscriptions[0].location, raw);
+
+        let ordinary = "https://raw.githubusercontent.com/Example/FreeTV/HEAD/collection.json";
+        let mut ordinary_preview = preview(ordinary);
+        ordinary_preview.kind = SubscriptionKind::Hpp;
+        updater.subscriptions_save(vec![ordinary_preview]).unwrap();
+        let saved = updater.state();
+        assert_eq!(saved.subscriptions.len(), 2);
+        assert_eq!(saved.subscriptions[1].location, ordinary);
     }
 
     #[test]
