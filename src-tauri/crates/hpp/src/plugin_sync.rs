@@ -176,6 +176,7 @@ fn plugin_source(entry: &IndexEntry) -> Option<RemoteSource> {
             let kind = match origin.kind.as_str() {
                 crate::kazumi::KIND => ImportKind::Kazumi,
                 crate::miru::KIND => ImportKind::Miru,
+                crate::m3u::KIND => ImportKind::M3u,
                 kind if crate::tvbox::Origin::from_kind(kind).is_some() => ImportKind::TvBox,
                 _ => ImportKind::Hpp,
             };

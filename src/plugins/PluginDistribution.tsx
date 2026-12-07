@@ -39,6 +39,7 @@ const importKinds: { kind: ReadKind; label: string }[] = [
     label: "Kazumi 源",
   },
   { kind: "miru", label: "Miru 扩展" },
+  { kind: "m3u", label: "M3U 直播列表" },
 ];
 const newer = (next: string, current?: string) => {
   if (!current) return true;
@@ -205,7 +206,7 @@ export default function PluginDistribution({ plugins, reload, active, importResu
       {item.description && <small>{item.description}</small>}{item.source && item.source !== item.name && <small>{item.source}</small>}{item.error && <small className="hpp-danger">{item.error.message}</small>}</span>
   </label>;
   const previewKinds = importKinds.filter(option => preview?.items.some(item => item.kind === option.kind));
-  const canPickDirectory = platform === "android" && kind !== "tvbox";
+  const canPickDirectory = platform === "android" && kind !== "tvbox" && kind !== "m3u";
   return <div className="plugin-distribution-grid">
     <section className="hpp-import"><h2><ILink size={18}/>读取来源</h2>
       <label className="hpp-read-kind">来源类型

@@ -8,6 +8,7 @@ pub mod ipc;
 mod kazumi;
 pub mod library;
 pub mod manager;
+mod m3u;
 pub mod media;
 mod miru;
 pub mod model;

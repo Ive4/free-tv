@@ -2343,3 +2343,66 @@ async fn collection_subscription_refreshes_new_and_newer_items() {
     assert_eq!(update["preview"]["items"][0]["version"], "1.1.0");
     server.abort();
 }
+
+#[tokio::test]
+async fn m3u_identifies_channels_separately_from_hls() {
+    use hghub_hpp::ipc::dispatch;
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let playlist = "\u{feff}#EXTM3U\n#EXTINF:-1 tvg-id=\"news\" group-title=\"新闻,纪录\",每日新闻\nhttps://fixture.example/live.m3u8\n#EXTINF:-1,坏频道\nfile:///hidden\n";
+    let preview = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind":"auto","content":playlist,"requestId":"m3u"
+    })).await.unwrap();
+    assert_eq!(preview["items"][0]["kind"], "m3u", "{preview}");
+    assert!(preview["items"][0]["error"].is_null(), "{preview}");
+    let installed = dispatch(&manager, "distribution.apply".into(), json!({
+        "token":preview["token"],"selected":[preview["items"][0]["key"]],"requestId":"m3u-install"
+    })).await.unwrap();
+    let id = installed["items"][0]["plugin"]["meta"]["id"].as_str().unwrap();
+    let groups = manager.call(id, "live.getGroups", json!({}), "m3u-groups".into()).await.unwrap();
+    assert_eq!(groups[0]["label"], "新闻,纪录");
+    let channels = manager.call(id, "live.listChannels", json!({"groupId": groups[0]["id"]}), "m3u-channels".into()).await.unwrap();
+    assert_eq!(channels["items"].as_array().unwrap().len(), 1);
+    assert_eq!(channels["items"][0]["id"], "news");
+    let stream = manager.call(id, "live.resolve", json!({"channelId":"news","reason":"play"}), "m3u-play".into()).await.unwrap();
+    assert_eq!(stream["streams"][0]["format"], "hls");
+
+    let hls = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind":"auto","content":"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nclip.ts\n","requestId":"hls"
+    })).await.unwrap();
+    assert_eq!(hls["items"][0]["error"]["code"], "UNSUPPORTED");
+}
+
+#[tokio::test]
+async fn m3u_refresh_preserves_channel_id() {
+    use hghub_hpp::ipc::dispatch;
+    let (base, state, server) = server().await;
+    state.lock().unwrap().redirects.insert("/channels".into(), "/nested/channels.m3u".into());
+    let set = |title: &str, url: &str| {
+        state.lock().unwrap().files.insert("/nested/channels.m3u".into(),
+            format!("#EXTM3U\n#EXTINF:-1 tvg-id=\"news\" group-title=\"News\",{title}\n{url}\n"));
+    };
+    set("News", "./one.m3u8");
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let input = format!("{base}/channels");
+    let preview = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind":"auto","locations":[input],"requestId":"m3u-preview"
+    })).await.unwrap();
+    let token = preview["token"].as_str().unwrap();
+    let subscription = manager.subscription_save(token, &input).await.unwrap();
+    let id = preview["items"][0]["id"].as_str().unwrap().to_owned();
+    let selected = vec![preview["items"][0]["key"].as_str().unwrap().to_owned()];
+    let installed = manager.apply_import(token, selected, false, false, "m3u-install").await.unwrap();
+    assert!(installed.items[0].plugin.is_some());
+
+    set("Renamed news", "./two.m3u8");
+    let updated = manager.subscription_refresh(&subscription.subscriptions[0].id, "m3u-refresh").await.unwrap();
+    assert_eq!(updated.items[0].id, id);
+    assert_ne!(updated.items[0].version, preview["items"][0]["version"].as_str().unwrap());
+    let result = manager.apply_import(&updated.token, keys(&updated), false, false, "m3u-update").await.unwrap();
+    assert!(result.items[0].plugin.is_some());
+    let stream = manager.call(&id, "live.resolve", json!({"channelId":"news","reason":"play"}), "m3u-after".into()).await.unwrap();
+    assert_eq!(stream["streams"][0]["url"], format!("{base}/nested/two.m3u8"));
+    server.abort();
+}

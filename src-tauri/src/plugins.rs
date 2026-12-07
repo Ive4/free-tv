@@ -57,11 +57,12 @@ pub async fn pick_plugin_directory(app: tauri::AppHandle) -> Result<Value> {
 pub async fn pick_plugin_files(app: tauri::AppHandle, kind: Option<ImportKind>) -> Result<Vec<String>> {
     tauri::async_runtime::spawn_blocking(move || {
         let (label, extensions): (&str, &[&str]) = match kind {
-            None => ("插件或配置文件", &["js", "mjs", "json"]),
+            None => ("插件或配置文件", &["js", "mjs", "json", "m3u", "m3u8"]),
             Some(ImportKind::Hpp) => ("FreeTV 插件或列表", &["js", "mjs", "json"]),
             Some(ImportKind::TvBox) => ("TVBox 配置", &["json"]),
             Some(ImportKind::Kazumi) => ("Kazumi 规则或列表", &["json"]),
             Some(ImportKind::Miru) => ("Miru 扩展或索引", &["js", "mjs", "json"]),
+            Some(ImportKind::M3u) => ("M3U 直播列表", &["m3u", "m3u8"]),
         };
         app.dialog()
             .file()

@@ -77,17 +77,20 @@ try {
       if (delay) return void delay.then(() => res.end(content));
       return res.end(content);
     }
-    upstream.push({ url: url.pathname + url.search, range: req.headers.range, token: req.headers["x-fixture-token"] });
+    const m3uFixture = process.argv.includes("--m3u-import")
+      && (url.pathname === "/m3u-clip.mp4" || url.pathname.startsWith("/m3u-hls/"));
+    upstream.push({ url: url.pathname + url.search, range: req.headers.range, token: req.headers["x-fixture-token"], m3uFixture });
     if (url.pathname === "/") { res.writeHead(200); return res.end("fixture root"); }
-    if (req.headers["x-fixture-token"] !== "local-fixture") { res.writeHead(403); return res.end("missing provider header"); }
+    if (!m3uFixture && req.headers["x-fixture-token"] !== "local-fixture") { res.writeHead(403); return res.end("missing provider header"); }
+    const mediaPath = m3uFixture ? url.pathname.replace(/^\/m3u-/, "/") : url.pathname;
     let body, type;
     if (url.pathname === "/search") { type = "application/json"; body = Buffer.from(JSON.stringify({ items: [{ id: "one", title: "合成影像 · FreeTV", type: "short", cover: `${base}/cover.svg`, episodeCount: 3 }], next: null })); }
     else if (url.pathname === "/cover.svg") { type = "image/svg+xml"; body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#173b50"/><circle cx="220" cy="160" r="120" fill="#245e78"/><text x="35" y="340" fill="#b9e8ff" font-size="42">FreeTV</text><text x="35" y="380" fill="#7babbf" font-size="17">LOCAL FIXTURE</text></svg>'); }
-    else if (url.pathname === "/clip.mp4") { body = clip; type = "video/mp4"; }
+    else if (mediaPath === "/clip.mp4") { body = clip; type = "video/mp4"; }
     else if (url.pathname === "/test-en.vtt" || url.pathname === "/test-zh.vtt") { body = Buffer.from("WEBVTT\n\n00:00.000 --> 00:06.000\nFixture subtitle\n"); type = "text/vtt"; }
-    else if (url.pathname === "/hls/init.mp4") { body = initialization; type = "video/mp4"; }
-    else if (url.pathname === "/hls/segment.m4s") { body = fragment; type = "video/mp4"; }
-    else if (url.pathname === "/hls/list.m3u8") { type = "application/vnd.apple.mpegurl"; body = Buffer.from('#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:7\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6.1,\nsegment.m4s\n#EXT-X-ENDLIST\n'); }
+    else if (mediaPath === "/hls/init.mp4") { body = initialization; type = "video/mp4"; }
+    else if (mediaPath === "/hls/segment.m4s") { body = fragment; type = "video/mp4"; }
+    else if (mediaPath === "/hls/list.m3u8") { type = "application/vnd.apple.mpegurl"; body = Buffer.from('#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:7\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6.1,\nsegment.m4s\n#EXT-X-ENDLIST\n'); }
     else { res.writeHead(404); return res.end(); }
     let status = 200, headers = { "Content-Type": type, "Accept-Ranges": "bytes" };
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
@@ -126,6 +129,37 @@ try {
     await testWatchExperience({ page, browser, dispatch, base, ui, root, output, report });
   } else if (process.argv.includes("--frontend")) {
     await testFrontend({ page, browser, dispatch, base, ui, root, output, report });
+  } else if (process.argv.includes("--m3u-import")) {
+    distributionFiles.set("/distribution/channels.m3u", [
+      "#EXTM3U",
+      '#EXTINF:-1 tvg-id="news" group-title="新闻",合成新闻',
+      "../m3u-clip.mp4",
+      '#EXTINF:-1 tvg-id="sports" group-title="体育",合成体育',
+      "../m3u-hls/list.m3u8",
+    ].join("\n"));
+    await openPluginCenter(page);
+    await importTab(page);
+    await page.getByRole("textbox", { name: "来源地址", exact: true }).fill(`${base}/distribution/channels.m3u`);
+    await page.getByRole("button", { name: "读取", exact: true }).click();
+    const preview = page.getByRole("region", { name: "读取预览", exact: true });
+    await preview.getByText("已识别为 M3U 直播列表", { exact: true }).waitFor();
+    await preview.getByRole("button", { name: "保存订阅 · M3U 直播列表", exact: true }).click();
+    await page.getByRole("button", { name: "刷新订阅 · M3U 直播列表", exact: true }).waitFor();
+    await preview.getByRole("button", { name: "导入所选（1）", exact: true }).click();
+    await page.getByRole("region", { name: "插件导入结果" }).getByText("M3U 直播列表 · 已安装并启用", { exact: true }).waitFor();
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "分类", exact: true }).click();
+    await page.getByRole("button", { name: "直播 · M3U 直播列表", exact: true }).click();
+    const groups = page.getByRole("group", { name: "频道分组" });
+    await groups.getByRole("button", { name: "新闻" }).click();
+    await page.getByRole("button", { name: "合成新闻", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
+    assert(upstream.some(request => request.url === "/m3u-clip.mp4"));
+    await groups.getByRole("button", { name: "体育" }).click();
+    await page.getByRole("button", { name: "合成体育", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
+    assert(upstream.some(request => request.url === "/m3u-hls/segment.m4s"));
+    assert.deepEqual(errors, []);
+    report.passed.push("M3U 导入、保存订阅、按组切换频道、实际 MP4 和 HLS 播放");
   } else if (process.argv.includes("--collection-import")) {
     await testPluginCollection({ page, dispatch, base, distributionFiles, report });
   } else if (process.argv.includes("--import-auto")) {
@@ -735,7 +769,7 @@ export default class extends Extension {
   assert(distributionRequests.every(r => !r.headers.cookie && !r.headers.authorization && !r.headers["x-fixture-token"]));
   report.passed.push("Native-file selection transport, local relative manifest, install-only, redirected extensionless remote manifest, selected-only downloads, identity mismatch isolation, update preview without replacement, failed-update restoration and selected higher-version installation");
   }
-  assert.deepEqual(errors, []); assert.deepEqual(report.external, []); assert(upstream.every(r => r.url === "/" || r.token === "local-fixture"));
+  assert.deepEqual(errors, []); assert.deepEqual(report.external, []); assert(upstream.every(r => r.url === "/" || r.m3uFixture || r.token === "local-fixture"));
   await writeFile(join(output, "upstream.json"), JSON.stringify(upstream, null, 2));
 } catch (e) {
   report.error = String(e.stack || e); process.exitCode = 1; console.error(report.error); await page?.screenshot({ path: join(output, "failure.png") }).catch(() => {});
