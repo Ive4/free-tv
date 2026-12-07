@@ -64,10 +64,12 @@ fn github_alias_host(url: &Url, host: &str) -> bool {
 }
 
 fn canonical_repository_path(path: &str) -> Option<String> {
+    let path = path.to_ascii_lowercase();
     let (owner, repository) = path.strip_prefix('/')?.split_once('/')?;
     if repository.ends_with(".git")
         || [owner, repository].iter().any(|name| {
             name.is_empty()
+                || matches!(*name, "." | "..")
                 || !name
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
@@ -75,7 +77,12 @@ fn canonical_repository_path(path: &str) -> Option<String> {
     {
         return None;
     }
-    Some(path.to_ascii_lowercase())
+    Some(path)
+}
+
+pub(super) fn github_shorthand_homepage(location: &str) -> Option<String> {
+    let repository = canonical_repository_path(&format!("/{location}"))?;
+    Some(format!("https://github.com{repository}"))
 }
 
 pub(super) fn github_collection_url(location: &str) -> Option<String> {
@@ -150,6 +157,27 @@ mod tests {
             "https://github.com/Ive4/free-tv-plugins/blob/main/collection.json"
         )
         .is_none());
+    }
+
+    #[test]
+    fn collection_expands_github_repository_shorthand() {
+        let homepage = github_shorthand_homepage("Ive4/Free-TV-Plugins").unwrap();
+        assert_eq!(homepage, "https://github.com/ive4/free-tv-plugins");
+        assert_eq!(
+            github_collection_url(&homepage),
+            github_collection_url("https://github.com/Ive4/Free-TV-Plugins")
+        );
+        for input in [
+            "free-tv-plugins",
+            "ive4/free-tv-plugins/collection.json",
+            "ive4/free-tv-plugins.GIT",
+            "ive4/free-tv-plugins?ref=main",
+            "ive4/..",
+            "./manifest.json",
+            "https://github.com/ive4/free-tv-plugins",
+        ] {
+            assert!(github_shorthand_homepage(input).is_none(), "{input}");
+        }
     }
 
     #[test]

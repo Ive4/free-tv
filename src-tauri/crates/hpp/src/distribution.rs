@@ -1642,6 +1642,13 @@ impl PluginManager {
             if op.cancel.is_cancelled() {
                 return Err(PluginError::cancelled());
             }
+            let location = if mode == PreviewMode::Auto && !pasted {
+                collection::github_shorthand_homepage(&location)
+                    .filter(|_| Path::new(&location).try_exists().is_ok_and(|exists| !exists))
+                    .unwrap_or(location)
+            } else {
+                location
+            };
             let result = match self.load_preview_document(&location, mode, pasted, &op.cancel).await {
                 Ok((document, DetectedImport::Collection(manifest))) => {
                     let kind = SubscriptionKind::Collection;

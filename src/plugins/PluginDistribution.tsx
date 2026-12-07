@@ -218,7 +218,7 @@ export default function PluginDistribution({ plugins, reload, active, importResu
         e.preventDefault();
         if (locations.length && !busy) void run(() => read({ locations }));
       }}>
-        <textarea aria-label="来源地址" placeholder="每行一个网址、GitHub 仓库、本地路径或分享链接" rows={3} spellCheck={false}
+        <textarea aria-label="来源地址" placeholder="每行一个网址、GitHub 仓库（如 owner/repo）、本地路径或分享链接" rows={3} spellCheck={false}
           value={location} onChange={e => setLocation(e.target.value)}
           data-tv-fill-blocked={busy || undefined} />
         <button disabled={busy || !locations.length}>读取</button>

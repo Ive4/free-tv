@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 单文件、列表、地址及粘贴内容导入 | 默认识别 FreeTV、TVBox、Kazumi 和 Miru，读取后预览，确认后后台导入。插件中心显示实时进度，Toast 汇报结果，已安装列表即时更新。安装失败项可在结果中直接重试 | Rust 覆盖混合文件、Kazumi 分享链接、Miru 仓库地址、歧义和预览确认。浏览器覆盖跨页面导入、取消、只重试安装失败项及累计结果。Android 原生文件选择已支持，Miru 路径待设备验收 |
 | TVBox 点播配置 | 已接入 `sites` 的 XML（`type: 0`）、JSON（`type: 1`）及 CatVod JS／drpy2（`type: 3`） | Windows QuickJS 回归覆盖默认直链线路、已导入来源加载、脚本下载错误与恢复、订阅更新和取消。Windows WebView2 验证三类来源各一条真实 HLS 样本起播，以及本地 MP4 的导入、搜索、播放与拖动。原版 drpy2 和压缩版通过本地点播规则验证 |
-| 插件来源聚合 | 从 GitHub 仓库首页或 HTTPS 清单按来源分组导入 HPP、TVBox、Kazumi、Miru。聚合清单可保存为一条本机订阅 | Windows Rust 回归覆盖来源身份、重定向、上限、刷新和 WebDAV v3。Chrome 与真实宿主通过本地夹具验证分组、错误隔离、冲突选择和刷新默认选择。原生 WebView 与移动、电视设备待验收 |
+| 插件来源聚合 | 从 GitHub 仓库首页、`owner/repo` 简写或 HTTPS 清单按来源分组导入 HPP、TVBox、Kazumi、Miru。聚合清单可保存为一条本机订阅 | Windows Rust 回归覆盖仓库简写、来源身份、重定向、上限、刷新和 WebDAV v3。Chrome 与真实宿主通过本地夹具验证分组、错误隔离、冲突选择和刷新默认选择。原生 WebView 与移动、电视设备待验收 |
 | 订阅与自动更新 | 支持多地址预览并一次保存多个远程列表 | 浏览器和 Rust 联调覆盖混合列表、重复地址、部分读取失败和订阅落盘。自动更新覆盖冷却、手动旁路及播放延后 |
 | Kazumi 规则 | 支持单条、数组、索引、分享链接、订阅和更新。搜索和选集可分别使用 XPath 或 API。带 `hghubCatalog` 的来源支持按栏目浏览和分页 | Windows QuickJS 与 Chrome 联调覆盖导入、栏目切换、翻页和选集，目录回归核对搜索与目录的作品身份。真实 XPath 规则验证了 HLS 与切集，真实 API 规则验证了 MP4。分发回归覆盖静态播放页内联 `url`、`source` 取流、重启恢复及订阅更新。动态播放页依赖匹配的解析器 |
 | Miru 影视扩展 | 支持 `bangumi` 脚本、仓库索引、订阅与更新。推荐、分类、搜索和选集复用 FreeTV 界面，HLS 与 MP4 进入既有媒体代理 | Windows QuickJS 回归覆盖索引预览、选装、身份校验、更新、分页、分集、请求头和字幕映射。Chrome 集成测试验证从索引导入到 MP4 起播和切换 HLS 分集。兼容范围见[导入指南](distribution.md#导入-miru-影视扩展) |
