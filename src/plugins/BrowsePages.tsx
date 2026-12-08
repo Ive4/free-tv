@@ -1,5 +1,5 @@
 import { isMobile } from "../environment";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button, Panel, SegmentedControl } from "../components/ui";
 import { useHost } from "./HostContext";
 import { pluginError, type InstalledPlugin } from "./client";
@@ -207,10 +207,12 @@ function CategoryListing({ category, plugin, open }: { category: Category; plugi
     {list.page && <PageLoadMore next={list.page.next} busy={list.busy} error={list.error} more={list.more}/>}
   </section>;
 }
-export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:()=>void;initialQuery?:string}) {
+const AGGREGATE_TAB = ":all";
+
+export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;manage:()=>void;active:boolean;initialQuery?:string}) {
   const { discoverySources, prefs, pluginList } = useHost();
   const metadata = usePluginRequests(), suggestRequest = usePluginRequests();
-  const [query,setQuery]=useState(""),[tab,setTab]=useState("all"),[choice,setChoice]=useState<SearchHit[]|null>(null);
+  const [query,setQuery]=useState(""),[tab,setTab]=useState(AGGREGATE_TAB),[choice,setChoice]=useState<SearchHit[]|null>(null);
   const [suggest,setSuggest]=useState<string[]>([]),[trending,setTrending]=useState<Record<string,string[]>>({});
   const [filters,setFilters]=useState<Filter[]>([]),[values,setValues]=useState<Record<string,string[]>>({});
   const [viewMode,setViewMode]=useState<"grid"|"detail">("grid");
@@ -232,13 +234,13 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
   useEffect(()=>{let live=true;setSuggest([]);const p=prefs.searchMode==="single"?chosen[0]:undefined;const timer=window.setTimeout(()=>{if(query.trim()&&p?.methods.includes("search.suggest"))void suggestRequest.readSearch<string[]>(p,"search.suggest",{query}).then(r=>{if(live)setSuggest(r);}).catch(()=>{});},300);return()=>{live=false;clearTimeout(timer);suggestRequest.cancelAll();};},[query,scopeKey]);
   useEffect(() => {
     setChoice(null);
-    setTab(prefs.searchMode === "all" ? "all" : chosen[0]?.meta.id || "");
+    setTab(prefs.searchMode === "all" ? AGGREGATE_TAB : chosen[0]?.meta.id ?? AGGREGATE_TAB);
   }, [scopeKey]);
   const search = (term = query, searchFilters = values) => {
     const trimmed = term.trim();
     if (!trimmed) return;
     initialIntent.current.pending = undefined;
-    if (!hasSources) return;
+    if (!hasSources || !active) return;
     setQuery(trimmed);
     setHistory(old => [trimmed, ...old.filter(entry => entry !== trimmed)].slice(0, 20));
     setChoice(null);
@@ -248,14 +250,14 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
   useEffect(() => {
     if (initialIntent.current.value !== initialQuery) initialIntent.current = { value: initialQuery, pending: initialQuery };
     const term = initialIntent.current.pending;
-    if (!term || !hasSources) return;
+    if (!term || !hasSources || !active) return;
     let live = true;
     // StrictMode replays mount effects before a route can consume its initial search.
     queueMicrotask(() => {
       if (live && initialIntent.current.pending === term) search(term);
     });
     return () => { live = false; };
-  }, [initialQuery, hasSources]);
+  }, [initialQuery, hasSources, active]);
   const changeFilters = (next: Record<string, string[]>) => {
     setValues(next);
     if (submitted && JSON.stringify(next) !== JSON.stringify(values)) search(submitted, next);
@@ -272,23 +274,26 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
     const source = sourceResult(id);
     return pending(source) || paging(source) || source?.kind === "ready" && source.page.items.length > 0;
   });
-  const activeTab = chosen.length > 1 && !resultSources.some(plugin => plugin.meta.id === tab) ? "all" : tab;
-  const visibleGroups = activeTab === "all" ? mergeSearch(hits) : hits.filter(hit => hit.pluginId === activeTab).map(hit => [hit]);
-  const activeSources = activeTab === "all" ? chosen : chosen.filter(plugin => plugin.meta.id === activeTab);
+  const activeTab = chosen.length > 1 && !resultSources.some(plugin => plugin.meta.id === tab) ? AGGREGATE_TAB : tab;
+  const aggregate = activeTab === AGGREGATE_TAB;
+  const visibleGroups = aggregate ? mergeSearch(hits) : hits.filter(hit => hit.pluginId === activeTab).map(hit => [hit]);
+  const activeSources = aggregate ? chosen : chosen.filter(plugin => plugin.meta.id === activeTab);
   const loading = activeSources.some(({ meta: { id } }) => pending(sourceResult(id)) || paging(sourceResult(id)));
   const allFailed = activeSources.length > 0 && activeSources.every(({ meta: { id } }) => sourceResult(id)?.kind === "failed");
   const submitting = run !== null && query.trim() === submitted && run.completed < run.sources.size;
   const popularSources = chosen.filter(plugin => trending[plugin.meta.id]?.length);
-  const resetSearch = () => {
+  const resetSearch = useCallback(() => {
     initialIntent.current.pending = undefined;
     clearResults();
     suggestRequest.cancelAll();
     setQuery("");
     setChoice(null);
     setSuggest([]);
-  };
+  }, [clearResults, suggestRequest]);
+  useLayoutEffect(() => {
+    if (!active) resetSearch();
+  }, [active, resetSearch]);
   const clear = () => { resetSearch(); inputRef.current?.focus(); };
-  const manageSources = () => { resetSearch(); manage(); };
   const openGroup=(group:SearchHit[])=>group.length>1?setChoice(group):open(group[0].pluginId,group[0].item.id);
   return <div className={"refined-page refined-search discovery-page legacy-search-page absolute inset-0 bg-bg flex flex-col"+(isMobile?" refined-mobile":"")}>
     <header className="refined-search-heading"><h1>搜索</h1></header>
@@ -314,7 +319,7 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
       <Panel as="section" aria-label="搜索范围" id={scopeId} className={`refined-scope${showScope ? " is-open" : ""}`}>
         <SearchScope sources={available} chosen={chosen}/>
         {!!filters.length && <FilterControls filters={filters} values={values} change={changeFilters}/>}
-        {(available.length > 0 || !!submitted) && <Button className="search-scope-manage" onClick={manageSources}><ICpu size={15}/>管理插件</Button>}
+        {(available.length > 0 || !!submitted) && <Button className="search-scope-manage" onClick={manage}><ICpu size={15}/>管理插件</Button>}
       </Panel>
       <div className="refined-search-results">
       {!!suggest.length&&query!==submitted&&<div className="flex flex-wrap gap-2 mb-3" aria-label="搜索建议">{suggest.map(s=><button className="px-3 h-8 rounded-(--r-ctl) bg-s3 text-xs text-on pressable" key={s} onClick={()=>search(s)}>{s}</button>)}</div>}
@@ -331,8 +336,8 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
           </div>)}
         </section>}
         </div><aside className="refined-search-sources">
-          {!available.length ? <EmptySources manage={manageSources}/> : <>
-            <div className="refined-section-heading"><h2>参与搜索的来源</h2>{!showScope && <button onClick={manageSources}>管理插件<IChevR size={14}/></button>}</div>
+          {!available.length ? <EmptySources manage={manage}/> : <>
+            <div className="refined-section-heading"><h2>参与搜索的来源</h2>{!showScope && <button onClick={manage}>管理插件<IChevR size={14}/></button>}</div>
             {chosen.length ? <ul className="refined-source-list">{chosen.map(plugin => <li className="refined-source-row" key={plugin.meta.id}>
               <span className="refined-glyph" aria-hidden="true"><ISource size={20}/></span>
               <span className="refined-source-identity"><strong>{plugin.meta.name}</strong><small>v{plugin.meta.version}</small></span>
@@ -341,7 +346,7 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
           </>}
       </aside></div>:<>
         {chosen.length > 1 && resultSources.length > 0 && <SourceStrip label="搜索结果来源" selectedId={activeTab}
-          items={[{ id: "all", label: "全部" }, ...resultSources.map(plugin => {
+          items={[{ id: AGGREGATE_TAB, label: "全部" }, ...resultSources.map(plugin => {
             const id = plugin.meta.id;
             const source = sourceResult(id);
             const detail = source?.kind === "ready" && !paging(source) ? source.page.items.length : "加载中";
@@ -370,8 +375,8 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
           if (!message && next == null) return null;
           return <section key={id}>
             <Notice error={message}/>
-            {failed && <button className="text-primary text-xs py-3" onClick={() => retry(id)}>{activeTab === "all" ? `重试 ${name}` : "重试搜索"}</button>}
-            {next != null && <PageLoadMore next={next} busy={paging(source)} error={message} more={() => failed ? retry(id) : more(id)} label={`加载更多 · ${name}`} auto={activeTab !== "all"}/>}
+            {failed && <button className="text-primary text-xs py-3" onClick={() => retry(id)}>{aggregate ? `重试 ${name}` : "重试搜索"}</button>}
+            {next != null && <PageLoadMore next={next} busy={paging(source)} error={message} more={() => failed ? retry(id) : more(id)} label={`加载更多 · ${name}`} auto={!aggregate}/>}
           </section>;
         })}
       </>}</div>

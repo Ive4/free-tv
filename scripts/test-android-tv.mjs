@@ -844,41 +844,47 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     assert.equal(await summary.count(), 0);
     report.passed.push("Remote search consumes its initial query once, accepts a fresh remote query and respects clear or a manual replacement when sources become eligible again");
 
-    const managedQuery = "打开管理前的遥控关键词";
-    const heldSearch = Promise.withResolvers(), releaseSearch = Promise.withResolvers();
-    const ipc = "**/__hpp_test_ipc";
-    const holdSearch = async route => {
-      const request = route.request().postDataJSON();
-      if (request.action !== "call" || request.params.method !== "search.search" || request.params.args.query !== managedQuery) {
-        return route.fallback();
+    const verifyManagerCancels = async (query, openManager) => {
+      const heldSearch = Promise.withResolvers(), releaseSearch = Promise.withResolvers();
+      const ipc = "**/__hpp_test_ipc";
+      const holdSearch = async route => {
+        const request = route.request().postDataJSON();
+        if (request.action !== "call" || request.params.method !== "search.search" || request.params.args.query !== query) {
+          return route.fallback();
+        }
+        const response = await dispatch(request);
+        assert(response.ok, JSON.stringify(response));
+        heldSearch.resolve(request.params.requestId);
+        await releaseSearch.promise;
+        await route.fulfill({ json: response });
+      };
+      await desktop.route(ipc, holdSearch);
+      try {
+        await remoteSearch(query);
+        await summary.getByText(query, { exact: true }).waitFor();
+        const requestId = await heldSearch.promise;
+        const cancelled = desktop.waitForResponse(response => {
+          if (!response.url().endsWith("/__hpp_test_ipc")) return false;
+          const payload = response.request().postDataJSON();
+          return payload?.action === "cancel" && payload.params.requestId === requestId;
+        }, { timeout: 3000 });
+        await openManager();
+        assert((await (await cancelled).json()).ok);
+      } finally {
+        releaseSearch.resolve();
+        await desktop.unroute(ipc, holdSearch);
       }
-      const response = await dispatch(request);
-      assert(response.ok, JSON.stringify(response));
-      heldSearch.resolve(request.params.requestId);
-      await releaseSearch.promise;
-      await route.fulfill({ json: response });
+      await desktop.getByRole("heading", { name: "插件中心", exact: true }).waitFor();
+      await desktop.getByRole("button", { name: "返回", exact: true }).click();
+      assert.equal(await settledInput(), "");
+      assert.equal(await summary.count(), 0);
     };
-    await desktop.route(ipc, holdSearch);
-    try {
-      await remoteSearch(managedQuery);
-      await summary.getByText(managedQuery, { exact: true }).waitFor();
-      const requestId = await heldSearch.promise;
-      const cancelled = desktop.waitForResponse(response => {
-        if (!response.url().endsWith("/__hpp_test_ipc")) return false;
-        const payload = response.request().postDataJSON();
-        return payload?.action === "cancel" && payload.params.requestId === requestId;
-      }, { timeout: 3000 });
-      await desktop.locator(".search-scope-manage").click();
-      assert((await cancelled).ok());
-    } finally {
-      releaseSearch.resolve();
-      await desktop.unroute(ipc, holdSearch);
-    }
-    await desktop.getByRole("heading", { name: "插件中心", exact: true }).waitFor();
-    await desktop.getByRole("button", { name: "返回", exact: true }).click();
-    assert.equal(await settledInput(), "");
-    assert.equal(await summary.count(), 0);
-    report.passed.push("Opening plugin management from the remote search cancels its owned IPC request and drops a late result");
+    await verifyManagerCancels("打开管理前的遥控关键词", () => desktop.locator(".search-scope-manage").click());
+    await verifyManagerCancels("手机发送导入前的遥控关键词", async () => {
+      assert.match(await send({ kind: "prepareImport", locations: links, public: true }), /读取/);
+      assert.equal(await received.inputValue(), links.join("\n"));
+    });
+    report.passed.push("Both opening plugin management locally and sending a remote import cancel the covered search and drop late results");
     await searchMode("全部").click();
     await nav.getByRole("button", { name: "首页", exact: true }).click();
 

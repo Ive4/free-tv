@@ -7,12 +7,12 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
   const template = await readFile(join(root, "src-tauri/crates/hpp/tests/fixtures/aggregate-search.js"), "utf8");
   const indices = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0"));
   const fixtureIds = indices.map(index => `fixture.aggregate-${index}`);
-  const install = async index => {
-    const code = template.replaceAll("__SOURCE_INDEX__", index).replaceAll("__BASE_URL__", base);
+  const install = async (index, id = `fixture.aggregate-${index}`) => {
+    const code = template.replaceAll("__SOURCE_INDEX__", index).replaceAll("__SOURCE_ID__", id).replaceAll("__BASE_URL__", base);
     const imported = await dispatch({ action: "import", params: { code } });
     assert(imported.ok && imported.value.status === "ready", JSON.stringify(imported));
   };
-  await install("01");
+  await install("01", "all");
 
   const page = await browser.newPage({
     userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
@@ -99,6 +99,18 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
   assert.deepEqual(queryCalls("空字符串游标").map(call => call.cursor), [undefined, ""]);
   assert.equal(await more.count(), 0);
 
+  await openScope();
+  await scope.getByRole("button", { name: "单选", exact: true }).click();
+  await page.getByRole("radio", { name: "聚合片源 01", exact: true }).check();
+  await submit("all 片源分页");
+  await progress(1, 1).waitFor();
+  await scrollToMore();
+  await waitUntil(() => queryCalls("all 片源分页").some(call => call.id === "all" && call.cursor === "opaque:next"),
+    "A plugin with ID all still paginates automatically in single-source mode");
+  await result("all 片源分页 · 下一页").waitFor();
+  await repeatedCursor.waitFor();
+  report.passed.push("A literal all plugin ID maintains single-source automatic pagination");
+
   await rail.getByRole("button", { name: "分类", exact: true }).click();
   const categoryCard = title => page.locator(".hpp-media-card").getByText(title, { exact: true });
   await categoryCard("空游标分类 · 0").waitFor();
@@ -107,7 +119,8 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
   await repeatedCursor.waitFor();
   report.passed.push("All mode with only one source still needs a click, and search plus category pagination pass an empty cursor unchanged and stop on repeats");
 
-  for (const index of indices) if (index !== "01") await install(index);
+  assert((await dispatch({ action: "remove", params: { id: "all" } })).ok);
+  for (const index of indices) await install(index);
   await page.reload();
   await page.getByText("全部 60 个来源", { exact: true }).waitFor();
   peakSearchCalls = 0;

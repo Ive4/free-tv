@@ -1,7 +1,7 @@
 const index = "__SOURCE_INDEX__";
 const base = "__BASE_URL__";
 export const meta = {
-  id: "fixture.aggregate-" + index,
+  id: "__SOURCE_ID__",
   name: "聚合片源 " + index,
   version: "1.0.0",
   protocol: 1,
@@ -20,8 +20,8 @@ export default function (hg) {
   return {
     search: {
       async search({ query, cursor }) {
-        if (query === "单源综合分页" || query === "空字符串游标") {
-          const next = query === "单源综合分页" ? "opaque:next" : "";
+        if (query === "单源综合分页" || query === "空字符串游标" || query === "all 片源分页") {
+          const next = query === "空字符串游标" ? "" : "opaque:next";
           return { items: cursor === undefined ? firstPage(query) : [item(query + " · 下一页")], next };
         }
         if (query === "混合查询" && index === "00") {
