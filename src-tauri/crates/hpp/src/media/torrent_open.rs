@@ -25,6 +25,7 @@ pub(super) struct TorrentContext {
     pub playback: Value,
     pub choices: Value,
     pub subtitles: Vec<(String, Value)>,
+    pub audio_tracks: Vec<(String, Value)>,
 }
 
 impl TorrentContext {
@@ -35,6 +36,7 @@ impl TorrentContext {
             playback,
             choices: json!({}),
             subtitles: vec![],
+            audio_tracks: vec![],
         }
     }
 }

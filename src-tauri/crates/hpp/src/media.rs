@@ -249,14 +249,15 @@ impl Drop for MediaSessions {
 impl Session {
     fn register(&self, resource: Resource) -> Result<usize> {
         let mut all = self.resources.lock().unwrap();
+        let offset = usize::from(self.local_media.is_some());
         if let Some(i) = all.iter().position(|r| r == &resource) {
-            return Ok(i);
+            return Ok(i + offset);
         }
         if all.len() >= 50_000 {
             return Err(PluginError::invalid("媒体会话资源数量超限"));
         }
         all.push(resource);
-        Ok(all.len() - 1)
+        Ok(all.len() - 1 + offset)
     }
 }
 #[cfg(test)]
@@ -379,7 +380,7 @@ impl PluginManager {
     async fn register_local_media(self: &Arc<Self>, media: torrent::LocalMedia, context: TorrentContext) -> Result<PreparedMedia> {
         let base = MediaSessions::start(self).await?;
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let TorrentContext { provider, providers, mut playback, choices, subtitles } = context;
+        let TorrentContext { provider, providers, mut playback, choices, subtitles, audio_tracks } = context;
         let expires_at = playback["expiresAt"].as_u64();
         let session = Session {
             version: 0,
@@ -395,6 +396,7 @@ impl PluginManager {
             egress: Mutex::new(BTreeMap::new()),
         };
         self.register_subtitles(&session, &base, &id, &provider, &mut playback, subtitles).await?;
+        self.register_audio_tracks(&session, &base, &id, &provider, &mut playback, audio_tracks).await?;
         let prepared = PreparedMedia {
             version: 0,
             session_id: id.clone(),
@@ -440,7 +442,7 @@ impl PluginManager {
                 "subtitle",
             )?;
             if session.expires_at.is_none() { subtitle.disk_cache = Some(CacheKind::Video); }
-            let index = session.register(subtitle)? + usize::from(session.local_media.is_some());
+            let index = session.register(subtitle)?;
             track["url"] = json!(format!("{base}/hpp/{id}/{index}?v={}", session.version));
             if track["format"] == "srt" {
                 track["format"] = json!("vtt");
@@ -454,6 +456,35 @@ impl PluginManager {
             subtitles.push(track);
         }
         playback["subtitles"] = json!(subtitles);
+        Ok(())
+    }
+
+    async fn register_audio_tracks(
+        &self,
+        session: &Session,
+        base: &str,
+        session_id: &str,
+        provider: &str,
+        playback: &mut Value,
+        tracks: Vec<(String, Value)>,
+    ) -> Result<()> {
+        let default = tracks.iter().position(|(owner, track)| owner == provider && track["default"] == true)
+            .or_else(|| tracks.iter().position(|(_, track)| track["default"] == true));
+        let mut prepared = Vec::with_capacity(tracks.len());
+        for (position, (owner, mut track)) in tracks.into_iter().enumerate() {
+            let kind = if track["format"] == "hls" { "playlist" } else { "media" };
+            let headers = effective_headers(&self.meta(&owner).await?, &track["headers"])?;
+            let index = session.register(resource(&owner, &track, headers, kind)?)?;
+            let track_id = track["id"].as_str().unwrap();
+            track["id"] = json!(format!("{owner}:{track_id}"));
+            track["url"] = json!(format!("{base}/hpp/{session_id}/{index}?v={}", session.version));
+            track["default"] = json!(default == Some(position));
+            track.as_object_mut().unwrap().remove("headers");
+            prepared.push(track);
+        }
+        if !prepared.is_empty() {
+            playback["audioTracks"] = json!(prepared);
+        }
         Ok(())
     }
 
@@ -663,6 +694,9 @@ impl PluginManager {
             .into_iter()
             .map(|s| (provider.clone(), s))
             .collect::<Vec<_>>();
+        let mut audio_tracks = playback["audioTracks"].as_array().into_iter().flatten()
+            .map(|track| (provider.clone(), track.clone()))
+            .collect::<Vec<_>>();
         if selected["kind"] == "page" {
             let url = selected["url"].as_str().unwrap();
             let host = crate::resolver_preferences::hostname(
@@ -770,6 +804,10 @@ impl PluginManager {
                     .into_iter()
                     .map(|s| (provider.clone(), s)),
             );
+            audio_tracks.extend(
+                resolved["audioTracks"].as_array().into_iter().flatten()
+                    .map(|track| (provider.clone(), track.clone())),
+            );
             for key in ["durationSec", "resumeSec", "skip"] {
                 if let Some(v) = resolved.get(key) {
                     playback[key] = v.clone();
@@ -802,7 +840,7 @@ impl PluginManager {
         }
         if selected["kind"] == "torrent" {
             return self.prepare_torrent(&request_id, &selected, TorrentContext {
-                provider, providers, playback, choices, subtitles: subtitle_providers,
+                provider, providers, playback, choices, subtitles: subtitle_providers, audio_tracks,
             }).await;
         }
         let format = selected["format"].as_str().unwrap_or("").to_string();
@@ -862,6 +900,7 @@ impl PluginManager {
             .as_ref()
             .map_or_else(|| uuid::Uuid::new_v4().to_string(), |(id, _)| id.clone());
         self.register_subtitles(&session, &base, &id, &provider, &mut playback, subtitle_providers).await?;
+        self.register_audio_tracks(&session, &base, &id, &provider, &mut playback, audio_tracks).await?;
         playback.as_object_mut().unwrap().remove("streams");
         let mut all = self.sessions.sessions.lock().unwrap();
         if replacement.is_none() && all.len() >= 64 {

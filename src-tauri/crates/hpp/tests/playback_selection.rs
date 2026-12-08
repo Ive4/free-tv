@@ -120,6 +120,11 @@ async fn source_and_resolver_choices_route_to_their_own_stage_without_exposing_r
               {url:'https://page.example/watch',kind:'page',serverId,label:'播放页',resolverId:'fixture.choice.resolver'}],
             subtitles:[{url:'https://media.example/source.srt',format:'srt',default:true,label:'Source'},
               {url:'https://media.example/ignored.ass',format:'ass',default:true}],
+            audioTracks:[
+              {id:'dub',url:'https://media.example/source-audio.m3u8',format:'hls',label:'Source audio',default:true,headers:{Authorization:'source-audio-secret'}},
+              {id:'dub',url:'https://media.example/duplicate.m3u8',format:'hls'},
+              {id:'invalid',url:'https://media.example/invalid.mpd',format:'dash'}
+            ],
             durationSec:100,expiresAt:9000000000000};
       }}});
     "#;
@@ -134,6 +139,7 @@ async fn source_and_resolver_choices_route_to_their_own_stage_without_exposing_r
             {url:'https://media.example/b.mp4',format:'progressive',label:'1080p',height:1080,serverId,headers:{Cookie:'secret'}}],
           subtitles:[{url:'https://media.example/resolver.srt',format:'srt',default:true,label:'Resolver'},
             {url:'https://media.example/second.vtt',format:'vtt',default:true}],
+          audioTracks:[{id:'dub',url:'https://media.example/resolver-audio.m4a',format:'progressive',label:'Resolver audio',default:true,headers:{Cookie:'resolver-audio-secret'}}],
           durationSec:120,expiresAt:8000000000000};
       }}});
     "#;
@@ -174,6 +180,15 @@ async fn source_and_resolver_choices_route_to_their_own_stage_without_exposing_r
     let defaults: Vec<_> = tracks.iter().filter(|t| t["default"] == true).collect();
     assert_eq!(defaults.len(), 1);
     assert_eq!(defaults[0]["label"], "Resolver");
+    let audio = prepared["playback"]["audioTracks"].as_array().unwrap();
+    assert_eq!(audio.len(), 2);
+    assert_ne!(audio[0]["id"], audio[1]["id"]);
+    assert_eq!(audio[0]["format"], "hls");
+    assert_eq!(audio[0]["default"], false);
+    assert_eq!(audio[1]["format"], "progressive");
+    assert_eq!(audio[1]["default"], true);
+    assert!(audio.iter().all(|track| track["headers"].is_null() &&
+        track["url"].as_str().unwrap().starts_with("http://127.0.0.1:")));
     assert_eq!(prepared["playback"]["expiresAt"], 8000000000000u64);
     let refreshed = manager
         .refresh_media(

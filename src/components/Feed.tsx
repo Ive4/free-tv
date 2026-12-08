@@ -11,6 +11,7 @@ import { PlaybackWindowActions } from "./DesktopChrome";
 import { Sheet } from "./ui";
 import VideoSurface, { type VideoHandle, type InitialHandoff } from "./VideoSurface";
 import { canRenderAss } from "../plugins/mediaCapabilities";
+import type { ExternalAudioState } from "../plugins/externalAudio";
 import PlayerControls, { PlaybackButtons } from "./PlayerControls";
 import LoadingStatus from "./LoadingStatus";
 import PlaybackLock from "./PlaybackLock";
@@ -110,6 +111,23 @@ const isTouch = isMobile && !isTv;
   };
   const subtitles = media?.playback.subtitles?.filter(track => track.format === "vtt" || track.format === "ass" && canRenderAss());
   const chooseSubtitle = setSubtitle;
+  const audioTracks = media?.playback.audioTracks;
+  const [audioChoice, setAudioChoice] = useState<{ sessionId: string; id: string }>();
+  const [audioLoadingUrl, setAudioLoadingUrl] = useState("");
+  const savedAudioId = audioChoice?.sessionId === media?.sessionId ? audioChoice?.id : undefined;
+  const audioTrack = savedAudioId === "" ? null : (
+    audioTracks?.find(track => track.id === savedAudioId) ?? audioTracks?.find(track => track.default) ?? null
+  );
+  const chooseAudio = (id: string) => {
+    if (media) setAudioChoice({ sessionId: media.sessionId, id });
+  };
+  const onAudioState = (state: ExternalAudioState) => {
+    setAudioLoadingUrl(state === "loading" ? audioTrack?.url ?? "" : "");
+    if (state === "error") {
+      chooseAudio("");
+      toast("独立音轨载入失败，已恢复视频原声");
+    }
+  };
   const [err, setErr] = useState("");
   /* 取播放地址失败后手动重试：递增即重新触发拉取 */
   const [panel, setPanel] = useState<SurfacePanel | null>(null);
@@ -432,6 +450,14 @@ const isTouch = isMobile && !isTv;
       {onBack&&<button onClick={onBack}><IBack size={19}/>退出播放</button>}
     </div> : panels[panel]}
     {panel==="playback"&&!!subtitles?.length&&<label className="flex flex-col gap-2 mt-4">字幕<select aria-label="字幕" value={subtitle} onChange={e=>chooseSubtitle(Number(e.target.value))}><option value={-1}>字幕关闭</option>{subtitles.map((t,i)=><option key={t.url} value={i}>{t.label||t.language||`字幕 ${i+1}`}</option>)}</select></label>}
+    {panel === "playback" && !!audioTracks?.length && <label className="flex flex-col gap-2 mt-4">
+      音轨
+      <select aria-label="音轨" value={audioTrack?.id ?? ""} onChange={e => chooseAudio(e.target.value)}>
+        <option value="">视频原声</option>
+        {audioTracks.map((track, index) => <option key={track.id} value={track.id}>{track.label || track.language || "音轨 " + (index + 1)}</option>)}
+      </select>
+      {audioTrack && audioLoadingUrl === audioTrack.url && <span role="status">音轨加载中…</span>}
+    </label>}
   </div></>;
   /* —— 双指捏合缩放 & 平移（Pinch-to-Zoom & Pan） —— */
   const cancelSingleGesture = () => {
@@ -771,6 +797,7 @@ const isTouch = isMobile && !isTv;
                       ref={videoRef}
                       media={media!} position={position} initialHandoff={initialHandoff}
                       subtitle={subtitles?.[subtitle] ?? null} onSubtitleError={() => toast("ASS 字幕载入失败")}
+                      audioTrack={audioTrack} onAudioState={onAudioState}
                       poster={fs ? undefined : posterUrl}
                       autoPlay={autoPlay}
                       active={active}

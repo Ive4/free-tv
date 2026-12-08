@@ -446,7 +446,7 @@ fn episode(v: Value, http: bool) -> Result<Value> {
     }
     Ok(Value::Object(o))
 }
-fn list<F: Fn(Value) -> Result<Value>>(v: Value, max: usize, f: F) -> Result<Value> {
+fn list<F: FnMut(Value) -> Result<Value>>(v: Value, max: usize, mut f: F) -> Result<Value> {
     let a = v
         .as_array()
         .ok_or_else(|| PluginError::internal("返回值应为数组"))?;
@@ -545,6 +545,7 @@ pub fn playback(v: Value, http: bool, resolver: bool) -> Result<Value> {
             "streams",
             "servers",
             "subtitles",
+            "audioTracks",
             "expiresAt",
             "durationSec",
             "resumeSec",
@@ -583,6 +584,31 @@ pub fn playback(v: Value, http: bool, resolver: bool) -> Result<Value> {
                 Ok(Value::Object(s))
             })?,
         );
+    }
+    if let Some(v) = o.remove("audioTracks") {
+        let mut seen = std::collections::HashSet::new();
+        let tracks = list(v, 32, |v| {
+            let mut track = object(v)?;
+            id(&track, "id")?;
+            url(&required(&track, "url")?, http, false)?;
+            if !matches!(track.get("format").and_then(Value::as_str), Some("progressive" | "hls")) {
+                return Err(PluginError::invalid("独立音轨格式无效"));
+            }
+            if track.get("default").is_some_and(|value| !value.is_boolean()) {
+                return Err(PluginError::invalid("独立音轨 default 必须为布尔值"));
+            }
+            text(&mut track, "label", 200)?;
+            text(&mut track, "language", 64)?;
+            if let Some(headers) = track.get("headers") {
+                crate::network::headers(headers)?;
+            }
+            if !seen.insert(track["id"].as_str().unwrap().to_string()) {
+                return Err(PluginError::invalid("独立音轨 ID 重复"));
+            }
+            keep(&mut track, &["id", "url", "format", "language", "label", "headers", "default"]);
+            Ok(Value::Object(track))
+        })?;
+        o.insert("audioTracks".into(), tracks);
     }
     Ok(Value::Object(o))
 }

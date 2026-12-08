@@ -181,6 +181,7 @@ interface PlaybackInfo {
   streams: Stream[];              // 至少一条；宿主结合设备能力与用户设置挑选
   servers?: PlaybackServer[];     // 可切换的播放线路
   subtitles?: SubtitleTrack[];
+  audioTracks?: AudioTrack[];
   expiresAt?: number;             // 本次播放信息失效时间；刷新沿宿主记录的解析链进行（09 §5）
   durationSec?: number;
   resumeSec?: number;             // 上游记录的续播位置（宿主本地记录优先）
@@ -235,7 +236,7 @@ HTTP 在此仅交给外部应用，不因 `allowInsecureHttp` 关闭而被当作
 
 ### 7.4 请求头
 
-媒体请求（图片、播放列表、密钥、分片、字幕）的请求头按以下优先级合并，高优先级覆盖低优先级：
+媒体请求（图片、播放列表、密钥、分片、字幕、独立音轨）的请求头按以下优先级合并，高优先级覆盖低优先级：
 
 | 优先级 | 来源 |
 | --- | --- |
@@ -267,6 +268,22 @@ interface SubtitleTrack {
 
 宿主负责 SRT 转为 VTT，并为 SRT、VTT 与 ASS 识别编码。具备 `subtitle.ass` 能力的播放器可以显示原样式的 ASS 字幕。可同时提供 VTT 或 SRT 轨供其他设备选择。
 
+### 7.6 独立音轨
+
+```ts
+interface AudioTrack {
+  id: string;
+  url: string;
+  format: "progressive" | "hls";
+  language?: string;      // BCP 47
+  label?: string;
+  headers?: Record<string, string>;
+  default?: boolean;
+}
+```
+
+每个提供者内轨道 `id` 唯一，同一轨刷新后保持原 ID。音轨与视频使用相同的起点和播放时间轴。需要授权的地址应提供轨道自己的 `headers`。默认项随选中来源或解析器生效，用户可切回视频原声。旧宿主可忽略 `audioTracks`，所以插件仍按原规则提供可播视频流。
+
 ## 8. 长度上限
 
 宿主**必须**在超限时截断展示文本或丢弃超量列表条目，并记录一条警告；标识、游标、地址、密钥等
@@ -287,6 +304,7 @@ interface SubtitleTrack {
 | `streams` | 16 |
 | `servers` | 20 |
 | `subtitles` | 32 |
+| `audioTracks` | 每个提供者 32 项 |
 
 ## 9. 富文本
 

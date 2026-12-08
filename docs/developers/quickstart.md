@@ -37,7 +37,7 @@ return { items: response.data.items.map(row => ({ id: String(row.id), title: row
 
 ## 播放地址刷新
 
-上游地址会过期时，返回准确的毫秒 `expiresAt`。收到 `reason: "refresh"` 时重新取有效地址，不返回已知过期缓存。宿主会合并同一播放会话的并发刷新，从数据源开始重新执行当前解析链；成功后整体切换资源版本。正常播放、预加载和刷新均应透传 `ctx.signal`，取消后不要继续访问上游。字幕、请求头和有效期随新 `PlaybackInfo` 一起更新。
+上游地址会过期时，返回准确的毫秒 `expiresAt`。收到 `reason: "refresh"` 时重新取有效地址，不返回已知过期缓存。宿主会合并同一播放会话的并发刷新，从数据源开始重新执行当前解析链；成功后整体切换资源版本。正常播放、预加载和刷新均应透传 `ctx.signal`，取消后不要继续访问上游。字幕、独立音轨、请求头和有效期随新 `PlaybackInfo` 一起更新。
 
 ## 外部播放
 
@@ -46,6 +46,10 @@ return { items: response.data.items.map(row => ({ id: String(row.id), title: row
 ## 字幕
 
 在 `PlaybackInfo.subtitles` 中返回字幕地址和实际 `format`（`srt`、`vtt` 或 `ass`），可带 `language`、`label`、`default` 与 `headers`。SRT 即使以 `application/octet-stream` 返回，宿主也按声明转换成 UTF-8 VTT；保留轨道信息供播放器选择。编码优先读取 BOM，其次响应的 `charset`，都没有时按 UTF-8。旧编码字幕需提供正确的 charset；不猜测无标记编码。字幕读取或转换失败只影响该轨。用 `hg.env.features.includes("subtitle.ass")` 检查 ASS 渲染支持。
+
+## 独立音轨
+
+用 `PlaybackInfo.audioTracks` 提供与视频时间轴一致的 `progressive` 或 `hls` 音轨。每条提供稳定的 `id`，按需添加 `label`、`language`、`headers` 和 `default`。播放器将轨道交给所属提供者的媒体会话，在播放设置中供用户选择。详情见[内容模型](../plugin-protocol/05-content-model.md#76-独立音轨)。
 
 ## 导入
 

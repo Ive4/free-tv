@@ -4,7 +4,8 @@ import workerPath from 'hls.js/dist/hls.worker.js?url';
 import { hlsPlaybackPath } from '../plugins/mediaCapabilities';
 import { playbackTiming } from '../plugins/playbackTiming';
 import { pluginCommand, type PreparedMedia } from "../plugins/client";
-import type { SubtitleTrack } from "../plugins/protocol";
+import { synchronizeExternalAudio, type ExternalAudioState } from "../plugins/externalAudio";
+import type { AudioTrack, SubtitleTrack } from "../plugins/protocol";
 
 export interface VideoHandle {
   el: () => HTMLVideoElement | null;
@@ -20,6 +21,8 @@ interface Props {
   initialHandoff?: InitialHandoff;
   subtitle: SubtitleTrack | null;
   onSubtitleError: () => void;
+  audioTrack: AudioTrack | null;
+  onAudioState: (state: ExternalAudioState) => void;
   media: PreparedMedia; position: number; active: boolean; autoPlay?: boolean;
   poster?: string; muted: boolean; volume: number; rate: number; fit: "contain" | "cover";
   scale: number; panX: number; panY: number; isGesturing: boolean;
@@ -33,6 +36,7 @@ interface Props {
 /** Same surface/handle as the original player, loading only host-prepared media URLs. */
 export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwarded) {
   const ref=useRef<HTMLVideoElement>(null), latest=useRef(props), hls=useRef<Hls|null>(null);
+  const externalAudio = useRef<{ element: HTMLAudioElement; setMuted: (muted: boolean) => void } | null>(null);
   const waitingForHandoffSeek = useRef(!!props.initialHandoff);
   const playAttempt=useRef(0), wantsPlay=useRef(props.autoPlay!==false);
   latest.current=props;
@@ -51,11 +55,19 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
     });
   };
   const pause=()=>{wantsPlay.current=false;playAttempt.current++;const v=ref.current;if(!v)return;const alreadyPaused=v.paused;v.pause();if(alreadyPaused)latest.current.onPause();};
+  const mute = (muted: boolean) => {
+    if (externalAudio.current) externalAudio.current.setMuted(muted);
+    else if (ref.current) ref.current.muted = muted;
+  };
+  const volume = (value: number) => {
+    if (ref.current) ref.current.volume = value;
+    if (externalAudio.current) externalAudio.current.element.volume = value;
+  };
   useImperativeHandle(forwarded,()=>({
     el:()=>ref.current, play, pause,
     toggle:()=>{const v=ref.current;if(v?.paused)play();else pause();},
     seek:(t)=>{const v=ref.current;if(!v || !Number.isFinite(t) || !Number.isFinite(v.duration))return;const target=Math.max(0,Math.min(v.duration-.15,t));hls.current?.startLoad(target);v.currentTime=target;latest.current.onTime(target);},
-    rate:r=>{if(ref.current)ref.current.playbackRate=r;},mute:m=>{if(ref.current)ref.current.muted=m;},volume:n=>{if(ref.current)ref.current.volume=n;},
+    rate:r=>{if(ref.current)ref.current.playbackRate=r;},mute,volume,
   }),[]);
   useEffect(()=>{
     const v=ref.current!;let disposed=false,failed=false,resume=false;
@@ -150,7 +162,11 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
     const timer=expiry?window.setTimeout(fail,Math.max(1000,Math.min(2_147_483_647,expiry-Date.now()-5000))):undefined;
     return()=>{disposed=true;playAttempt.current++;if(firstFrame!==undefined)v.cancelVideoFrameCallback(firstFrame);clearTimeout(timer);activity(false);document.removeEventListener("visibilitychange",visibility);v.removeEventListener("loadedmetadata",metadata);v.removeEventListener("canplay",locateHandoff);v.removeEventListener("progress",locateHandoff);v.removeEventListener("error",fail);v.removeEventListener("playing",playing);v.removeEventListener("pause",paused);v.removeEventListener("ended",finish);v.removeEventListener("timeupdate",timeUpdate);v.removeEventListener("seeked",seeked);hls.current?.destroy();hls.current=null;destroyDash?.();v.pause();v.removeAttribute("src");v.load();};
   },[props.media.sessionId,props.media.version]);
-  useEffect(()=>{const v=ref.current;if(v){v.muted=props.muted;v.volume=props.volume;v.playbackRate=props.rate;}},[props.muted,props.volume,props.rate]);
+  useEffect(()=>{
+    mute(props.muted);
+    volume(props.volume);
+    if (ref.current) ref.current.playbackRate = props.rate;
+  },[props.muted,props.volume,props.rate]);
   useEffect(()=>{if(!props.active||document.hidden){ref.current?.pause();hls.current?.stopLoad();}else if(hls.current)hls.current.startLoad(ref.current?.currentTime||props.position);},[props.active,props.media.sessionId,props.media.version]);
   useLayoutEffect(() => {
     const video = ref.current!;
@@ -170,6 +186,39 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
       attachment?.dispose();
     };
   }, [props.subtitle?.url, props.subtitle?.format, props.media.sessionId, props.media.version]);
+  useEffect(() => {
+    const track = props.audioTrack;
+    if (!track) return;
+    const video = ref.current!;
+    const audio = new Audio();
+    audio.crossOrigin = "anonymous";
+    audio.preload = "auto";
+    audio.volume = latest.current.volume;
+    const sync = synchronizeExternalAudio(video, audio, state => {
+      if (latest.current.audioTrack?.url === track.url) latest.current.onAudioState(state);
+    });
+    sync.setMuted(latest.current.muted);
+    externalAudio.current = { element: audio, setMuted: sync.setMuted };
+    video.muted = true;
+    let engine: Hls | undefined;
+    if (track.format === "hls" && hlsPlaybackPath(video) === "mse") {
+      engine = new Hls({
+        enableWorker: true, workerPath, backBufferLength: 30,
+        interstitialsController: undefined, contentSteeringController: undefined, enableInterstitialPlayback: false,
+      });
+      engine.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) sync.fail(); });
+      engine.loadSource(track.url);
+      engine.attachMedia(audio);
+    } else audio.src = track.url;
+    return () => {
+      sync.dispose();
+      engine?.destroy();
+      audio.removeAttribute("src");
+      audio.load();
+      externalAudio.current = null;
+      video.muted = latest.current.muted;
+    };
+  }, [props.audioTrack?.url, props.audioTrack?.format, props.media.sessionId, props.media.version]);
   const dimensions=()=>{const v=ref.current!;if(Number.isFinite(v.duration))latest.current.onDuration(v.duration);if(v.videoWidth)latest.current.onSize(v.videoWidth,v.videoHeight);};
   const buffered=(v:HTMLVideoElement)=>{props.onBuffered(v.duration&&v.buffered.length?v.buffered.end(v.buffered.length-1)/v.duration:0);let ahead=0;for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=v.currentTime+.1&&v.buffered.end(i)>v.currentTime)ahead=v.buffered.end(i)-v.currentTime;props.onBuffer?.(ahead);};
   return <div className="absolute inset-0 overflow-hidden" onClick={props.onClick}>

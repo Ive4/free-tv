@@ -92,8 +92,9 @@ Chromium 与真实宿主联调通过 MP4、HLS、分组切台、订阅保存与�
 
 **接口。** `PlaybackInfo.audioTracks?: AudioTrack[]`；`AudioTrack = { id: string; url: string; format: "progressive" | "hls"; language?: string; label?: string; headers?: Record<string, string>; default?: boolean }`。宿主把轨道转换成按提供者归属的本地会话 URL。独立音轨适配器以当前视频时间和播放状态为准。
 
-- [ ] 写 `external_audio_resyncs_after_seek_and_stall`。用同时间轴的视频和外置音频，播放后切轨并定位至第 8 秒。强制音频重新缓冲，验证恢复后两者继续同一位置；设置 1.5 倍速、暂停和关闭外置轨，验证两播放器的命令、资源释放和原视频音轨恢复。
-- [ ] 跑 `node scripts/test-playback-state.mjs`、`pnpm test:experience`，确认新增断言失败。
-- [ ] 让宿主校验和代理音频，合并解析结果时保持轨道所属提供者。选择外部轨时载入一个伴随音频元素，播放、跳播、倍速和暂停跟随视频，延迟或错误显示当前轨状态。处理完旧轨释放后再替换声音输出。协议 05、06、09 章及公开类型同步列出时间轴、请求头和默认轨道语义。
-- [ ] 跑两个浏览器专项、`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test playback_selection`、`pnpm build` 和公开文档检查，上机检查同步和轨道切换。
-- [ ] 提交 `feat(playback): select synchronized external audio tracks`。
+- [x] 写 `external_audio_resyncs_after_seek_and_stall`。用同时间轴的视频和外置音频，播放后切轨并定位至第 8 秒。强制音频重新缓冲，验证恢复后两者继续同一位置；设置 1.5 倍速、暂停和关闭外置轨，验证两播放器的命令、资源释放和原视频音轨恢复。
+- [x] 播放状态专项因缺少伴随播放器失败，Rust 专项因缺少轨道回复失败。
+- [x] 让宿主校验和代理音频，合并解析结果时保持轨道所属提供者。选择外部轨时载入一个伴随音频元素，播放、跳播、倍速和暂停跟随视频，延迟或错误显示当前轨状态。处理完旧轨释放后再替换声音输出。协议 05、06、09 章及公开类型同步列出时间轴、请求头和默认轨道语义。
+- [x] 跑播放状态和浏览器专项、Rust 播放选择、传输、BT 测试、`pnpm build` 和公开文档检查。浏览器实测普通独立音轨解码与拖动，缓冲事件复测同步。
+- [ ] 上机检查同步和轨道切换。
+- [x] 提交 `feat(playback): select synchronized external audio tracks`。

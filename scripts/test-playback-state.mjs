@@ -109,3 +109,59 @@ video.fire("loadedmetadata");
 assert.deepEqual(unseekable, ["positionUnavailable"]);
 cleanup();
 console.log('Playback state: stale/superseded play rejection, buffering cancellation, explicit pause/seek, autoplay denial, end fallback/deduplication and disposal passed.');
+
+const audioBundle = await build({
+  entryPoints: ['src/plugins/externalAudio.ts'], bundle: true, write: false, format: 'esm', platform: 'node',
+});
+const { synchronizeExternalAudio } = await import(
+  'data:text/javascript;base64,' + Buffer.from(audioBundle.outputFiles[0].text).toString('base64')
+);
+class AudioClock extends EventTarget {
+  paused = true; readyState = 4; seeking = false; ended = false;
+  currentTime = 0; playbackRate = 1; muted = false;
+  emit(name) { this.dispatchEvent(new Event(name)); }
+  play() { this.paused = false; return Promise.resolve(); }
+  pause() { this.paused = true; }
+}
+async function external_audio_resyncs_after_seek_and_stall() {
+  const video = new AudioClock(), audio = new AudioClock(), status = [];
+  const sync = synchronizeExternalAudio(video, audio, state => status.push(state));
+  video.paused = false;
+  video.emit('playing');
+  await flush();
+  assert(!audio.paused && !audio.muted);
+  video.seeking = true;
+  video.currentTime = 8;
+  video.emit('seeking');
+  assert(audio.paused && audio.muted);
+  video.seeking = false;
+  video.emit('seeked');
+  await flush();
+  assert.equal(audio.currentTime, 8);
+  audio.readyState = 2;
+  audio.emit('waiting');
+  assert.equal(status.at(-1), 'loading');
+  assert(audio.paused && audio.muted);
+  video.currentTime = 8.6;
+  video.emit('timeupdate');
+  audio.readyState = 4;
+  audio.emit('canplay');
+  await flush();
+  assert.equal(audio.currentTime, 8.6);
+  assert(!audio.paused && !audio.muted);
+  video.playbackRate = 1.5;
+  video.emit('ratechange');
+  assert.equal(audio.playbackRate, 1.5);
+  sync.setMuted(true);
+  assert(audio.muted);
+  video.paused = true;
+  video.emit('pause');
+  assert(audio.paused);
+  sync.dispose();
+  video.paused = false;
+  video.emit('playing');
+  await flush();
+  assert(audio.paused, 'detached tracks cannot start again');
+}
+await external_audio_resyncs_after_seek_and_stall();
+console.log('external_audio_resyncs_after_seek_and_stall passed');

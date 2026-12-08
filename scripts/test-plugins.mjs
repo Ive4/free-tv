@@ -49,7 +49,8 @@ try {
   page = await browser.newPage({ viewport: { width: 1180, height: 820 } });
   // Generate original H.264 media locally; no downloaded content or FFmpeg needed.
   await page.goto("about:blank");
-  const clipDuration = process.argv.includes("--ass-subtitles") ? 10000 : 6000;
+  const clipDuration = process.argv.some(arg => ["--ass-subtitles", "--external-audio"].includes(arg)) ? 11000 : 6000;
+  const audioFixture = process.argv.includes("--external-audio") ? toneWav(12) : null;
   const recording = await page.evaluate(async duration => {
     const mime = ["video/mp4;codecs=avc1.42001E", "video/mp4;codecs=avc1.42E01E", "video/mp4"].find(x => MediaRecorder.isTypeSupported(x));
     if (!mime) throw new Error("Browser cannot record an H.264 MP4 fixture");
@@ -91,6 +92,14 @@ try {
     if (url.pathname === "/search") { type = "application/json"; body = Buffer.from(JSON.stringify({ items: [{ id: "one", title: "合成影像 · FreeTV", type: "short", cover: `${base}/cover.svg`, episodeCount: 3 }], next: null })); }
     else if (url.pathname === "/cover.svg") { type = "image/svg+xml"; body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#173b50"/><circle cx="220" cy="160" r="120" fill="#245e78"/><text x="35" y="340" fill="#b9e8ff" font-size="42">FreeTV</text><text x="35" y="380" fill="#7babbf" font-size="17">LOCAL FIXTURE</text></svg>'); }
     else if (mediaPath === "/clip.mp4" || torrentFixture) { body = clip; type = "video/mp4"; }
+    else if (audioFixture && url.pathname === "/external-audio.wav") {
+      if (req.headers["x-audio-fixture"] !== "audio-owner") {
+        res.writeHead(403);
+        return res.end("missing audio header");
+      }
+      body = audioFixture;
+      type = "audio/wav";
+    }
     else if (url.pathname === "/style.ass") {
       type = "text/x-ssa";
       body = Buffer.from(String.raw`[Script Info]
@@ -159,6 +168,77 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     await testWatchExperience({ page, browser, dispatch, base, ui, root, output, report });
   } else if (process.argv.includes("--frontend")) {
     await testFrontend({ page, browser, dispatch, base, ui, root, output, report });
+  } else if (process.argv.includes("--external-audio")) {
+    const source = `
+      export const meta={id:"fixture.audio",name:"独立音轨测试源",version:"1.0.0",protocol:1,allowInsecureHttp:true,defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
+      const item={id:"movie",title:"独立音轨测试影片"};
+      export default hg=>({
+        search:{search(){return {items:[item],next:null};}},
+        media:{
+          getDetail(){return {...item,playlists:[{id:"main",episodes:[{id:"ep",index:1}]}]};},
+          resolvePlayback(){return {
+            streams:[{url:${JSON.stringify(base + "/clip.mp4")},format:"progressive"}],
+            audioTracks:[{id:"dub",url:${JSON.stringify(base + "/external-audio.wav")},format:"progressive",label:"独立配音",headers:{"X-Audio-Fixture":"audio-owner"}}]
+          };}
+        }
+      });
+    `;
+    assert.equal((await dispatch({action:"import",params:{code:source}})).value?.status, "ready");
+    await page.addInitScript(() => {
+      const NativeAudio = window.Audio;
+      window.Audio = function Audio(...args) {
+        const element = new NativeAudio(...args);
+        window.externalAudioFixture = element;
+        return element;
+      };
+    });
+    await page.reload();
+    await page.getByRole("navigation", { name:"主导航" }).getByRole("button", { name:"搜索",exact:true }).click();
+    const search = page.getByRole("textbox",{name:"搜索所有插件"});
+    await search.fill("独立音轨测试影片");
+    await search.press("Enter");
+    await page.getByRole("button", { name:/独立音轨测试影片/ }).click();
+    await page.getByRole("button", { name:"立即播放",exact:true }).click();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.1);
+    await playerPanel(page, "播放设置");
+    const choice = page.getByRole("combobox",{name:"音轨",exact:true});
+    await choice.selectOption({label:"独立配音"});
+    const synchronized = () => page.waitForFunction(() => {
+      const audio = window.externalAudioFixture, video = document.querySelector("video");
+      return audio && video && audio.readyState >= 3 && !audio.paused &&
+        video.muted && Math.abs(audio.currentTime - video.currentTime) < 0.35;
+    });
+    await synchronized();
+    const beforeSeek = await page.locator("video").evaluate(video => {
+      const original = video.currentTime;
+      video.pause();
+      video.currentTime = 8;
+      return original;
+    });
+    assert(beforeSeek < 8);
+    await page.waitForFunction(() => {
+      const audio = window.externalAudioFixture;
+      return audio.paused && Math.abs(audio.currentTime - 8) < 0.35;
+    });
+    await page.locator("video").evaluate(async video => {
+      video.playbackRate = 1.5;
+      await video.play();
+    });
+    await synchronized();
+    await page.evaluate(() => window.externalAudioFixture.dispatchEvent(new Event("waiting")));
+    await page.getByRole("status").filter({hasText:"音轨加载中"}).waitFor();
+    assert.equal(await page.evaluate(() => window.externalAudioFixture.paused), true);
+    await page.evaluate(() => window.externalAudioFixture.dispatchEvent(new Event("canplay")));
+    await synchronized();
+    assert.equal(await page.evaluate(() => window.externalAudioFixture.playbackRate), 1.5);
+    await page.locator("video").evaluate(video => video.pause());
+    await page.waitForFunction(() => window.externalAudioFixture.paused);
+    await choice.selectOption({label:"视频原声"});
+    await page.waitForFunction(() => !document.querySelector("video").muted &&
+      !window.externalAudioFixture.getAttribute("src"));
+    assert(upstream.some(request => request.url === "/external-audio.wav"));
+    assert.deepEqual(errors, []);
+    report.passed.push("独立音轨实际解码、定位、缓冲事件后重新同步、1.5 倍速、暂停和恢复原声");
   } else if (process.argv.includes("--ass-subtitles")) {
     const rendererLogs = [];
     page.on("console", message => {
@@ -1008,4 +1088,27 @@ function bencode(value) {
     ...Object.keys(value).sort().flatMap(key => [bencode(key), bencode(value[key])]),
     Buffer.from("e"),
   ]);
+}
+
+
+function toneWav(seconds) {
+  const sampleRate = 16000;
+  const sampleCount = seconds * sampleRate;
+  const wave = Buffer.alloc(44 + sampleCount * 2);
+  wave.write("RIFF", 0);
+  wave.writeUInt32LE(wave.length - 8, 4);
+  wave.write("WAVEfmt ", 8);
+  wave.writeUInt32LE(16, 16);
+  wave.writeUInt16LE(1, 20);
+  wave.writeUInt16LE(1, 22);
+  wave.writeUInt32LE(sampleRate, 24);
+  wave.writeUInt32LE(sampleRate * 2, 28);
+  wave.writeUInt16LE(2, 32);
+  wave.writeUInt16LE(16, 34);
+  wave.write("data", 36);
+  wave.writeUInt32LE(sampleCount * 2, 40);
+  for (let sample = 0; sample < sampleCount; sample++) {
+    wave.writeInt16LE(Math.round(2500 * Math.sin(2 * Math.PI * 440 * sample / sampleRate)), 44 + sample * 2);
+  }
+  return wave;
 }
