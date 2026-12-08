@@ -7,7 +7,7 @@ const bundle = await build({ entryPoints: ['src/components/VideoSurface.tsx'], b
   format: 'esm', platform: 'node', plugins: [{ name: 'media-fixture', setup(build) {
     build.onResolve({ filter: /^(react|hls\.js)|\/plugins\/(client|playbackTiming)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ contents:
-      path === 'react' ? `export const forwardRef=f=>f;export const useRef=v=>globalThis.fixture.useRef(v);export const useEffect=(f,d)=>globalThis.fixture.useEffect(f,d);export const useImperativeHandle=(ref,f)=>{ref.current=f()};` :
+      path === 'react' ? `export const forwardRef=f=>f;export const useRef=v=>globalThis.fixture.useRef(v);export const useEffect=(f,d)=>globalThis.fixture.useEffect(f,d);export const useLayoutEffect=useEffect;export const useImperativeHandle=(ref,f)=>{ref.current=f()};` :
       path === 'react/jsx-runtime' ? `export const jsx=(type,props)=>({type,props});export const jsxs=jsx;` :
       path.includes('worker') ? `export default 'worker.js';` :
       path === 'hls.js' ? `export default class Hls{static isSupported(){return false}}` :
@@ -23,6 +23,7 @@ class Video extends EventTarget {
   paused=true; readyState=0; currentTime=0; duration=100; ended=false; requests=[];
   play() { this.paused=false; this.fire('play'); const d=deferred(); this.requests.push(d); return d.promise; }
   pause() { if(!this.paused){this.paused=true;this.fire('pause');} }
+  querySelectorAll() { return []; }
   removeAttribute() {} load() { this.paused=true;this.readyState=0; }
   fire(name) { this.dispatchEvent(new Event(name)); const prop={play:'onPlay',waiting:'onWaiting',seeking:'onSeeking',seeked:'onSeeked'}[name]; if(prop)callbacks[prop]?.(); }
 }

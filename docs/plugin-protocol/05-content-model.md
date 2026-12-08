@@ -265,7 +265,7 @@ interface SubtitleTrack {
 }
 ```
 
-宿主负责 SRT → VTT 转换与编码识别；`ass` 轨是否渲染由宿主决定，不支持时忽略该轨。
+宿主负责 SRT 转为 VTT，并为 SRT、VTT 与 ASS 识别编码。具备 `subtitle.ass` 能力的播放器可以显示原样式的 ASS 字幕。可同时提供 VTT 或 SRT 轨供其他设备选择。
 
 ## 8. 长度上限
 

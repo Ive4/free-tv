@@ -10,6 +10,7 @@ import { useStore } from "../store";
 import { PlaybackWindowActions } from "./DesktopChrome";
 import { Sheet } from "./ui";
 import VideoSurface, { type VideoHandle, type InitialHandoff } from "./VideoSurface";
+import { canRenderAss } from "../plugins/mediaCapabilities";
 import PlayerControls, { PlaybackButtons } from "./PlayerControls";
 import LoadingStatus from "./LoadingStatus";
 import PlaybackLock from "./PlaybackLock";
@@ -83,7 +84,7 @@ const isTouch = isMobile && !isTv;
   const toast=(message:string,_kind?:string)=>setHint(message);
   useEffect(()=>{if(!hint)return;const t=window.setTimeout(()=>setHint(""),2200);return()=>window.clearTimeout(t);},[hint]);
   const [subtitle,setSubtitle]=useState(-1);
-  useEffect(()=>setSubtitle(media?.playback.subtitles?.filter(t=>t.format==="vtt").findIndex(t=>t.default)??-1),[playKey]);
+  useEffect(()=>setSubtitle(media?.playback.subtitles?.filter(t=>t.format==="vtt" || t.format==="ass" && canRenderAss()).findIndex(t=>t.default)??-1),[playKey]);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [vsize, setVsize] = useState({ w: 0, h: 0 });
@@ -107,12 +108,8 @@ const isTouch = isMobile && !isTv;
     setRate(value);
     videoRef.current?.rate(value);
   };
-  const subtitles = media?.playback.subtitles?.filter(track => track.format === "vtt");
-  const chooseSubtitle = (index: number) => {
-    setSubtitle(index);
-    const element = videoRef.current?.el();
-    if (element) Array.from(element.textTracks).forEach((track, current) => { track.mode = current === index ? "showing" : "disabled"; });
-  };
+  const subtitles = media?.playback.subtitles?.filter(track => track.format === "vtt" || track.format === "ass" && canRenderAss());
+  const chooseSubtitle = setSubtitle;
   const [err, setErr] = useState("");
   /* 取播放地址失败后手动重试：递增即重新触发拉取 */
   const [panel, setPanel] = useState<SurfacePanel | null>(null);
@@ -773,6 +770,7 @@ const isTouch = isMobile && !isTv;
                     <VideoSurface
                       ref={videoRef}
                       media={media!} position={position} initialHandoff={initialHandoff}
+                      subtitle={subtitles?.[subtitle] ?? null} onSubtitleError={() => toast("ASS 字幕载入失败")}
                       poster={fs ? undefined : posterUrl}
                       autoPlay={autoPlay}
                       active={active}

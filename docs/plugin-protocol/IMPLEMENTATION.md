@@ -19,7 +19,7 @@ FreeTV 使用独立标识 `com.freelove.player`，首次启动为空片库。旧
 
 内部 IPC `hpp_manage("library.history.remove", { items: [{ pluginId, mediaId }] })` 接受 1–500 个作品键；整批校验后原子删除这些作品全部分集的本地进度与 `lastProgress`，保留收藏、追更和关联来源。空批次、非法 ID 或超过上限返回 `INVALID_ARGUMENT`，不部分删除。此命令不属于插件 API，无需更改插件类型。验证入口：`content_library` Rust 测试与 `node scripts/test-plugins.mjs --preferences`；浏览器集成不替代 macOS/Linux/Android/iOS 设备验收。
 
-2026-11-20 字幕补验：真实 QuickJS 与 loopback 代理已验证 SRT 转 UTF-8 VTT、轨道元信息、转换后 Range/HEAD、坏字幕隔离及会话释放。真实来源单条 SRT 经代理返回 200 / text/vtt，1778 条 cue、112299 字节；这不替代设备上的字幕显示与切换验收。编码按 BOM、响应 charset、UTF-8 顺序处理，ASS 忽略；多条默认字幕优先当前解析器的首条，否则源的首条。
+2026-11-20 字幕补验：真实 QuickJS 与 loopback 代理已验证 SRT 转 UTF-8 VTT、轨道元信息、转换后 Range/HEAD、坏字幕隔离及会话释放。真实来源单条 SRT 经代理返回 200 / text/vtt，1778 条 cue、112299 字节；这不替代设备上的字幕显示与切换验收。编码按 BOM、响应 charset、UTF-8 顺序处理。当时仅验证 VTT 与 SRT；多条默认字幕优先当前解析器的首条，否则源的首条。
 
 | 层 | 实现 |
 | --- | --- |
@@ -48,7 +48,7 @@ FreeTV 使用独立标识 `com.freelove.player`，首次启动为空片库。旧
 | 原生工具 | URL、URLSearchParams、编解码、摘要/HMAC、AES CBC/ECB/CTR/GCM、RSA 公钥加密（SPKI/PKCS#1，PKCS1/OAEP-SHA1/OAEP-SHA256，1024–8192 位）、随机数，原生 HTML/CSS 选择器 |
 | 媒体 | 随机端口 loopback HTTP 服务，progressive 流式代理与真实 Range/HEAD/206/416，HLS 主/子清单及 URI 属性改写 |
 | 资源归属 | 解析器匹配/选择；解析器独立 Cookie、请求头和变换；源与解析器字幕保留各自提供者；同一解析动作共享预算 |
-| SRT 字幕 | 按轨道 format 读取并转为 UTF-8 VTT，不依赖扩展名或上游 MIME；保留语言、标签、默认项及提供者请求环境；输入/输出各限 8 MiB，Range/HEAD 对转换后内容计算 |
+| 字幕 | SRT 转为 UTF-8 VTT，ASS 保留样式并转为 UTF-8。按轨道声明读取，保留语言、标签、默认项及提供者请求环境。输入与输出各限 8 MiB，Range/HEAD 对转换后内容计算。ASS 可用性通过 `subtitle.ass` 声明 |
 | 外部流 | 暂不支持；源或解析器返回的 external 流在播放选择前过滤，全部过滤时返回 `UNSUPPORTED`；外部应用打开能力保留待后续实现 |
 | 字节变换 | 有界图片/清单/分片/密钥的原生 AES-CBC、plugin transformResource；对输出计算局部范围 |
 | 会话 | 图片批次和播放会话；释放取消传输，依赖插件停用/移除/更新/设置变更时释放；修订校验防止旧会话使用新环境 |

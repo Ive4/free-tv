@@ -1,9 +1,10 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
 import Hls from "hls.js";
 import workerPath from 'hls.js/dist/hls.worker.js?url';
 import { hlsPlaybackPath } from '../plugins/mediaCapabilities';
 import { playbackTiming } from '../plugins/playbackTiming';
 import { pluginCommand, type PreparedMedia } from "../plugins/client";
+import type { SubtitleTrack } from "../plugins/protocol";
 
 export interface VideoHandle {
   el: () => HTMLVideoElement | null;
@@ -17,6 +18,8 @@ export type InitialHandoff = {
 };
 interface Props {
   initialHandoff?: InitialHandoff;
+  subtitle: SubtitleTrack | null;
+  onSubtitleError: () => void;
   media: PreparedMedia; position: number; active: boolean; autoPlay?: boolean;
   poster?: string; muted: boolean; volume: number; rate: number; fit: "contain" | "cover";
   scale: number; panX: number; panY: number; isGesturing: boolean;
@@ -149,6 +152,24 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
   },[props.media.sessionId,props.media.version]);
   useEffect(()=>{const v=ref.current;if(v){v.muted=props.muted;v.volume=props.volume;v.playbackRate=props.rate;}},[props.muted,props.volume,props.rate]);
   useEffect(()=>{if(!props.active||document.hidden){ref.current?.pause();hls.current?.stopLoad();}else if(hls.current)hls.current.startLoad(ref.current?.currentTime||props.position);},[props.active,props.media.sessionId,props.media.version]);
+  useLayoutEffect(() => {
+    const video = ref.current!;
+    for (const element of video.querySelectorAll("track")) {
+      element.track.mode = element.getAttribute("src") === props.subtitle?.url ? "showing" : "disabled";
+    }
+    if (props.subtitle?.format !== "ass") return;
+    const url = props.subtitle.url;
+    let disposed = false;
+    let attachment: { dispose: () => void } | undefined;
+    const failed = () => { if (!disposed) latest.current.onSubtitleError(); };
+    void import("../plugins/assSubtitles").then(({ attachAss }) => {
+      if (!disposed) attachment = attachAss(video, url, failed);
+    }).catch(failed);
+    return () => {
+      disposed = true;
+      attachment?.dispose();
+    };
+  }, [props.subtitle?.url, props.subtitle?.format, props.media.sessionId, props.media.version]);
   const dimensions=()=>{const v=ref.current!;if(Number.isFinite(v.duration))latest.current.onDuration(v.duration);if(v.videoWidth)latest.current.onSize(v.videoWidth,v.videoHeight);};
   const buffered=(v:HTMLVideoElement)=>{props.onBuffered(v.duration&&v.buffered.length?v.buffered.end(v.buffered.length-1)/v.duration:0);let ahead=0;for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=v.currentTime+.1&&v.buffered.end(i)>v.currentTime)ahead=v.buffered.end(i)-v.currentTime;props.onBuffer?.(ahead);};
   return <div className="absolute inset-0 overflow-hidden" onClick={props.onClick}>
@@ -158,7 +179,7 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
       onProgress={e=>buffered(e.currentTarget)}
       onPlay={()=>{if(!ref.current?.paused){wantsPlay.current=true;props.onWaiting();}}}
       onWaiting={()=>{if(!ref.current?.paused)props.onWaiting();}} onSeeking={()=>{if(!ref.current?.paused)props.onWaiting();}} onSeeked={()=>{const v=ref.current;if(v&&!props.initialHandoff&&!v.paused&&v.readyState>=3)props.onPlaying();}}>
-      {props.media.playback.subtitles?.filter(t=>t.format==="vtt").map((t,i)=><track key={t.url} kind="subtitles" src={t.url} label={t.label||t.language||`字幕 ${i+1}`} srcLang={t.language} default={t.default}/>)}
+      {props.media.playback.subtitles?.filter(t=>t.format==="vtt").map((t,i)=><track key={t.url} kind="subtitles" src={t.url} label={t.label||t.language||`字幕 ${i+1}`} srcLang={t.language}/>)}
     </video>
   </div>;
 });

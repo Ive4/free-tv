@@ -45,7 +45,7 @@ return { items: response.data.items.map(row => ({ id: String(row.id), title: row
 
 ## 字幕
 
-在 `PlaybackInfo.subtitles` 中返回字幕地址和实际 `format`（`srt` 或 `vtt`），可带 `language`、`label`、`default` 与 `headers`。SRT 即使以 `application/octet-stream` 返回，宿主也按声明转换成 UTF-8 VTT；保留轨道信息供播放器选择。编码优先读取 BOM，其次响应的 `charset`，都没有时按 UTF-8。旧编码字幕需提供正确的 charset；不猜测无标记编码。字幕读取或转换失败只影响该轨，ASS 当前不渲染。
+在 `PlaybackInfo.subtitles` 中返回字幕地址和实际 `format`（`srt`、`vtt` 或 `ass`），可带 `language`、`label`、`default` 与 `headers`。SRT 即使以 `application/octet-stream` 返回，宿主也按声明转换成 UTF-8 VTT；保留轨道信息供播放器选择。编码优先读取 BOM，其次响应的 `charset`，都没有时按 UTF-8。旧编码字幕需提供正确的 charset；不猜测无标记编码。字幕读取或转换失败只影响该轨。用 `hg.env.features.includes("subtitle.ass")` 检查 ASS 渲染支持。
 
 ## 导入
 

@@ -38,6 +38,7 @@ async fn fixture(
             }else{out=out.header("content-length",bytes.len());bytes.into()}
         },
         "/image"=>"fixture-image".into(),
+        "/style.ass"=>return out.header("content-type","application/octet-stream").body(Body::from("[Script Info]\nTitle: Style fixture\n")).unwrap(),
         "/legacy"=>return out.header("content-type","text/html; Charset=GBK").body(Body::from(&b"\xb5\xda1\xbc\xaf"[..])).unwrap(),
         "/subtitle"=>{out=out.header("content-type","application/octet-stream");"1\r\n00:00:01,000 --> 00:00:02,500\r\n字幕\r\n".into()},
         _=>"fixture-resource".into()
@@ -672,4 +673,38 @@ async fn dash_manifest_keeps_provider_and_version() {
     assert!(refreshed.version > media.version);
     assert!(!http.get(asset).send().await.unwrap().status().is_success());
     task.abort(); assets_task.abort();
+}
+
+#[tokio::test]
+async fn ass_subtitle_uses_provider() {
+    let (base, seen, task) = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(&dir);
+    manager.configure_media(hghub_hpp::capabilities::MediaCapabilities {
+        ass: true,
+        ..Default::default()
+    }).await.unwrap();
+    let source = r#"
+      export const meta={id:'fixture.ass',name:'ASS',version:'1.0.0',protocol:1,allowInsecureHttp:true,requires:[{type:'feature',name:'subtitle.ass'}]};
+      export default hg=>({media:{
+        getDetail({id}){return {id,title:id,playlists:[{id:'main',episodes:[]}]};},
+        resolvePlayback(){return {streams:[{url:'__BASE__/movie.mp4',format:'progressive'}],subtitles:[
+          {url:'__BASE__/style.ass',format:'ass',label:'Styled',default:true,headers:{'X-Subtitle-Provider':'ass-owner'}}
+        ]};}
+      }});
+    "#.replace("__BASE__", &base);
+    manager.import_code(source,None,false).await.unwrap();
+    let media = manager.prepare_media("fixture.ass",params(),0,None,"ass-play".into()).await.unwrap();
+    let track = &media.playback["subtitles"][0];
+    assert_eq!(track["format"], "ass");
+    assert_eq!(track["default"], true);
+    assert!(track["headers"].is_null());
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let response = http.get(track["url"].as_str().unwrap()).send().await.unwrap().error_for_status().unwrap();
+    assert_eq!(response.headers()["content-type"], "text/x-ssa; charset=utf-8");
+    assert!(response.text().await.unwrap().starts_with("[Script Info]"));
+    let requests=seen.lock().unwrap();
+    assert_eq!(requests[0].0, "/style.ass");
+    assert_eq!(requests[0].1["x-subtitle-provider"], "ass-owner");
+    task.abort();
 }

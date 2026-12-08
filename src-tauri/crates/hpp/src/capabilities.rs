@@ -23,6 +23,8 @@ pub enum MediaFormat {
 pub struct MediaCapabilities {
     pub codecs: Vec<Codec>,
     pub formats: Vec<MediaFormat>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ass: bool,
 }
 
 impl MediaCapabilities {

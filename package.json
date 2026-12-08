@@ -33,6 +33,7 @@
     "clsx": "2.1.1",
     "dashjs": "5.3.0",
     "hls.js": "1.6.19",
+    "libass-wasm": "4.1.0",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "tailwind-merge": "3.4.0"

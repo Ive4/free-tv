@@ -49,17 +49,18 @@ try {
   page = await browser.newPage({ viewport: { width: 1180, height: 820 } });
   // Generate original H.264 media locally; no downloaded content or FFmpeg needed.
   await page.goto("about:blank");
-  const recording = await page.evaluate(async () => {
+  const clipDuration = process.argv.includes("--ass-subtitles") ? 10000 : 6000;
+  const recording = await page.evaluate(async duration => {
     const mime = ["video/mp4;codecs=avc1.42001E", "video/mp4;codecs=avc1.42E01E", "video/mp4"].find(x => MediaRecorder.isTypeSupported(x));
     if (!mime) throw new Error("Browser cannot record an H.264 MP4 fixture");
     const canvas = document.createElement("canvas"); canvas.width = 320; canvas.height = 180;
     const context = canvas.getContext("2d"), stream = canvas.captureStream(20), recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 200000 });
     const chunks = [], finished = new Promise(resolve => { recorder.onstop = resolve; }); recorder.ondataavailable = event => chunks.push(event.data);
     recorder.start(); const started = performance.now();
-    await new Promise(resolve => { const draw = () => { const elapsed = performance.now() - started; context.fillStyle = "#19334a"; context.fillRect(0, 0, 320, 180); context.fillStyle = "#60cdff"; context.fillRect((elapsed / 15) % 280, 120, 40, 20); context.font = "24px sans-serif"; context.fillText("FreeTV / local fixture", 24, 75); if (elapsed < 6000) requestAnimationFrame(draw); else resolve(); }; draw(); });
+    await new Promise(resolve => { const draw = () => { const elapsed = performance.now() - started; context.fillStyle = "#19334a"; context.fillRect(0, 0, 320, 180); context.fillStyle = "#60cdff"; context.fillRect((elapsed / 15) % 280, 120, 40, 20); context.font = "24px sans-serif"; context.fillText("FreeTV / local fixture", 24, 75); if (elapsed < duration) requestAnimationFrame(draw); else resolve(); }; draw(); });
     recorder.stop(); await finished; stream.getTracks().forEach(t => t.stop());
     const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer()); let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte); return btoa(binary);
-  });
+  }, clipDuration);
   const clip = Buffer.from(recording, "base64"); await writeFile(join(output, "clip.mp4"), clip);
   const boxes = []; for (let offset = 0; offset + 8 <= clip.length;) { const size = clip.readUInt32BE(offset); assert(size >= 8 && offset + size <= clip.length, "Expected bounded MP4 boxes"); boxes.push({ offset, size, type: clip.toString("ascii", offset + 4, offset + 8) }); offset += size; }
   const firstFragment = boxes.find(b => b.type === "moof"); assert(firstFragment, "Expected fragmented MP4");
@@ -90,6 +91,21 @@ try {
     if (url.pathname === "/search") { type = "application/json"; body = Buffer.from(JSON.stringify({ items: [{ id: "one", title: "合成影像 · FreeTV", type: "short", cover: `${base}/cover.svg`, episodeCount: 3 }], next: null })); }
     else if (url.pathname === "/cover.svg") { type = "image/svg+xml"; body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#173b50"/><circle cx="220" cy="160" r="120" fill="#245e78"/><text x="35" y="340" fill="#b9e8ff" font-size="42">FreeTV</text><text x="35" y="380" fill="#7babbf" font-size="17">LOCAL FIXTURE</text></svg>'); }
     else if (mediaPath === "/clip.mp4" || torrentFixture) { body = clip; type = "video/mp4"; }
+    else if (url.pathname === "/style.ass") {
+      type = "text/x-ssa";
+      body = Buffer.from(String.raw`[Script Info]
+ScriptType: v4.00+
+PlayResX: 320
+PlayResY: 180
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Liberation Sans,32,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.70,0:00:03.30,Default,,0,0,0,,{\pos(72,50)\c&H0000FF&}第一句
+Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第二句
+`);
+    }
     else if (url.pathname === "/test-en.vtt" || url.pathname === "/test-zh.vtt") { body = Buffer.from("WEBVTT\n\n00:00.000 --> 00:06.000\nFixture subtitle\n"); type = "text/vtt"; }
     else if (dashFixture && url.pathname === "/dash/fixture.mpd") {
       type = "application/dash+xml";
@@ -143,6 +159,71 @@ try {
     await testWatchExperience({ page, browser, dispatch, base, ui, root, output, report });
   } else if (process.argv.includes("--frontend")) {
     await testFrontend({ page, browser, dispatch, base, ui, root, output, report });
+  } else if (process.argv.includes("--ass-subtitles")) {
+    const rendererLogs = [];
+    page.on("console", message => {
+      if (/(ass|wasm|font|worker)/i.test(message.text())) rendererLogs.push(message.text());
+    });
+    const source = `
+      export const meta={id:"fixture.ass",name:"ASS 测试源",version:"1.0.0",protocol:1,allowInsecureHttp:true,defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
+      const item={id:"movie",title:"ASS 测试影片"};
+      export default hg=>({
+        search:{search(){return {items:[item],next:null};}},
+        media:{
+          getDetail(){return {...item,playlists:[{id:"main",episodes:[{id:"ep",index:1}]}]};},
+          resolvePlayback(){return {
+            streams:[{url:${JSON.stringify(base + "/clip.mp4")},format:"progressive"}],
+            subtitles:[
+              {url:${JSON.stringify(base + "/style.ass")},format:"ass",label:"ASS 样式",default:true},
+              {url:${JSON.stringify(base + "/test-en.vtt")},format:"vtt",label:"普通字幕"}
+            ]
+          };}
+        }
+      });
+    `;
+    const added = await dispatch({action:"import",params:{code:source}});
+    assert.equal(added.value?.status,"ready");
+    await page.reload();
+    await page.getByRole("navigation", { name:"主导航" }).getByRole("button", { name:"搜索",exact:true }).click();
+    const search = page.getByRole("textbox",{name:"搜索所有插件"});
+    await search.fill("ASS 测试影片");
+    await search.press("Enter");
+    await page.getByRole("button", { name:/ASS 测试影片/ }).click();
+    await page.getByRole("button", { name:"立即播放",exact:true }).click();
+    const canvas = page.locator(".libassjs-canvas");
+    const draw = async (time, channel) => {
+      await page.waitForFunction(() => document.querySelector("video")?.readyState >= 1);
+      await page.locator("video").evaluate((video, time) => { video.pause(); video.currentTime = time; }, time);
+      await page.waitForFunction(({time, channel}) => {
+        const video = document.querySelector("video"), canvas = document.querySelector(".libassjs-canvas");
+        if (!canvas?.width || !canvas.height || !video || Math.abs(video.currentTime - time) > 0.9) return false;
+        const rgba = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+        for (let i = 0; i < rgba.length; i += 4) {
+          if (rgba[i + 3] > 127 && rgba[i + channel] > 192 && rgba[i + 1 - channel] < 64) return true;
+        }
+        return false;
+      }, {time, channel}, {timeout: 6000}).catch(async error => {
+        const state = await page.evaluate(() => {
+          const video = document.querySelector("video"), canvas = document.querySelector(".libassjs-canvas");
+          return {time:video?.currentTime, paused:video?.paused, canvas:canvas ? [canvas.width, canvas.height] : null};
+        });
+        throw new Error(`ASS draw at ${time}: ${JSON.stringify({state, rendererLogs, asset:upstream.some(request => request.url === "/style.ass"), errors})}`, {cause:error});
+      });
+      return canvas.evaluate(element => element.toDataURL());
+    };
+    const first = await draw(1.2, 0);
+    const afterSeek = await draw(8.1, 1);
+    assert.notEqual(first, afterSeek);
+    await playerPanel(page, "播放设置");
+    await page.getByRole("combobox",{name:"字幕",exact:true}).selectOption({label:"普通字幕"});
+    await canvas.waitFor({state:"detached"});
+    await page.getByRole("combobox",{name:"字幕",exact:true}).selectOption({label:"ASS 样式"});
+    await canvas.waitFor();
+    await page.getByRole("combobox",{name:"字幕",exact:true}).selectOption({label:"字幕关闭"});
+    await canvas.waitFor({state:"detached"});
+    assert(upstream.some(req => req.url === "/style.ass"));
+    assert.deepEqual(errors, []);
+    report.passed.push("ass_seek_switch_disposes_renderer：ASS 实际绘制、拖动、切换 VTT 与关闭时清理");
   } else if (process.argv.includes("--external-playback")) {
     const rtsp = "rtsp://media.example/live";
     const source = `

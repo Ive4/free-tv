@@ -1,8 +1,12 @@
 use crate::{PluginError, Result};
 use encoding_rs::{Encoding, UTF_8};
 
-pub(super) fn srt_to_vtt(bytes: &[u8], content_type: &str) -> Result<Vec<u8>> {
-    let invalid = || PluginError::new("UPSTREAM_CHANGED", "SRT 字幕编码或时间轴无效");
+pub(super) fn decode<'a>(
+    bytes: &'a [u8],
+    content_type: &str,
+    format: &str,
+) -> Result<std::borrow::Cow<'a, str>> {
+    let invalid = || PluginError::new("UPSTREAM_CHANGED", format!("{format} 字幕编码无效"));
     let (encoding, skip) = if let Some(bom) = Encoding::for_bom(bytes) {
         bom
     } else {
@@ -20,9 +24,14 @@ pub(super) fn srt_to_vtt(bytes: &[u8], content_type: &str) -> Result<Vec<u8>> {
             0,
         )
     };
-    let text = encoding
+    encoding
         .decode_without_bom_handling_and_without_replacement(&bytes[skip..])
-        .ok_or_else(invalid)?;
+        .ok_or_else(invalid)
+}
+
+pub(super) fn srt_to_vtt(bytes: &[u8], content_type: &str) -> Result<Vec<u8>> {
+    let invalid = || PluginError::new("UPSTREAM_CHANGED", "SRT 字幕时间轴无效");
+    let text = decode(bytes, content_type, "SRT")?;
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut output = String::from("WEBVTT\n\n");
     let mut cues = 0;

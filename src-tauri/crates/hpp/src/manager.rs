@@ -410,12 +410,22 @@ impl PluginManager {
             .map(|worker| worker.methods.as_slice())
             .or_else(|| self.cached_methods(p))
     }
+    pub(crate) fn supports_media_feature(&self, feature: &str) -> bool {
+        use crate::capabilities::MediaFormat;
+        let media = self.media_capabilities.lock().unwrap();
+        match feature {
+            "playback.torrent" => media.formats.contains(&MediaFormat::Progressive),
+            "format.dash" => media.formats.contains(&MediaFormat::Dash),
+            "subtitle.ass" => media.ass,
+            _ => false,
+        }
+    }
     fn requirements(&self, meta: &Meta) -> Result<()> {
         for r in &meta.requires {
             let supported = match r.r#type.as_str() {
                 "feature" if r.name == "webview" => self.web_login.is_some(),
                 "api" if r.name == "webview.open" => self.web_login.is_some(),
-                "feature" => r.name == "charset.legacy",
+                "feature" => r.name == "charset.legacy" || self.supports_media_feature(&r.name),
                 "api" => [
                     "http.fetch",
                     "storage.get",

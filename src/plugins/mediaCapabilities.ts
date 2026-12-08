@@ -4,6 +4,7 @@ import type { Codec } from "./protocol";
 export interface MediaCapabilities {
   codecs: Codec[];
   formats: ("hls" | "progressive" | "dash")[];
+  ass?: true;
 }
 
 // Use exactly the path VideoSurface selects, including Hls.js's preference for
@@ -12,6 +13,10 @@ export function hlsPlaybackPath(video: HTMLVideoElement): "mse" | "native" | "un
   if (Hls.isSupported()) return "mse";
   return video.canPlayType("application/vnd.apple.mpegurl") || video.canPlayType("application/x-mpegURL")
     ? "native" : "unsupported";
+}
+
+export function canRenderAss() {
+  return typeof WebAssembly !== "undefined" && typeof Worker !== "undefined";
 }
 
 export function probeMediaCapabilities(): MediaCapabilities {
@@ -40,6 +45,7 @@ export function probeMediaCapabilities(): MediaCapabilities {
   )).map(([codec]) => codec);
   const paths = [progressive, hls, dash].filter(codecs => codecs.length > 0);
   return {
+    ...(canRenderAss() ? { ass: true as const } : {}),
     codecs: candidates.map(([codec]) => codec).filter(codec => paths.length > 0 && paths.every(path => path.includes(codec))),
     formats: [...(hls.length ? ["hls" as const] : []), ...(progressive.length ? ["progressive" as const] : []), ...(dash.length ? ["dash" as const] : [])],
   };

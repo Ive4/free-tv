@@ -379,21 +379,12 @@ impl PluginManager {
     async fn register_local_media(self: &Arc<Self>, media: torrent::LocalMedia, context: TorrentContext) -> Result<PreparedMedia> {
         let base = MediaSessions::start(self).await?;
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let TorrentContext { provider, providers, playback, choices } = context;
+        let TorrentContext { provider, providers, mut playback, choices, subtitles } = context;
         let expires_at = playback["expiresAt"].as_u64();
-        let prepared = PreparedMedia {
-            version: 0,
-            session_id: id.clone(),
-            url: format!("{base}/hpp/{id}/0?v=0"),
-            format: "progressive".into(),
-            provider_id: provider,
-            playback,
-            choices,
-        };
         let session = Session {
             version: 0,
             refresh_input: None,
-            prepared: Mutex::new(Some(prepared.clone())),
+            prepared: Mutex::new(None),
             playback: AtomicBool::new(true),
             providers,
             cancel: CancellationToken::new(),
@@ -403,8 +394,67 @@ impl PluginManager {
             cache: preload::Cache::default(),
             egress: Mutex::new(BTreeMap::new()),
         };
+        self.register_subtitles(&session, &base, &id, &provider, &mut playback, subtitles).await?;
+        let prepared = PreparedMedia {
+            version: 0,
+            session_id: id.clone(),
+            url: format!("{base}/hpp/{id}/0?v=0"),
+            format: "progressive".into(),
+            provider_id: provider,
+            playback,
+            choices,
+        };
+        *session.prepared.lock().unwrap() = Some(prepared.clone());
         self.sessions.insert_session(id, session)?;
         Ok(prepared)
+    }
+
+    async fn register_subtitles(
+        &self,
+        session: &Session,
+        base: &str,
+        id: &str,
+        provider: &str,
+        playback: &mut Value,
+        mut subtitle_providers: Vec<(String, Value)>,
+    ) -> Result<()> {
+        if !self.supports_media_feature("subtitle.ass") {
+            subtitle_providers.retain(|(_, track)| track["format"] != "ass");
+        }
+        let mut subtitles = vec![];
+        let default_track = subtitle_providers
+            .iter()
+            .position(|(owner, track)| {
+                owner == provider && track["default"] == true
+            })
+            .or_else(|| {
+                subtitle_providers
+                    .iter()
+                    .position(|(_, track)| track["default"] == true)
+            });
+        for (track_index, (owner, mut track)) in subtitle_providers.into_iter().enumerate() {
+            let mut subtitle = resource(
+                &owner,
+                &track,
+                effective_headers(&self.meta(&owner).await?, &track["headers"])?,
+                "subtitle",
+            )?;
+            if session.expires_at.is_none() { subtitle.disk_cache = Some(CacheKind::Video); }
+            let index = session.register(subtitle)? + usize::from(session.local_media.is_some());
+            track["url"] = json!(format!("{base}/hpp/{id}/{index}?v={}", session.version));
+            if track["format"] == "srt" {
+                track["format"] = json!("vtt");
+            }
+            if track.get("default").is_some() {
+                track["default"] = json!(default_track == Some(track_index));
+            }
+            if let Some(o) = track.as_object_mut() {
+                o.remove("headers");
+            }
+            subtitles.push(track);
+        }
+        playback["subtitles"] = json!(subtitles);
+        Ok(())
     }
 
     pub async fn prepare_assets(
@@ -752,7 +802,7 @@ impl PluginManager {
         }
         if selected["kind"] == "torrent" {
             return self.prepare_torrent(&request_id, &selected, TorrentContext {
-                provider, providers, playback, choices,
+                provider, providers, playback, choices, subtitles: subtitle_providers,
             }).await;
         }
         let format = selected["format"].as_str().unwrap_or("").to_string();
@@ -811,42 +861,7 @@ impl PluginManager {
         let id = replacement
             .as_ref()
             .map_or_else(|| uuid::Uuid::new_v4().to_string(), |(id, _)| id.clone());
-        let mut subtitles = vec![];
-        let default_track = subtitle_providers
-            .iter()
-            .position(|(owner, track)| {
-                owner == &provider && track["format"] != "ass" && track["default"] == true
-            })
-            .or_else(|| {
-                subtitle_providers
-                    .iter()
-                    .position(|(_, track)| track["format"] != "ass" && track["default"] == true)
-            });
-        for (track_index, (owner, mut track)) in subtitle_providers.into_iter().enumerate() {
-            if track["format"] == "ass" {
-                continue;
-            }
-            let mut subtitle = resource(
-                &owner,
-                &track,
-                effective_headers(&self.meta(&owner).await?, &track["headers"])?,
-                "subtitle",
-            )?;
-            if session.expires_at.is_none() { subtitle.disk_cache = Some(CacheKind::Video); }
-            let index = session.register(subtitle)?;
-            track["url"] = json!(format!("{base}/hpp/{id}/{index}?v={}", session.version));
-            if track["format"] == "srt" {
-                track["format"] = json!("vtt");
-            }
-            if track.get("default").is_some() {
-                track["default"] = json!(default_track == Some(track_index));
-            }
-            if let Some(o) = track.as_object_mut() {
-                o.remove("headers");
-            }
-            subtitles.push(track);
-        }
-        playback["subtitles"] = json!(subtitles);
+        self.register_subtitles(&session, &base, &id, &provider, &mut playback, subtitle_providers).await?;
         playback.as_object_mut().unwrap().remove("streams");
         let mut all = self.sessions.sessions.lock().unwrap();
         if replacement.is_none() && all.len() >= 64 {
@@ -949,10 +964,7 @@ async fn serve_resource(
                 "播放地址已过期，请刷新播放",
             ));
         }
-        if let Some(media) = &session.local_media {
-            if index != 0 {
-                return Err(PluginError::new("NOT_FOUND", "媒体资源不存在"));
-            }
+        if let Some(media) = session.local_media.as_ref().filter(|_| index == 0) {
             let permit = tokio::select! {
                 _ = session.cancel.cancelled() => return Err(PluginError::cancelled()),
                 value = MEDIA_TRANSFERS.clone().acquire_owned() => value.map_err(|_| PluginError::cancelled())?,
@@ -963,7 +975,7 @@ async fn serve_resource(
             .resources
             .lock()
             .unwrap()
-            .get(index)
+            .get(index - usize::from(session.local_media.is_some()))
             .cloned()
             .ok_or_else(|| PluginError::new("NOT_FOUND", "媒体资源不存在"))?;
         if let Some(template) = resource.dash_template.take() {
@@ -1052,7 +1064,7 @@ async fn proxy_upstream(
     let network = &session.providers[&r.provider].0;
     let transform = r.transforms.get(&r.kind).filter(|v| !v.is_null());
     let buffered =
-        matches!(r.kind.as_str(), "playlist" | "dash") || r.subtitle_format.as_deref() == Some("srt") || transform.is_some();
+        matches!(r.kind.as_str(), "playlist" | "dash") || matches!(r.subtitle_format.as_deref(), Some("srt" | "ass")) || transform.is_some();
     let mut headers = network::headers(&r.headers)?;
     if origin(&r.url)? != r.credential_origin {
         headers.remove("authorization");
@@ -1205,6 +1217,9 @@ async fn proxy_upstream(
     if r.subtitle_format.as_deref() == Some("srt") {
         data = subtitles::srt_to_vtt(&data, &content_type)?;
         content_type = "text/vtt; charset=utf-8".into();
+    } else if r.subtitle_format.as_deref() == Some("ass") {
+        data = subtitles::decode(&data, &content_type, "ASS")?.into_owned().into_bytes();
+        content_type = "text/x-ssa; charset=utf-8".into();
     }
     bounded_response(data, &content_type, method, &incoming)
 }

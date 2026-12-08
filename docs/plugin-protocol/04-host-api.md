@@ -160,6 +160,7 @@ interface HostEnv {
 | `charset.legacy` | `TextDecoder`、`hg.codec.decodeText`、`hg.http` 的 `charset` 支持 GBK / GB18030 / Big5 / Shift_JIS / EUC-KR |
 | `transform.segment` | 支持对视频分片做资源变换（见 [05](05-content-model.md)） |
 | `format.dash` | 当前播放器与宿主 MPD/分段代理均支持 MPEG-DASH（见 09） |
+| `subtitle.ass` | 当前播放器具备用 Worker 与 WebAssembly 渲染 ASS 的环境（见 09） |
 
 插件在 `meta.features`（数组）中声明用到的特性，仅供界面提示；运行时**应当**自行探测并降级。
 

@@ -24,6 +24,7 @@ pub(super) struct TorrentContext {
     pub providers: Providers,
     pub playback: Value,
     pub choices: Value,
+    pub subtitles: Vec<(String, Value)>,
 }
 
 impl TorrentContext {
@@ -33,6 +34,7 @@ impl TorrentContext {
             providers: BTreeMap::new(),
             playback,
             choices: json!({}),
+            subtitles: vec![],
         }
     }
 }
@@ -284,12 +286,6 @@ impl PluginManager {
             .unwrap()
             .remove("torrentFiles");
         context.playback.as_object_mut().unwrap().remove("streams");
-        // Subtitles are only exposed after the host has registered their resources.
-        context
-            .playback
-            .as_object_mut()
-            .unwrap()
-            .remove("subtitles");
         let media = self
             .register_torrent_context(transfer, index, Some(context))
             .await?;

@@ -79,11 +79,12 @@ Chromium 与真实宿主联调通过 MP4、HLS、分组切台、订阅保存与�
 
 **接口。** `attachAss(video: HTMLVideoElement, trackUrl: string): Promise<AssAttachment>`，`AssAttachment.dispose()` 中止并移除该轨的绘制。字幕请求使用已有会话 URL。播放器沿用选轨入口，选中的 VTT/SRT 与 ASS 各由适配器渲染。
 
-- [ ] 写 `ass_seek_switch_disposes_renderer`。夹具在第 1 秒和第 8 秒有位置、颜色不同的对白。验证 ASS 后跳到第 8 秒，切到 VTT 或关闭字幕，上一字幕层清除。另用带头字幕验证原始 ASS 由所属提供者代理。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test transport subtitle` 和 `pnpm test:experience`。新增断言因 ASS 被过滤或缺少可清理的字幕层而失败。
-- [ ] 通过宿主校验和资源代理交付 ASS 原文。将 [SubtitlesOctopus](https://github.com/libass/JavascriptSubtitlesOctopus) worker、WASM、旧版兼容资源和字体随应用提供，记录源码及依赖告知。播放时按需加载，切换或释放会话时清理。对不满足 renderer 的环境按实际能力呈现可用字幕轨。
-- [ ] 重跑 Rust、浏览器专项、`pnpm build` 和公开文档检查，查看桌面及至少一台 Android/TV 实际呈现的位置、样式和时间。
-- [ ] 提交 `feat(subtitles): render and switch ASS tracks`。
+- [x] 写 `ass_seek_switch_disposes_renderer`。夹具在第 1 秒和第 8 秒有位置、颜色不同的对白。验证 ASS 后跳到第 8 秒，切到 VTT 或关闭字幕，上一字幕层清除。另用带头字幕验证原始 ASS 由所属提供者代理。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test transport subtitle` 和 `pnpm test:experience`。新增断言因 ASS 被过滤或缺少可清理的字幕层而失败。
+- [x] 通过宿主校验和资源代理交付 ASS 原文。将 [SubtitlesOctopus](https://github.com/libass/JavascriptSubtitlesOctopus) worker、WASM、旧版兼容资源和字体随应用提供，记录源码及依赖告知。播放时按需加载，切换或释放会话时清理。对不满足 renderer 的环境按实际能力呈现可用字幕轨。
+- [x] 重跑 Rust、浏览器专项、`pnpm build` 和公开文档检查。桌面 Chromium 验证了两条中文对白的颜色与拖动后切换。
+- [ ] 至少一台 Android/TV 原生端实际呈现的位置、样式和时间。
+- [x] 提交 `feat(subtitles): render and switch ASS tracks`。
 
 ## Task 5 · 选择独立音轨
 
