@@ -4,6 +4,7 @@ import { openPluginLink, pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import { BrowseFrame, Notice } from "./BrowsePages";
 import { useAssetUrls } from "./MediaCards";
+import CoverImage from "../components/CoverImage";
 import ContentPlayer from "./ContentPlayer";
 import CommentsPanel from "./CommentsPanel";
 import MediaInteractions from "./MediaInteractions";
@@ -34,8 +35,8 @@ export function ArticleList({ plugin, onBack, open }: { plugin: InstalledPlugin;
   </BrowseFrame>;
 }
 function ArticleCard({ cover, item, open }: { cover?: string; item: ArticleItem; open: () => void }) {
-  return <button className="hpp-article-card" data-tv-focus-cover={!!cover || undefined} onClick={open}>
-    {cover && <img src={cover} alt="" loading="lazy"/>}
+  return <button className="hpp-article-card" data-tv-focus-cover onClick={open}>
+    <CoverImage src={cover} loading="lazy"/>
     <span className="cinema-article-copy"><strong>{item.title}</strong>{item.summary && <span>{item.summary}</span>}{item.author && <small>{item.author.name}</small>}</span>
   </button>;
 }

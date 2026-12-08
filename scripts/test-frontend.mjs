@@ -107,7 +107,13 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
         feed:{async list({cursor}){if(cursor){if(!await hg.storage.get("retried")){await hg.storage.set("retried",true);throw new hg.PluginError("NETWORK","测试分页重试");}return {items:[item(4),item(5)],next:null};}return {items:[item(0),item(1),item(2),item(3)],next:"next"};}},
         search:{trending(){return ["城市","旅行","山海"];},search(){return {items:[item(0),item(1)],next:null};}},
         comments:{list(){return {items:[{id:"comment-1",author:{name:"本地观众"},text:"用于侧栏排版与播放连续性验收",likes:2}],next:null};}},
-        catalog:{getCategories(){return categories.map(c=>({...c,filters:[{id:"year",label:"年份",options:[{id:"2026",label:"2026"}]}],sorts:[{id:"latest",label:"最新"}]}));},list({cursor,filters}){return {items:Array.from({length:8},(_,i)=>({...item(i+(cursor?8:0)),title:(filters?.year?.length?"筛选 · ":"")+titles[i%8]})),next:cursor?null:"more"};}},
+        catalog:{getCategories(){return categories.map(c=>({...c,filters:[{id:"year",label:"年份",options:[{id:"2026",label:"2026"}]}],sorts:[{id:"latest",label:"最新"}]}));},list({cursor,filters}){return {items:Array.from({length:8},(_,i)=>{
+          const entry = item(i + (cursor ? 8 : 0));
+          entry.title = (filters?.year?.length ? "筛选 · " : "") + titles[i];
+          if (i === 1) delete entry.cover;
+          if (i === 2) entry.cover = ${JSON.stringify(base + "/invalid-cover.jpg")};
+          return entry;
+        }),next:cursor?null:"more"};}},
         home:{getSections(){return {items:[{id:"recommend",title:"本周精选",layout:"row",items:[item(0),item(1)],more:true}],next:null};},listSection(){return {items:[item(0),item(1)],next:null};}},
         media:{getDetail({id}){return {...item(Number(id.split("-")[1])),playlists:[{id:"main",label:"正片",episodes:[{id:"episode-1",index:1,label:"第1集"},{id:"episode-2",index:2,label:"第2集"}]}]};},resolvePlayback(){return {streams:[{url:${JSON.stringify(base)}+"/clip.mp4",format:"progressive"}]};}}
       };
@@ -201,9 +207,29 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await page.getByRole("button",{name:"全屏",exact:true}).click();await page.waitForFunction(()=>!!document.fullscreenElement);
   await page.getByRole("button",{name:"退出全屏",exact:true}).click();
   await page.getByRole("button",{name:"返回",exact:true}).click();
+  const undecodableCover = page.waitForResponse(response => response.ok()
+    && response.request().resourceType() === "image"
+    && response.headers()["content-type"] === "application/octet-stream");
   await rail.getByRole("button",{name:"分类",exact:true}).click();
   await page.locator(".category-listing").first().waitFor();
-  await page.waitForFunction(()=>document.querySelector(".category-listing .hpp-media-card img")?.naturalWidth>0);
+  await undecodableCover;
+  await page.waitForFunction(() => {
+    const image = document.querySelector(".category-listing .hpp-media-card img");
+    return image?.naturalWidth > 0 && new URL(image.currentSrc).origin !== location.origin;
+  });
+  const cards = page.locator(".category-listing .hpp-media-card");
+  const missingCover = cards.nth(1).locator("img");
+  assert.equal(await missingCover.count(), 1, "A card without a cover displays the built-in artwork");
+  const defaultCover = await missingCover.evaluate(async image => {
+    await image.decode();
+    return image.currentSrc;
+  });
+  assert.equal(new URL(defaultCover).origin, new URL(page.url()).origin);
+  await page.waitForFunction(fallback => {
+    const image = document.querySelectorAll(".category-listing .hpp-media-card")[2]?.querySelector("img");
+    return image?.currentSrc === fallback && image.naturalWidth > 0;
+  }, defaultCover);
+  report.passed.push("Category cards show the bundled artwork for both missing and undecodable covers and keep valid covers");
   await page.screenshot({animations:"disabled",path:join(output,"restored-desktop-category.png")});
   await page.locator(".category-listing .hpp-media-card").first().click();
   assert.equal(await page.locator("video:visible").count(),0);

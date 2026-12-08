@@ -11,6 +11,7 @@ import { playbackRates } from "../playbackRates";
 import { useStore } from "../store";
 import { PlaybackWindowActions } from "./DesktopChrome";
 import { Sheet } from "./ui";
+import CoverImage from "./CoverImage";
 import VideoSurface, { type VideoHandle, type InitialHandoff } from "./VideoSurface";
 import { canRenderAss } from "../plugins/mediaCapabilities";
 import type { ExternalAudioState } from "../plugins/externalAudio";
@@ -770,7 +771,7 @@ const isTouch = isMobile && !isTv;
   return (
     <div className="hg-swipe-viewport absolute inset-0 overflow-hidden bg-black">
       {!isDesktop && swipe.offset !== 0 && [previousPreview, nextPreview].map((item, i) => <div key={i} aria-hidden="true" className="hg-swipe-neighbor" style={{transform:'translate3d(0,' + (swipe.offset + (i ? swipe.height : -swipe.height)) + 'px,0)',transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}>
-        {(item?.poster || posterUrl) && <img src={item?.poster || posterUrl} alt=""/>}<strong>{item?.title || (i ? '加载下一条…' : '上一条')}</strong>
+        <CoverImage src={item?.poster}/><strong>{item?.title || (i ? '加载下一条…' : '上一条')}</strong>
       </div>)}
     <div
       style={{touchAction:isTouch&&!panel?'none':undefined,transform:swipe.offset ? 'translate3d(0,' + swipe.offset + 'px,0)' : undefined,transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}
@@ -782,7 +783,7 @@ const isTouch = isMobile && !isTv;
       {/* 氛围背景（全屏时隐藏，避免透出封面底图） */}
       {preview && !fs && (
         <div className="absolute inset-0 scale-110 blur-3xl opacity-25 pointer-events-none">
-          {posterUrl && <img src={posterUrl} alt="" className="w-full h-full object-cover" />}
+          <CoverImage src={posterUrl} className="w-full h-full object-cover"/>
         </div>
       )}
 
@@ -951,7 +952,7 @@ const isTouch = isMobile && !isTv;
                 </div>
               ) : (
                 <div className="absolute inset-0">
-                  {posterUrl && <img src={posterUrl} alt="" className="w-full h-full object-contain"/>}
+                  <CoverImage src={posterUrl} className="w-full h-full object-contain"/>
                   <div className="absolute inset-0" style={{ background: "rgba(0,0,0,.25)" }} />
                   {!error && <PlaybackLoading/>}
                 </div>

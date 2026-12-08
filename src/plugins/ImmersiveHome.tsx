@@ -12,6 +12,7 @@ import PluginListFeedback from "./PluginListFeedback";
 import { Notice, type OpenMedia } from "./BrowsePages";
 import { useStore } from "../store";
 import { useAssetUrls } from './MediaCards';
+import CoverImage from "../components/CoverImage";
 import { contentSnapshot, metadataCacheGeneration, readMetadata } from './metadataCache';
 import { fmtTime } from "../format";
 import "./cinema-home.css";
@@ -70,7 +71,7 @@ function ResumeCard({ entry, available, artwork, onClick }: {entry: LibraryEntry
   const [url] = useAssetUrls(entry.pluginId, artwork && cover ? [cover] : []);
   const {positionSec,durationSec} = entry.lastProgress;
   return <button className="cinema-resume" onClick={onClick} aria-label={`${available?"继续观看":"来源不可用"} · ${entry.item.title}`}>
-    <span className="cinema-thumb">{url ? <><img src={url} alt=""/>{available && <span className="cinema-thumb-play"><IPlayF size={12}/></span>}</> : <IPlayF size={19}/>}</span>
+    <span className="cinema-thumb"><CoverImage src={url}/>{available && <span className="cinema-thumb-play"><IPlayF size={12}/></span>}</span>
     <span><strong>{entry.item.title}</strong><small>{!available?"来源不可用":durationSec && durationSec>positionSec ? `剩余 ${Math.ceil((durationSec-positionSec)/60)} 分钟` : `看到 ${fmtTime(positionSec)}`}</small>
     {!!durationSec && <progress aria-label="观看进度" max={durationSec} value={positionSec}/>}</span>
   </button>;
@@ -185,7 +186,7 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
   return <div className="legacy-home">
     {current ? <PluginMediaDetail key={JSON.stringify([current.plugin.meta.id,current.plugin.revision,current.item.id])} active={active} plugin={current.plugin} mediaId={current.item.id} entryEpisodeId={current.item.entryEpisodeId} entryItem={current.item} manage={manage} onSwitch={(pluginId,mediaId,start)=>app.push({kind:"media",pluginId,mediaId,start})} presentation={{mode:"preview",onChooseSource:settings,title:current.item.title,queueIndex:index,total:queue.length,onNext:index+1<queue.length||more?next:undefined,onPrevious:index?previous:undefined,nextPreview:after?{title:after.item.title,poster:afterPoster}:undefined,previousPreview:before?{title:before.item.title,poster:beforePoster}:undefined}}/>
       : <div className="cinema-home-empty">
-        {snapshotPoster && <img src={snapshotPoster} alt="" className="w-auto max-w-1/2 max-h-[42vh] rounded-lg object-contain"/>}
+        {snapshot && <CoverImage src={snapshotPoster} className="w-auto max-w-1/2 max-h-[42vh] rounded-lg object-contain"/>}
         {snapshot && <h1>{snapshot.item.title}</h1>}
         {host.pluginList.kind !== "ready" ? <PluginListFeedback state={host.pluginList} retry={host.reload} media/>
           : loadingContent ? <LoadingStatus media>正在加载首页内容…</LoadingStatus> : <>

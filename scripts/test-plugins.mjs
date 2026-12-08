@@ -99,6 +99,7 @@ try {
     let body, type;
     if (url.pathname === "/search") { type = "application/json"; body = Buffer.from(JSON.stringify({ items: [{ id: "one", title: "合成影像 · FreeTV", type: "short", cover: `${base}/cover.svg`, episodeCount: 3 }], next: null })); }
     else if (url.pathname === "/cover.svg") { type = "image/svg+xml"; body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#173b50"/><circle cx="220" cy="160" r="120" fill="#245e78"/><text x="35" y="340" fill="#b9e8ff" font-size="42">FreeTV</text><text x="35" y="380" fill="#7babbf" font-size="17">LOCAL FIXTURE</text></svg>'); }
+    else if (url.pathname === "/invalid-cover.jpg") { type = "application/octet-stream"; body = Buffer.from("not an image"); }
     else if (mediaPath === "/clip.mp4" || torrentFixture) { body = clip; type = "video/mp4"; }
     else if (url.pathname === "/download-clip.mp4") {
       if (downloadOffline) { res.writeHead(503); return res.end(); }

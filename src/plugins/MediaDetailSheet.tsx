@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { IClose, IPlayF, IStar, IStarF, IImage } from "../icons";
+import { IClose, IPlayF, IStar, IStarF } from "../icons";
+import CoverImage from "../components/CoverImage";
 import { registerBackHandler } from "../back";
 import { animateEntrance, dialogTransform, pointerMotion, UI_EASE_OUT } from "../motion";
 import type { MediaDetail, MediaItem } from "./protocol";
@@ -77,7 +78,7 @@ export default function MediaDetailSheet({ item, poster, source, favorite, onFav
         <button aria-label="关闭详情" onClick={e => dismiss(e.detail > 0)} autoFocus><IClose size={22}/></button>
       </div></header>
       <div className="hg-detail-scroll">
-        <div className="hg-detail-hero"><div className="hg-detail-cover">{poster ? <img src={poster} alt=""/> : <IImage size={36}/>}</div>
+        <div className="hg-detail-hero"><div className="hg-detail-cover"><CoverImage src={poster}/></div>
           <div><h1>{item?.title || "正在读取作品…"}</h1><p>{[item?.year,
             item?.totalEpisodes !== undefined ? `共 ${item.totalEpisodes} 集` : undefined,
             item?.episodeCount !== undefined && item.episodeCount !== item.totalEpisodes ? `已更新 ${item.episodeCount} 集` : undefined,

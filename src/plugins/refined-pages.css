@@ -478,7 +478,6 @@
 .refined-mobile .library-history .hpp-local-entry+.hpp-local-entry {border-top:1px solid var(--surface-border)}
 .refined-mobile .library-history .hpp-library-cover {display:block;text-align:left}
 .refined-mobile .library-history .hpp-poster {position:absolute;left:12px;top:10px;width:48px}
-.refined-mobile .library-history .hpp-poster > span {font-size:16px;letter-spacing:0}
 .refined-mobile .library-history .hpp-poster small {display:none}
 .refined-mobile .library-history h3 {font-size:15px;padding-right:18px}
 .refined-mobile .library-history p {white-space:normal;margin-top:4px}

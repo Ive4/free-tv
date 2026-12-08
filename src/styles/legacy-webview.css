@@ -40,8 +40,7 @@ body { margin: 0; }
   .hpp-landscape .hpp-poster { padding-top: 56.25%; }
   .refined-page .hpp-preview-strip .hpp-poster,
   .refined-page .hpp-local-entry .hpp-poster { padding-top: 150%; }
-  .hpp-poster > img, .hpp-poster > span { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; }
-  .hpp-poster > span { display: flex; align-items: center; justify-content: center; }
+  .hpp-poster > img { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; }
   .hg-detail-cover { height: 139px; }
   @media (max-width: 600px) { .hg-detail-cover { height: 128px; } }
   .legacy-detail-summary img { height: 112px; }

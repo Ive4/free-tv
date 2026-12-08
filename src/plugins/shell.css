@@ -31,7 +31,6 @@
 .hpp-preview-strip .hpp-cards{display:contents}
 .hpp-preview-strip .hpp-media-card{flex:0 0 126px;scroll-snap-align:start}
 .hpp-poster{border-radius:var(--r-md);aspect-ratio:3/4;background:linear-gradient(145deg,var(--p-s3),var(--p-s1))}
-.hpp-poster>span{font-size:24px;letter-spacing:1px}
 .hpp-media-card strong{font-size:12px;font-weight:550;margin-top:7px;line-height:1.4}
 .hpp-media-card p{font-size:10px;line-height:1.5;margin-top:3px}
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {

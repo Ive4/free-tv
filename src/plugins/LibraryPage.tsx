@@ -4,6 +4,7 @@ import { useHost, libraryKey, type LibraryEntry } from "./HostContext";
 import { pluginCommand, pluginError } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import { useAssetUrls } from "./MediaCards";
+import CoverImage from "../components/CoverImage";
 import { syncTracking } from "./tracking";
 import LibrarySyncControls from "./LibrarySync";
 import type { MediaDetail } from "./protocol";
@@ -246,7 +247,7 @@ function LibraryCard({entry,open,history,fail,selection}:{entry:LibraryEntry;ope
     {selection && <label className="history-selection"><input type="checkbox" aria-label={"选择历史 · "+entry.item.title} checked={selection.checked} disabled={selection.disabled} onChange={e=>selection.change(e.target.checked)}/>选择</label>}
     <button className="hpp-library-cover" aria-label={history ? "继续观看" : "查看作品"} disabled={!plugin?.methods.includes("media.getDetail")} onClick={()=>open(entry.pluginId,entry.mediaId)}>
       <div className="hpp-poster">
-        {urls[0] ? <img src={urls[0]} alt="" loading="lazy"/> : <span>{entry.item.title.slice(0,2)}</span>}
+        <CoverImage src={urls[0]} loading="lazy"/>
         <small className={update ? "library-update-badge" : undefined} title={update}>{!plugin ? "来源不可用" : update || (history ? "继续观看" : entry.tracking ? "追更中" : "已收藏")}</small>
         {progress?.durationSec && <progress max={progress.durationSec} value={progress.positionSec}/>}
       </div>
