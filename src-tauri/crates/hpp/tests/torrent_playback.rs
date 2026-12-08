@@ -1,0 +1,294 @@
+use hghub_hpp::media::torrent::{TorrentInput, TorrentRoute, TorrentTransfers};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use std::{net::SocketAddr, sync::Arc};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tokio::time::{sleep, timeout, Duration};
+use tokio_util::sync::CancellationToken;
+use wt_core::{Client, ClientConfig, ClientStorage, MemoryClientStorage, TorrentSpec};
+use wt_meta::{self, FileInfo, Info, MetaInfo};
+
+const PIECE: usize = 16 * 1024;
+const LOCAL: TorrentRoute = TorrentRoute::Direct {
+    strict: false,
+    dht: false,
+};
+
+#[derive(Clone, Copy, Debug)]
+enum Version {
+    V1,
+    V2,
+    Hybrid,
+}
+
+fn fixture(data: &[u8], version: Version) -> (MetaInfo, TorrentSpec, String) {
+    let v1 = matches!(version, Version::V1 | Version::Hybrid);
+    let v2 = matches!(version, Version::V2 | Version::Hybrid);
+    let leaves: Vec<[u8; 32]> = data
+        .chunks(PIECE)
+        .map(|chunk| Sha256::digest(chunk).into())
+        .collect();
+    let root = v2.then(|| wt_meta::merkle::root(&leaves).unwrap());
+    let file_info = FileInfo {
+        path: if v2 { vec!["clip.mp4".into()] } else { vec![] },
+        length: data.len() as i64,
+        torrent_offset: 0,
+        attr: String::new(),
+        pieces_root: root,
+    };
+    let info = Info {
+        name: "clip.mp4".into(),
+        piece_length: PIECE as i64,
+        single_file: v1,
+        files: vec![file_info],
+        pieces: if v1 {
+            data.chunks(PIECE)
+                .flat_map(|chunk| Sha1::digest(chunk).to_vec())
+                .collect()
+        } else {
+            vec![]
+        },
+        meta_version: if v2 { 2 } else { 0 },
+        ..Info::default()
+    };
+    let info_bytes = wt_meta::encode_info(&info).unwrap();
+    let hash_v1 = v1.then(|| wt_meta::info_hash_v1(&info_bytes));
+    let hash_v2 = v2.then(|| wt_meta::info_hash_v2(&info_bytes));
+    let piece_layers = root
+        .map(|root| vec![(root, leaves.into_iter().flatten().collect())])
+        .unwrap_or_default();
+    let mut magnet = url::Url::parse("magnet:?").unwrap();
+    if let Some(hash) = hash_v1 {
+        magnet
+            .query_pairs_mut()
+            .append_pair("xt", &format!("urn:btih:{}", hash.to_hex()));
+    }
+    if let Some(hash) = hash_v2 {
+        magnet
+            .query_pairs_mut()
+            .append_pair("xt", &format!("urn:btmh:1220{}", hash.to_hex()));
+    }
+    let torrent = MetaInfo {
+        info_bytes: info_bytes.clone(),
+        piece_layers: piece_layers.clone(),
+        ..Default::default()
+    };
+    let spec = TorrentSpec {
+        info_hash: hash_v1,
+        info_hash_v2: hash_v2,
+        info_bytes: Some(info_bytes),
+        piece_layers,
+        ..Default::default()
+    };
+    (torrent, spec, magnet.into())
+}
+
+fn seed(spec: TorrentSpec, data: &[u8], skip_pieces: usize) -> Client {
+    let storage = Arc::new(MemoryClientStorage::new());
+    let client = Client::new(ClientConfig {
+        seed: true,
+        no_dht: true,
+        disable_utp: true,
+        disable_webtorrent: true,
+        dial_for_peer_conns: false,
+        default_storage: storage.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    let (torrent, _) = client.add_torrent_spec(spec).unwrap();
+    let info = torrent.info().unwrap();
+    let bytes = storage.open_torrent(&info, torrent.info_hash()).unwrap();
+    let mut pieces = torrent.inner.pieces_mut();
+    for (i, chunk) in data.chunks(PIECE).enumerate().skip(skip_pieces) {
+        let piece = bytes.piece(info.piece(i as u32), info.piece_hash_v1(i as u32));
+        assert_eq!(piece.write_at(chunk, 0).unwrap(), chunk.len());
+        piece.mark_complete().unwrap();
+        pieces[i].complete = true;
+        pieces[i].ok = true;
+    }
+    drop(pieces);
+    torrent.set_give_back(true);
+    client
+}
+
+fn tcp_tracker_body(peer: SocketAddr) -> Vec<u8> {
+    let SocketAddr::V4(peer) = peer else {
+        unreachable!()
+    };
+    let mut body = b"d8:intervali60e5:peers6:".to_vec();
+    body.extend_from_slice(&peer.ip().octets());
+    body.extend_from_slice(&peer.port().to_be_bytes());
+    body.push(b'e');
+    body
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reads_v1_v2_and_hybrid_swarms() {
+    let mut original: Vec<u8> = (0..PIECE * 128)
+        .map(|i| ((i * 19 + i / 257) % 256) as u8)
+        .collect();
+    original[4..8].copy_from_slice(b"ftyp");
+    let cache = TempDir::new().unwrap();
+    let transfers = TorrentTransfers::new(cache.path().into());
+    for version in [Version::V1, Version::V2, Version::Hybrid] {
+        let (mut meta, spec, magnet) = fixture(&original, version);
+        let seed = seed(spec, &original, 0);
+        let peer = SocketAddr::from(([127, 0, 0, 1], seed.local_port()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        meta.announce = format!("http://{}/announce", listener.local_addr().unwrap());
+        let tracker = tokio::spawn(async move {
+            let router = axum::Router::new().route(
+                "/announce",
+                axum::routing::get(move || async move { tcp_tracker_body(peer) }),
+            );
+            axum::serve(listener, router).await.unwrap();
+        });
+        let mut magnet = url::Url::parse(&magnet).unwrap();
+        magnet
+            .query_pairs_mut()
+            .append_pair("x.pe", &peer.to_string());
+        for input in [
+            TorrentInput::Magnet(magnet.into()),
+            TorrentInput::Metainfo(wt_meta::encode_metainfo(&meta).unwrap()),
+        ] {
+            let transfer = timeout(
+                Duration::from_secs(15),
+                transfers.open(input, LOCAL, CancellationToken::new()),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("failed opening {version:?}"))
+            .unwrap();
+            let files = transfer.files();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].name, "clip.mp4");
+            let index = files[0].index;
+            for start in [0, original.len() - 9123] {
+                let expected = &original[start..start + 9000];
+                let actual = transfer
+                    .read_range(
+                        index,
+                        start as u64,
+                        expected.len(),
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .unwrap_or_else(|error| panic!("{version:?}: {error:?}"));
+                assert_eq!(actual, expected, "{version:?}, offset={start}");
+            }
+        }
+        tracker.abort();
+        seed.close();
+    }
+}
+
+#[tokio::test]
+async fn torrent_metadata_cancel_releases_transport() {
+    let cache = TempDir::new().unwrap();
+    let transfers = TorrentTransfers::new(cache.path().into());
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn({
+        let transfers = transfers.clone();
+        let cancel = cancel.clone();
+        async move {
+            let input = TorrentInput::Magnet("magnet:?xt=urn:btmh:12200123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into());
+            transfers.open(input, LOCAL, cancel).await
+        }
+    });
+    timeout(Duration::from_secs(2), async {
+        while transfers.active() == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    cancel.cancel();
+    let result = timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.err().unwrap().code, "CANCELLED");
+    timeout(Duration::from_secs(2), async {
+        while transfers.active() != 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("metadata cancellation releases the transfer");
+}
+
+#[tokio::test]
+async fn torrent_route_rejection_has_no_direct_dial() {
+    let tracker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tracker_url = format!("http://{}/announce", tracker.local_addr().unwrap());
+    let mut magnet =
+        url::Url::parse("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567").unwrap();
+    magnet.query_pairs_mut().append_pair("tr", &tracker_url);
+    let cache = TempDir::new().unwrap();
+    let transfers = TorrentTransfers::new(cache.path().into());
+    let result = timeout(
+        Duration::from_secs(1),
+        transfers.open(
+            TorrentInput::Magnet(magnet.into()),
+            TorrentRoute::ProxyRequired,
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("proxy-only route must be rejected before a peer or tracker is contacted");
+    assert_eq!(result.err().unwrap().code, "UNSUPPORTED");
+    assert_eq!(transfers.active(), 0);
+    assert!(timeout(Duration::from_millis(50), tracker.accept())
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn torrent_strict_filters_explicit_peer_and_trackers() {
+    let peer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tracker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let udp_tracker = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut magnet =
+        url::Url::parse("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567").unwrap();
+    magnet
+        .query_pairs_mut()
+        .append_pair("x.pe", &peer.local_addr().unwrap().to_string())
+        .append_pair(
+            "tr",
+            &format!("http://{}/announce", tracker.local_addr().unwrap()),
+        )
+        .append_pair(
+            "tr",
+            &format!("udp://{}/announce", udp_tracker.local_addr().unwrap()),
+        );
+    let cache = TempDir::new().unwrap();
+    let transfers = TorrentTransfers::new(cache.path().into());
+    let cancel = CancellationToken::new();
+    let opening = tokio::spawn({
+        let cancel = cancel.clone();
+        async move {
+            transfers
+                .open(
+                    TorrentInput::Magnet(magnet.into()),
+                    TorrentRoute::Direct {
+                        strict: true,
+                        dht: false,
+                    },
+                    cancel,
+                )
+                .await
+        }
+    });
+    let mut packet = [0; 1024];
+    let unexpected_connection = timeout(Duration::from_millis(500), async {
+        tokio::select! {
+            _ = peer.accept() => "peer",
+            _ = tracker.accept() => "HTTP tracker",
+            _ = udp_tracker.recv_from(&mut packet) => "UDP tracker",
+        }
+    })
+    .await;
+    cancel.cancel();
+    assert!(unexpected_connection.is_err(), "{unexpected_connection:?}");
+    assert_eq!(opening.await.unwrap().err().unwrap().code, "CANCELLED");
+}

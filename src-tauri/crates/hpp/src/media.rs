@@ -38,6 +38,7 @@ mod playlists;
 mod probe;
 mod refresh;
 mod subtitles;
+pub mod torrent;
 #[derive(Default)]
 pub struct MediaSessions {
     sessions: Mutex<HashMap<String, Arc<Session>>>,

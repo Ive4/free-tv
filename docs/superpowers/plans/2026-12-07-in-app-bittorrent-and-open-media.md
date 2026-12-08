@@ -41,10 +41,10 @@ Torrent Player `engine-rs`、Rust、Tokio、Tauri 文件选择、React、HPP、�
 
 **接口。** `TorrentInput::{Magnet(String), Metainfo(Vec<u8>)}`。宿主内部提供 `TorrentTransfers::open(input, route, cancel) -> Result<TorrentTransfer>`、`TorrentTransfer::files() -> Result<Vec<TorrentFile>>` 和 `TorrentTransfer::reader(file_index: u32, cancel: CancellationToken) -> Result<wt_core::Reader>`。`TorrentFile` 包含 `index`、`name`、`length`。片库身份从实际元数据和文件索引派生；混合种子的两个哈希由校验通过的同一份元数据关联。
 
-- [ ] 在 `torrent_playback.rs` 写 `reads_v1_v2_and_hybrid_swarms`。用同一合成 MP4 构建 v1、纯 v2、混合三份元数据，本机单独起种。分别用磁力与种子字节加入，先读头部，再读一个尚未下载的尾部范围。`assert_eq!(read, original[start..end])`。纯 v2 磁力只包含 `btmh`。测试 `torrent_metadata_cancel_releases_transport` 在只拿到磁力还未拿到元数据时取消，检查没有遗留任务。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test torrent_playback`。预期宿主引擎接口或纯 v2 传输断言失败。
-- [ ] 从已校验的标签树引入 `wt-core` 及其 Rust workspace 依赖。由 `wt_core::Client::new` 按需启动客户端、`Client::add_torrent_spec` 加入、`File::new_reader` 读取。在调用结束、无消费者或取消时关闭相应读取或任务。检查上游 [ClientConfig](https://github.com/karmugilen/torrent-player/blob/v2.7.2/engine-rs/crates/wt-core/src/lib.rs) 与 [流传输](https://github.com/karmugilen/torrent-player/blob/v2.7.2/engine-rs/crates/wt-engine/src/stream_http.rs) 的取消和分片调度机制。
-- [ ] 对 HTTP(S) 种子、tracker 和 HTTP 辅助来源使用宿主获取和地址策略。根据选定路线建立 BT 传输；严格模式拦截未授权的私网、回环和保留地址，测试种子节点由隔离夹具许可。用 `ClientConfig::tracker_dialer` 接协议允许的 tracker 出站，在发现与连接边界校验实际目标。对引擎无法遵守的强制代理路线返回 `UNSUPPORTED`。用 `torrent_route_rejection_has_no_direct_dial` 断言此时观测到的直连数为零。
+- [x] 在 `torrent_playback.rs` 写 `reads_v1_v2_and_hybrid_swarms`。用同一合成 MP4 构建 v1、纯 v2、混合三份元数据，本机单独起种。分别用磁力与种子字节加入，先读头部，再读一个尚未下载的尾部范围。`assert_eq!(read, original[start..end])`。纯 v2 磁力只包含 `btmh`。测试 `torrent_metadata_cancel_releases_transport` 在只拿到磁力还未拿到元数据时取消，检查没有遗留任务。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test torrent_playback`。预期宿主引擎接口或纯 v2 传输断言失败。
+- [x] 从已校验的标签树引入 `wt-core` 及其 Rust workspace 依赖。由 `wt_core::Client::new` 按需启动客户端、`Client::add_torrent_spec` 加入、`File::new_reader` 读取。在调用结束、无消费者或取消时关闭相应读取或任务。检查上游 [ClientConfig](https://github.com/karmugilen/torrent-player/blob/v2.7.2/engine-rs/crates/wt-core/src/lib.rs) 与 [流传输](https://github.com/karmugilen/torrent-player/blob/v2.7.2/engine-rs/crates/wt-engine/src/stream_http.rs) 的取消和分片调度机制。
+- [x] 对 HTTP(S) 种子、tracker 和 HTTP 辅助来源使用宿主获取和地址策略。根据选定路线建立 BT 传输；严格模式拦截未授权的私网、回环和保留地址，测试种子节点由隔离夹具许可。用 `ClientConfig::tracker_dialer` 接协议允许的 tracker 出站，在发现与连接边界校验实际目标。对引擎无法遵守的强制代理路线返回 `UNSUPPORTED`。用 `torrent_route_rejection_has_no_direct_dial` 断言此时观测到的直连数为零。
 - [ ] 重跑该 Rust 测试，运行 `cargo +1.91 check --manifest-path src-tauri/Cargo.toml --locked`，再按 [Android 基线](2026-12-06-android-tv-test-plan.md) 构建 API 24 对应三种 ABI。记录 Windows、Android 及其他目标的编译边界。API 24 或 ABI 依赖失配时在本任务解决兼容差异。
 - [ ] 提交 `feat(playback): integrate Torrent Player Rust engine`。
 

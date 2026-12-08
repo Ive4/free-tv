@@ -32,7 +32,13 @@
   },
   "bundle": {
     "active": true,
-    "resources": ["resources/licenses/meow-rs-MIT.txt"],
+    "resources": [
+      "resources/licenses/meow-rs-MIT.txt",
+      "vendor/torrent-player/engine-rs/LICENSE",
+      "vendor/torrent-player/engine-rs/NOTICE.md",
+      "vendor/torrent-player/engine-rs/UPSTREAM.md",
+      "vendor/mainline/LICENSE"
+    ],
     "targets": [
       "nsis",
       "deb",
