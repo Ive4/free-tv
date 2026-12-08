@@ -31,7 +31,7 @@ impl Cache {
     }
 }
 
-pub(super) fn content_range(value: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn content_range(value: &str) -> Option<(u64, u64, u64)> {
     let (range, total) = value.strip_prefix("bytes ")?.split_once('/')?;
     let (start, end) = range.split_once('-')?;
     let (start, end, total) = (start.parse().ok()?, end.parse().ok()?, total.parse().ok()?);

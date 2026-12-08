@@ -57,11 +57,12 @@ pub async fn pick_plugin_directory(app: tauri::AppHandle) -> Result<Value> {
 pub async fn pick_plugin_files(app: tauri::AppHandle, kind: Option<ImportKind>) -> Result<Vec<String>> {
     tauri::async_runtime::spawn_blocking(move || {
         let (label, extensions): (&str, &[&str]) = match kind {
-            None => ("插件或配置文件", &["js", "mjs", "json"]),
+            None => ("插件或配置文件", &["js", "mjs", "json", "m3u", "m3u8"]),
             Some(ImportKind::Hpp) => ("FreeTV 插件或列表", &["js", "mjs", "json"]),
             Some(ImportKind::TvBox) => ("TVBox 配置", &["json"]),
             Some(ImportKind::Kazumi) => ("Kazumi 规则或列表", &["json"]),
             Some(ImportKind::Miru) => ("Miru 扩展或索引", &["js", "mjs", "json"]),
+            Some(ImportKind::M3u) => ("M3U 直播列表", &["m3u", "m3u8"]),
         };
         app.dialog()
             .file()
@@ -101,6 +102,12 @@ pub struct PluginHost {
     ready: tokio::sync::OnceCell<Arc<PluginManager>>,
 }
 impl PluginHost {
+    pub(crate) fn release_torrents(&self) {
+        if let Some(manager) = self.ready.get() {
+            manager.release_torrents();
+        }
+    }
+
     pub fn new(dir: std::path::PathBuf, cache_dir: std::path::PathBuf) -> Self {
         Self {
             dir,
@@ -148,7 +155,26 @@ pub async fn hpp_manage(
             .await
             .map_err(|_| hghub_hpp::PluginError::internal("无法读取已保存的 WebDAV 连接"))?;
     }
+    if action == "library.sync.config" || action == "library.sync.enable" {
+        return tauri::async_runtime::spawn_blocking(move || {
+            if action == "library.sync.config" {
+                crate::webdav_credentials::library_config()
+            } else {
+                crate::webdav_credentials::configure_library(&params)
+            }
+        }).await.map_err(|_| hghub_hpp::PluginError::internal("无法读取片库同步设置"))?;
+    }
     let manager = host.manager(&app).await?;
+    if action == "library.sync.run" {
+        let automatic = params["automatic"] == true;
+        let configured = tauri::async_runtime::spawn_blocking(move || {
+            crate::webdav_credentials::library_sync_params(automatic)
+        }).await.map_err(|_| hghub_hpp::PluginError::internal("无法读取片库同步凭据"))??;
+        return match configured {
+            Some(params) => hghub_hpp::ipc::dispatch(manager, action, params).await,
+            None => Ok(Value::Null),
+        };
+    }
     if action == "sync.test" {
         hghub_hpp::ipc::dispatch(manager, action, params.clone()).await?;
         let saved = tauri::async_runtime::spawn_blocking(move || {
@@ -159,4 +185,36 @@ pub async fn hpp_manage(
         return Ok(serde_json::json!({ "saved": saved }));
     }
     hghub_hpp::ipc::dispatch(manager, action, params).await
+}
+
+#[tauri::command]
+pub async fn media_open_file(
+    app: tauri::AppHandle,
+    host: tauri::State<'_, PluginHost>,
+    request_id: String,
+) -> Result<Option<hghub_hpp::media::PreparedMedia>> {
+    use hghub_hpp::PluginError;
+    let manager = host.manager(&app).await?.clone();
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        let selected = app.dialog().file().add_filter(
+            "视频或 BT 种子",
+            &["mp4", "m4v", "webm", "mkv", "mov", "ts", "avi", "mpg", "mpeg", "torrent"],
+        ).blocking_pick_file();
+        let Some(path) = selected else { return Ok::<_, PluginError>(None); };
+        let name = match &path {
+            tauri_plugin_fs::FilePath::Path(path) => path.file_name().map(|name| name.to_string_lossy().into_owned()),
+            tauri_plugin_fs::FilePath::Url(url) => url.path_segments().and_then(Iterator::last)
+                .map(|name| name.rsplit(['/', ':']).next().unwrap_or(name).to_owned()),
+        }.unwrap_or_else(|| "本地视频".into());
+        let mut options = tauri_plugin_fs::OpenOptions::new();
+        options.read(true);
+        let source_path = match &path {
+            tauri_plugin_fs::FilePath::Path(path) => path.to_str().map(str::to_owned),
+            tauri_plugin_fs::FilePath::Url(_) => None,
+        };
+        let file = app.fs().open(path, options)?;
+        Ok(Some((file, name, source_path)))
+    }).await.map_err(|_| PluginError::internal("无法打开媒体文件选择器"))??;
+    let Some((file, name, source_path)) = chosen else { return Ok(None); };
+    manager.open_picked_media_with_path(file, name, source_path, &request_id).await.map(Some)
 }

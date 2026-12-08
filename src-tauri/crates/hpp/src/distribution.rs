@@ -1,7 +1,7 @@
 //! Distribution is a host operation. Downloads never inherit a plugin's credentials.
 use super::*;
 use super::distribution_collection::{self as collection, CollectionInclude, CollectionManifest};
-use crate::{kazumi, miru, tvbox};
+use crate::{kazumi, m3u, miru, tvbox};
 use crate::disk_cache::{Entry as CacheEntry, Kind as CacheKind, Metadata as CacheMetadata};
 use reqwest::{header::HeaderMap, Method, StatusCode};
 use sha2::{Digest, Sha256};
@@ -40,6 +40,7 @@ pub enum ImportKind {
     TvBox,
     Kazumi,
     Miru,
+    M3u,
 }
 
 impl ImportKind {
@@ -49,19 +50,20 @@ impl ImportKind {
             Self::TvBox => "TVBox 配置",
             Self::Kazumi => kazumi::LABEL,
             Self::Miru => miru::LABEL,
+            Self::M3u => m3u::LABEL,
         }
     }
 
     fn document_limit(self) -> usize {
         match self {
-            Self::Hpp | Self::Kazumi | Self::Miru => JS_LIMIT,
+            Self::Hpp | Self::Kazumi | Self::Miru | Self::M3u => JS_LIMIT,
             Self::TvBox => TVBOX_LIMIT,
         }
     }
 
     fn entry_limit(self) -> usize {
         match self {
-            Self::Hpp | Self::Kazumi | Self::Miru => MANIFEST_ENTRIES,
+            Self::Hpp | Self::Kazumi | Self::Miru | Self::M3u => MANIFEST_ENTRIES,
             Self::TvBox => TVBOX_ENTRIES,
         }
     }
@@ -108,6 +110,7 @@ fn transfer_kind(origin: &PluginOrigin) -> ImportKind {
         match origin.kind.as_str() {
             kazumi::KIND => ImportKind::Kazumi,
             miru::KIND => ImportKind::Miru,
+            m3u::KIND => ImportKind::M3u,
             _ => ImportKind::Hpp,
         }
     }
@@ -181,6 +184,7 @@ pub enum SubscriptionKind {
     TvBox,
     Kazumi,
     Miru,
+    M3u,
     Collection,
 }
 
@@ -191,6 +195,7 @@ impl From<ImportKind> for SubscriptionKind {
             ImportKind::TvBox => Self::TvBox,
             ImportKind::Kazumi => Self::Kazumi,
             ImportKind::Miru => Self::Miru,
+            ImportKind::M3u => Self::M3u,
         }
     }
 }
@@ -202,6 +207,7 @@ impl SubscriptionKind {
             Self::TvBox => Some(ImportKind::TvBox),
             Self::Kazumi => Some(ImportKind::Kazumi),
             Self::Miru => Some(ImportKind::Miru),
+            Self::M3u => Some(ImportKind::M3u),
             Self::Collection => None,
         }
     }
@@ -448,6 +454,9 @@ enum DetectedImport {
 
 fn detect_document(document: &Document) -> Result<DetectedImport> {
     let text = document.text.trim_start();
+    if m3u::is_playlist(text) {
+        return Ok(DetectedImport::Source(ImportKind::M3u));
+    }
     if kazumi_share(text) {
         return Ok(DetectedImport::Source(ImportKind::Kazumi));
     }
@@ -569,7 +578,7 @@ fn import_list(text: &str, kind: ImportKind) -> Result<Option<ImportList>> {
             }
             return Ok(Some(ImportList::Kazumi(entries)));
         }
-        ImportKind::Miru => unreachable!(),
+        ImportKind::Miru | ImportKind::M3u => unreachable!(),
     };
     let list = match serde_json::from_str::<Value>(text) {
         Ok(list) => list,
@@ -601,7 +610,7 @@ fn import_list(text: &str, kind: ImportKind) -> Result<Option<ImportList>> {
             entries: entries.clone(),
         },
         ImportKind::TvBox => ImportList::TvBox(list),
-        ImportKind::Kazumi | ImportKind::Miru => unreachable!(),
+        ImportKind::Kazumi | ImportKind::Miru | ImportKind::M3u => unreachable!(),
     }))
 }
 fn resolve_entry(
@@ -951,6 +960,11 @@ impl PluginManager {
                 "{}超过 {} MiB", kind.label(), kind.document_limit() / (1024 * 1024)
             )));
         }
+        if kind == ImportKind::M3u {
+            let item = self.m3u_candidate(location, &document, cancel).await?;
+            let description = item.info.description.clone();
+            return Ok((m3u::LABEL.into(), description, vec![item], remote(location)));
+        }
         let list = import_list(&document.text, kind)?;
         let subscribable = remote(location) && list.is_some();
         let (name, description, candidates) = self.candidates(location, document, list, cancel).await?;
@@ -1187,6 +1201,63 @@ impl PluginManager {
             };
             Ok((meta.name, meta.description, vec![item]))
         }
+    }
+
+    async fn m3u_candidate(
+        &self,
+        location: &str,
+        document: &Document,
+        cancel: &CancellationToken,
+    ) -> Result<Candidate> {
+        if cancel.is_cancelled() {
+            return Err(PluginError::cancelled());
+        }
+        let playlist = m3u::parse(&document.text, &document.final_location)?;
+        let identity = if location == PASTED_CONTENT { &document.text } else { location };
+        let id = m3u::source_id(identity);
+        let mut version = "1.0.0".to_owned();
+        let mut installed_version = None;
+        let mut revision = None;
+        let existing = self.plugins.read().await.get(&id).cloned();
+        if let Some(existing) = existing {
+            let existing = existing.lock().await;
+            version.clone_from(&existing.entry.meta.version);
+            installed_version = Some(version.clone());
+            revision = Some(existing.revision.clone());
+            let current = std::fs::read_to_string(self.root.join(&id).join("plugin.js"))?;
+            if !current.lines().take(2).eq(playlist.code(&id, &version).lines().take(2)) {
+                let [major, minor, patch] = model::version(&version)?;
+                version = format!("{major}.{minor}.{}", patch + 1);
+            }
+        }
+        let code = playlist.code(&id, &version);
+        if code.len() > JS_LIMIT {
+            return Err(PluginError::invalid("M3U 列表的频道数据超过 2 MiB"));
+        }
+        Ok(Candidate {
+            info: ImportItem {
+                key: uuid::Uuid::new_v4().to_string(),
+                id: id.clone(),
+                name: m3u::LABEL.into(),
+                description: playlist.description(),
+                version: version.clone(),
+                source: location.into(),
+                installed_version,
+                error: None,
+                kind: Some(ImportKind::M3u),
+                group_id: None,
+                matches_installed_origin: None,
+            },
+            origin: PluginOrigin {
+                kind: m3u::KIND.into(),
+                location: location.into(),
+                manifest: None,
+                manifest_name: None,
+            },
+            code: Some(code),
+            expected: Some((id, version)),
+            revision,
+        })
     }
 
     async fn tvbox_candidates(
@@ -1678,7 +1749,7 @@ impl PluginManager {
                 Ok((document, DetectedImport::Source(kind))) => async {
                     let location = if pasted {
                         match kind {
-                            ImportKind::Hpp | ImportKind::Miru => PASTED_CONTENT.into(),
+                            ImportKind::Hpp | ImportKind::Miru | ImportKind::M3u => PASTED_CONTENT.into(),
                             ImportKind::Kazumi => kazumi::PASTED.into(),
                             ImportKind::TvBox => {
                                 let hash = format!("{:x}", Sha256::digest(document.text.as_bytes()));
@@ -2036,6 +2107,18 @@ impl PluginManager {
                 return Ok(None);
             }
             candidate.code = Some(self.candidate_code(&candidate, cancel).await?);
+            candidate.revision = Some(revision);
+            return Ok(Some(candidate));
+        }
+        if origin.kind == m3u::KIND {
+            let document = self.load_document(&origin.location, Some(ImportKind::M3u), cancel).await?;
+            let mut candidate = self.m3u_candidate(&origin.location, &document, cancel).await?;
+            if candidate.info.id != id {
+                return Err(PluginError::invalid("M3U 来源标识已变化"));
+            }
+            if model::version(&candidate.info.version)? <= model::version(&entry.meta.version)? {
+                return Ok(None);
+            }
             candidate.revision = Some(revision);
             return Ok(Some(candidate));
         }

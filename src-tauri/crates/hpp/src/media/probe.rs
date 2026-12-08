@@ -51,9 +51,31 @@ impl PluginManager {
         let work = async {
             if media.format == "progressive" {
                 return self
-                    .probe_resource(&session, id, 0, false)
+                    .probe_resource(&session, id, 0, false, "")
                     .await
                     .map(|_| ());
+            }
+            if media.format == "dash" {
+                let manifest = self.probe_resource(&session, id, 0, false, "").await?;
+                let mut samples = Vec::new();
+                offline_mpd(&manifest, |address| {
+                    if samples.len() < 2 && !samples.iter().any(|sample: &String| sample == address) {
+                        samples.push(address.to_owned());
+                    }
+                    Ok("./sample".into())
+                }).map_err(|_| PluginError::new("UNSUPPORTED", "已读取 DASH 清单，媒体分段待复测"))?;
+                if samples.is_empty() {
+                    return Err(PluginError::new("UNSUPPORTED", "DASH 清单没有可抽查的分段"));
+                }
+                let prefix = format!("{}/hpp/{id}/", self.sessions.base.get().unwrap());
+                for sample in samples {
+                    let relative = sample.strip_prefix(&prefix)
+                        .ok_or_else(|| PluginError::invalid("DASH 抽查地址不属于当前会话"))?;
+                    let (index, query) = relative.split_once('?').unwrap_or((relative, ""));
+                    let index = index.parse().map_err(|_| PluginError::invalid("DASH 抽查资源索引无效"))?;
+                    self.probe_resource(&session, id, index, false, query).await?;
+                }
+                return Ok(());
             }
             let mut playlists = VecDeque::from([0]);
             let mut visited = HashSet::new();
@@ -64,7 +86,7 @@ impl PluginManager {
                     return Err(PluginError::new("UNSUPPORTED", "HLS 清单超出抽样范围"));
                 }
                 let result = async {
-                    let text = self.probe_resource(&session, id, index, false).await?;
+                    let text = self.probe_resource(&session, id, index, false, "").await?;
                     let text = std::str::from_utf8(&text)
                         .map_err(|_| PluginError::new("UPSTREAM_CHANGED", "HLS 清单编码无效"))?;
                     let (variants, first) = preload::plan(text, 0.0, true);
@@ -80,7 +102,7 @@ impl PluginManager {
                         })
                     };
                     for (part, _) in first {
-                        self.probe_resource(&session, id, part, encrypted).await?;
+                        self.probe_resource(&session, id, part, encrypted, "").await?;
                         segments = true;
                     }
                     Ok(())
@@ -113,18 +135,24 @@ impl PluginManager {
         id: &str,
         index: usize,
         encrypted: bool,
+        query: &str,
     ) -> Result<Vec<u8>> {
-        let resource = session
+        let mut resource = session
             .resources
             .lock()
             .unwrap()
             .get(index)
             .cloned()
             .ok_or_else(|| PluginError::internal("HLS 抽查资源不存在"))?;
+        if let Some(template) = resource.dash_template.take() {
+            let query = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+            resource.url = template.resolve(&resource.url, &query)?;
+        }
         let playlist = resource.kind == "playlist";
+        let manifest = playlist || resource.kind == "dash";
         let key = resource.kind == "key";
         let mut headers = HeaderMap::new();
-        if !playlist && !key {
+        if !manifest && !key {
             headers.insert("range", "bytes=0-511".parse().unwrap());
         }
         let route = session.providers[&resource.provider].0.proxy_route();
@@ -136,7 +164,7 @@ impl PluginManager {
             &route,
             Method::GET,
             headers,
-            if playlist {
+            if manifest {
                 PLAYLIST_LIMIT
             } else {
                 MAX_RESOURCE
@@ -150,11 +178,11 @@ impl PluginManager {
             error.details = Some(json!({"status":status.as_u16()}));
             return Err(error);
         }
-        if playlist {
+        if manifest {
             return to_bytes(response.into_body(), PLAYLIST_LIMIT)
                 .await
                 .map(|bytes| bytes.to_vec())
-                .map_err(|_| PluginError::new("UNSUPPORTED", "HLS 清单超出抽样范围"));
+                .map_err(|_| PluginError::new("UNSUPPORTED", "媒体清单超出抽样范围"));
         }
         let mime = response
             .headers()

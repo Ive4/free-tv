@@ -14,11 +14,11 @@ export default function(hg) {
     feed:{async list(){return (await hg.http.fetch({url:base+"/search",headers:{"X-Fixture-Token":"local-fixture"},responseType:"json"})).data;}},
     search:{async search({query}){if(query==="fail")throw new hg.PluginError("UPSTREAM_ERROR","虚构源暂时不可用");return (await hg.http.fetch({url:base+"/search",query:{query},headers:{"X-Fixture-Token":"local-fixture"},responseType:"json"})).data;}},
     media:{
-      getDetail({id}){return {id,title:hg.settings.get("label"),description:"使用真实 QuickJS 运行时、HTTP 与媒体代理播放的本地合成画面。",playlists:[{id:"main",label:"正片",episodes:[{id:"progressive",index:1,season:1,episodeNumber:1,label:"普通视频"},{id:"hls",index:2,season:1,episodeNumber:2,label:"HLS 清单"},{id:"page",index:3,season:1,episodeNumber:3,label:"解析器播放"},{id:"unsupported",index:4,season:1,episodeNumber:4,label:"备用流测试"}]}]};},
+      getDetail({id}){return {id,title:hg.settings.get("label"),description:"使用真实 QuickJS 运行时、HTTP 与媒体代理播放的本地合成画面。",playlists:[{id:"main",label:"正片",episodes:[{id:"progressive",index:1,season:1,episodeNumber:1,label:"普通视频"},{id:"hls",index:2,season:1,episodeNumber:2,label:"HLS 清单"},{id:"page",index:3,season:1,episodeNumber:3,label:"解析器播放"},{id:"fallback",index:4,season:1,episodeNumber:4,label:"备用流测试"}]}]};},
       async resolvePlayback({episodeId,serverId,reason}){
         if(serverId&&!["source-main","source-backup"].includes(serverId))throw new Error("解析器线路误传给源");
         await hg.storage.set("lastPlayback",{episodeId,serverId,reason});
-        if(episodeId==="unsupported")return {streams:[{url:base+"/unsupported.mpd",format:"dash",label:"不可用格式"},{url:base+"/clip.mp4",format:"progressive",label:"可用备用流"}]};
+        if(episodeId==="fallback")return {streams:[{url:base+"/unavailable.mpd",format:"dash",label:"不可用 DASH 流"},{url:base+"/clip.mp4",format:"progressive",label:"可用备用流"}]};
         if(episodeId==="page")return {streams:[{kind:"page",url:base+"/watch/one",serverId:serverId||"source-main"}],servers:[{id:"source-main",label:"源主线"},{id:"source-backup",label:"源备用"}]};
         const url=base+(episodeId==="hls"?"/hls/list.m3u8":"/clip.mp4"),format=episodeId==="hls"?"hls":"progressive";
         return {skip:{introEndSec:1},subtitles:[{url:base+"/test-en.vtt",format:"vtt",language:"en"},{url:base+"/test-zh.vtt",format:"vtt",language:"zh-Hans"}],servers:[{id:"source-main",label:"源主线"},{id:"source-backup",label:"源备用"}],streams:[

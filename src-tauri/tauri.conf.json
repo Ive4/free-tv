@@ -26,13 +26,19 @@
       }
     ],
     "security": {
-      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: hg: http://127.0.0.1:* http://hg.localhost https://hg.localhost; media-src 'self' blob: hg: http://127.0.0.1:* http://hg.localhost https://hg.localhost; connect-src ipc: http://ipc.localhost https://ipc.localhost hg: http://127.0.0.1:* http://hg.localhost https://hg.localhost https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'",
-      "devCsp": "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: hg: http://127.0.0.1:* http://hg.localhost https://hg.localhost; media-src 'self' blob: hg: http://127.0.0.1:* http://hg.localhost https://hg.localhost; connect-src 'self' ws: wss: ipc: http://ipc.localhost https://ipc.localhost hg: http://127.0.0.1:* http://hg.localhost https://hg.localhost https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+      "csp": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: hg: http://127.0.0.1:* http://hg.localhost https://hg.localhost; media-src 'self' blob: hg: http://127.0.0.1:* http://hg.localhost https://hg.localhost; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost hg: http://127.0.0.1:* http://hg.localhost https://hg.localhost https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'",
+      "devCsp": "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: hg: http://127.0.0.1:* http://hg.localhost https://hg.localhost; media-src 'self' blob: hg: http://127.0.0.1:* http://hg.localhost https://hg.localhost; connect-src 'self' ws: wss: ipc: http://ipc.localhost https://ipc.localhost hg: http://127.0.0.1:* http://hg.localhost https://hg.localhost https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
     }
   },
   "bundle": {
     "active": true,
-    "resources": ["resources/licenses/meow-rs-MIT.txt"],
+    "resources": [
+      "resources/licenses/meow-rs-MIT.txt",
+      "vendor/torrent-player/engine-rs/LICENSE",
+      "vendor/torrent-player/engine-rs/NOTICE.md",
+      "vendor/torrent-player/engine-rs/UPSTREAM.md",
+      "vendor/mainline/LICENSE"
+    ],
     "targets": [
       "nsis",
       "deb",

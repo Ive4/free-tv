@@ -18,6 +18,8 @@ type HostCache = Record<Kind, { limitMb: number; usedBytes: number }> & {
   plugins: { usedBytes: number };
   content: { usedBytes: number };
   http: { usedBytes: number };
+  subtitles: { usedBytes: number };
+  downloads: { usedBytes: number };
 };
 type ModelCache = { usedBytes: number; busy: boolean };
 type CacheState = HostCache & { model: ModelCache | { error: string } };
@@ -110,7 +112,7 @@ export default function CacheSettings({ onBack, onClose }: CacheSettingsProps) {
     </header>
     {state ? <>
       <div className="cache-settings-summary">
-        <span>计入额度 {usage(state.images.usedBytes + state.video.usedBytes + state.plugins.usedBytes + state.content.usedBytes)} MB</span>
+        <span>计入额度 {usage(state.images.usedBytes + state.video.usedBytes + state.subtitles.usedBytes + state.plugins.usedBytes + state.content.usedBytes)} MB</span>
         <Button disabled={busy} onClick={() => void run(() => cacheCommand("state"))}>刷新占用</Button>
       </div>
       <Panel as="div" className="cache-settings-list">
@@ -142,12 +144,13 @@ export default function CacheSettings({ onBack, onClose }: CacheSettingsProps) {
           </form>;
         })}
       </Panel>
-      <p className="cache-settings-hint">视频占用只统计写入磁盘的点播数据和字幕。上限设为 0 即停用对应缓存。</p>
+      <p className="cache-settings-hint">视频和字幕按磁盘占用统计。将视频上限设为 0 可停用两项缓存。</p>
       <Panel as="div" className="cache-settings-managed">
         {[
           { id: "http", title: "HTTP 响应与播放清单", size: state.http.usedBytes, note: "内存缓存" },
           { id: "plugins", title: "插件下载缓存", size: state.plugins.usedBytes, note: "宿主自动管理" },
           { id: "content", title: "页面与搜索缓存", size: state.content.usedBytes, note: "页面快照按磁盘占用统计" },
+          { id: "subtitles", title: "字幕缓存", size: state.subtitles.usedBytes, note: "播放时暂存的字幕" },
           { id: "model", title: "模型缓存", size: "usedBytes" in state.model ? state.model.usedBytes : undefined,
             note: "busy" in state.model && state.model.busy ? "正在下载或安装" : "不计入额度",
             disabled: "busy" in state.model && state.model.busy },
@@ -162,6 +165,9 @@ export default function CacheSettings({ onBack, onClose }: CacheSettingsProps) {
                 : cacheCommand("clear", { kind: id }), `${title}已清理`)}>清理</Button>
           </div>
         )}
+        <div className="cache-settings-row">
+          <div><h2>离线下载</h2><p>已用 {usage(state.downloads.usedBytes)} MB · 在片库的下载列表中管理</p></div>
+        </div>
       </Panel>
       {"error" in state.model && <p role="alert" className="cache-settings-error">{state.model.error}</p>}
     </> : error ? <Button disabled={busy} onClick={() => void run(() => cacheCommand("state"))}>重试</Button>

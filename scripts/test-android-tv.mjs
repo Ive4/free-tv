@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-const cacheFixture = { images: { limitMb: 256, usedBytes: 1024 }, video: { limitMb: 512, usedBytes: 2048 }, plugins: { usedBytes: 0 }, content: { usedBytes: 0 }, http: { usedBytes: 0 } };
+const cacheFixture = {
+  images: { limitMb: 256, usedBytes: 1024 }, video: { limitMb: 512, usedBytes: 2048 },
+  plugins: { usedBytes: 0 }, content: { usedBytes: 0 }, http: { usedBytes: 0 },
+  subtitles: { usedBytes: 0 }, downloads: { usedBytes: 0 },
+};
 const androidAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36";
 
 async function auditTvButtons(page, report, surface, scope = page.locator(".win-root"), focusName) {

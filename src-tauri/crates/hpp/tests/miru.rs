@@ -275,3 +275,27 @@ async fn repository_previews_then_verifies_selected_scripts_and_updates_by_index
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn maps_magnet_to_torrent_stream() {
+    let root = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::open(root.path().into()).unwrap());
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    let script = SCRIPT.replace(
+        "async watch(url) {",
+        &format!("async watch(url) {{ if (url === '/ep') return {{ type:'torrent', url:'{magnet}' }};"),
+    );
+    let preview = command(&manager, "distribution.preview", json!({
+        "kind":"auto", "content":script, "requestId":"read"
+    })).await;
+    command(&manager, "distribution.apply", json!({
+        "token":preview["token"], "selected":[preview["items"][0]["key"]], "requestId":"install"
+    })).await;
+    let home = call(&manager, "home.getSections", json!({})).await;
+    let id = &home["items"][0]["items"][0]["id"];
+    let detail = call(&manager, "media.getDetail", json!({"id":id})).await;
+    let first = &detail["playlists"][0]["episodes"][0]["id"];
+    let playback = call(&manager, "media.resolvePlayback", json!({"mediaId":id, "episodeId":first,"reason":"play"})).await;
+    assert_eq!(playback["streams"][0]["kind"], "torrent");
+    assert_eq!(playback["streams"][0]["url"], magnet);
+}

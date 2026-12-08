@@ -64,6 +64,9 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   const pluginDetail = page.getByRole("region", { name: "插件详情" });
   await pluginDetail.getByRole("button", { name: "检测来源", exact: true }).click();
   await pluginDetail.getByText("检测完成 1 / 1", { exact: true }).waitFor();
+  await pluginDetail.getByRole("button", { name: "查看诊断", exact: true }).click();
+  const diagnosis = pluginDetail.getByRole("list", { name: "播放诊断", exact: true });
+  await diagnosis.getByText("播放器 · 未执行", { exact: true }).waitFor();
   const checked = async () => (await host("list", {})).filter(plugin => plugin.sourceCheck).map(plugin => plugin.meta.id).sort();
   assert.deepEqual(await checked(), ["fixture.health-good"]);
   await groupButton.click();
@@ -192,7 +195,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await merged.click();
   const choice = page.locator(".hpp-source-choice");
   await choice.getByRole("button", { name: /虚构盒子片库.*TVBox/ }).waitFor();
-  await choice.getByRole("button", { name: /虚构好片库.*free-tv/ }).waitFor();
+  await choice.getByRole("button", { name: /虚构好片库.*FreeTV/ }).waitFor();
   assert.equal(await choice.getByRole("button", { name: /虚构旧片库/ }).count(), 0);
   await page.screenshot({ path: join(output, "mixed-source-search.png") });
 
@@ -223,6 +226,32 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await main.getByRole("button", { name: "分类", exact: true }).click();
   await options.getByRole("button", { name: "虚构盒子片库", exact: true }).waitFor();
   assert.equal(await options.getByRole("button", { name: "虚构旧片库", exact: true }).count(), 0);
+  await openSettings(page);
+  await page.getByRole("button", { name: "打开媒体", exact: true }).click();
+  await page.getByRole("textbox", { name: "媒体地址" }).fill(base + "/distribution/health-clip.mp4");
+  await page.getByRole("button", { name: "播放", exact: true }).click();
+  const failedPlayer = page.getByRole("region", { name: "媒体播放器" });
+  await failedPlayer.getByRole("button", { name: "查看诊断", exact: true }).click();
+  const playerDiagnosis = failedPlayer.getByRole("list", { name: "播放诊断", exact: true });
+  await playerDiagnosis.getByText("媒体读取 · 通过", { exact: true }).waitFor();
+  await playerDiagnosis.getByText("播放器 · 失败", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke.bind(bridge);
+    bridge.invoke = (command, args) => {
+      if (command !== "export_playback_diagnostics") return invoke(command, args);
+      window.exportedDiagnosis = args.requestId;
+      return Promise.resolve(true);
+    };
+  });
+  await failedPlayer.getByRole("button", { name: "导出诊断", exact: true }).click();
+  await failedPlayer.getByText("诊断文件已保存", { exact: true }).waitFor();
+  const exportedRequestId = await page.evaluate(() => window.exportedDiagnosis);
+  const savedDiagnosis = await dispatch({ action: "media.diagnosis", params: { requestId: exportedRequestId } });
+  assert(savedDiagnosis.ok);
+  assert.equal(savedDiagnosis.value.requestId, exportedRequestId);
+  assert.equal(savedDiagnosis.value.steps.at(-1).status, "failed");
+  report.passed.push("Source diagnosis leaves the player untested, real Chromium rejects a readable invalid MP4 at the player stage");
   report.passed.push("Group and individual scopes, atomic invalidation and undo, category and search exclusion, same-version reimport, successful recheck and explicit recovery");
 
   for (const plugin of await host("list", {})) await host("remove", { id: plugin.meta.id });

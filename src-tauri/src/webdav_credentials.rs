@@ -16,6 +16,7 @@ use zbus_secret_service_keyring_store::Store;
 
 const SERVICE: &str = "com.freelove.player";
 const ACCOUNT: &str = "webdav";
+const LIBRARY_ACCOUNT: &str = "webdav-library";
 
 #[derive(Deserialize, Serialize)]
 struct Connection {
@@ -67,6 +68,49 @@ pub(crate) fn load() -> Result<Value> {
 
 pub(crate) fn save(params: Value) -> Result<()> {
     write(ACCOUNT, params)
+}
+
+fn library_password() -> Result<Option<String>> {
+    match entry(LIBRARY_ACCOUNT).and_then(|entry| entry.get_password()) {
+        Ok(password) => Ok(Some(password)),
+        Err(Error::NoEntry) => Ok(None),
+        Err(_) => Err(storage_error()),
+    }
+}
+
+pub(crate) fn library_config() -> Result<Value> {
+    Ok(json!({"configured":!load()?.is_null(),"enabled":library_password()?.is_some()}))
+}
+
+pub(crate) fn configure_library(params: &Value) -> Result<Value> {
+    let enabled = params["enabled"].as_bool()
+        .ok_or_else(|| PluginError::invalid("片库同步开关无效"))?;
+    if enabled {
+        if load()?.is_null() {
+            return Err(PluginError::invalid("请先保存 WebDAV 连接"));
+        }
+        let password = params["backupPassword"].as_str().filter(|password| !password.is_empty())
+            .ok_or_else(|| PluginError::invalid("请输入片库同步密码"))?;
+        entry(LIBRARY_ACCOUNT).and_then(|entry| entry.set_password(password))
+            .map_err(|_| storage_error())?;
+    } else {
+        match entry(LIBRARY_ACCOUNT).and_then(|entry| entry.delete_credential()) {
+            Ok(()) | Err(Error::NoEntry) => (),
+            Err(_) => return Err(storage_error()),
+        }
+    }
+    library_config()
+}
+
+pub(crate) fn library_sync_params(automatic: bool) -> Result<Option<Value>> {
+    let Some(password) = library_password()? else {
+        return if automatic { Ok(None) } else { Err(PluginError::invalid("请先启用片库同步")) };
+    };
+    let connection = load()?;
+    if connection.is_null() {
+        return Err(PluginError::invalid("请先保存 WebDAV 连接"));
+    }
+    Ok(Some(json!({"direction":"merge","connection":connection,"backupPassword":password})))
 }
 
 #[cfg(all(test, target_os = "windows"))]

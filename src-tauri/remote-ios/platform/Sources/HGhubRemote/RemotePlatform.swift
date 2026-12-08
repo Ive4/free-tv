@@ -8,10 +8,32 @@ import UIKit
 private let serviceType = "_hghub-remote._tcp"
 private let keyName = "com.hghub.player.remote-install-p256"
 
+private final class DiagnosticExport: NSObject, UIDocumentPickerDelegate {
+    let invoke: Invoke
+    let clear: () -> Void
+
+    init(invoke: Invoke, clear: @escaping () -> Void) {
+        self.invoke = invoke
+        self.clear = clear
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        invoke.resolve(!urls.isEmpty)
+        clear()
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        invoke.resolve(false)
+        clear()
+    }
+}
+
 final class RemotePlatform: Plugin {
     private var discovery: TVDiscovery?
     private var scan: RemoteScanner?
     private let speech = RemoteSpeech()
+    private let background = BackgroundPlayback()
+    private var diagnosticExport: DiagnosticExport?
     private let identityLock = NSLock()
 
     private func dataDirectory() throws -> URL {
@@ -32,6 +54,44 @@ final class RemotePlatform: Plugin {
 
     @objc func deviceName(_ invoke: Invoke) {
         DispatchQueue.main.async { invoke.resolve(["name": UIDevice.current.name]) }
+    }
+
+    @objc func stageBackgroundPlayback(_ invoke: Invoke) {
+        do {
+            let args = try invoke.parseArgs(BackgroundPlaybackInput.self)
+            DispatchQueue.main.async {
+                self.background.stage(args)
+                invoke.resolve(nil as String?)
+            }
+        } catch { invoke.reject("后台播放参数无效") }
+    }
+
+    @objc func finishBackgroundPlayback(_ invoke: Invoke) {
+        do {
+            let key = try invoke.parseArgs(BackgroundPlaybackKey.self)
+            DispatchQueue.main.async {
+                invoke.resolve(self.background.finish(key))
+            }
+        } catch { invoke.reject("后台播放会话无效") }
+    }
+
+    @objc func exportPlaybackDiagnostics(_ invoke: Invoke) {
+        struct Arguments: Decodable { let path: String }
+        do {
+            let args = try invoke.parseArgs(Arguments.self)
+            DispatchQueue.main.async {
+                guard self.diagnosticExport == nil, let parent = Self.visibleController() else {
+                    invoke.reject("无法打开诊断文件保存窗口")
+                    return
+                }
+                let picker = UIDocumentPickerViewController(forExporting: [URL(fileURLWithPath: args.path)], asCopy: true)
+                let export = DiagnosticExport(invoke: invoke) { [weak self] in self?.diagnosticExport = nil }
+                self.diagnosticExport = export
+                picker.delegate = export
+                picker.modalPresentationStyle = .fullScreen
+                parent.present(picker, animated: true)
+            }
+        } catch { invoke.reject("诊断文件路径无效") }
     }
 
     @objc func discover(_ invoke: Invoke) {

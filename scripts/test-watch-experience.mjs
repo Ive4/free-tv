@@ -22,11 +22,6 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
           return {streams:[{url:${JSON.stringify(base)}+"/clip.mp4",format:"progressive",label:"原画"}]};}}};};`;
   const imported = await dispatch({ action: "import", params: { code } });
   assert(imported.ok, JSON.stringify(imported));
-  for (const [id,title,episodeId,playlistId] of [["film-3","往期节目","entry-direct",undefined],["film-4","分集记录","episode-2","main"]]) {
-    const pluginId="fixture.experience";
-    assert((await dispatch({action:"library.put",params:{pluginId,item:{id,title}}})).ok);
-    assert((await dispatch({action:"library.progress.set",params:{pluginId,mediaId:id,episodeId,playlistId,positionSec:2,durationSec:6}})).ok);
-  }
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   await page.evaluate(() => localStorage.setItem("hpp.preferences", JSON.stringify({ autoNext: false })));
@@ -78,8 +73,12 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await page.locator(".mode-full video").waitFor();
   assert.equal(await page.locator(".mode-full video").getAttribute("src"),previewUrl);
   await button(page,"返回").click();
-  for(const name of ["往期节目","分集记录"]){
-    await button(page,"继续观看 · "+name).click();
+  for (const [id,title,episodeId,playlistId] of [["film-3","往期节目","entry-direct",undefined],["film-4","分集记录","episode-2","main"]]) {
+    const pluginId="fixture.experience";
+    assert((await dispatch({action:"library.put",params:{pluginId,item:{id,title}}})).ok);
+    assert((await dispatch({action:"library.progress.set",params:{pluginId,mediaId:id,episodeId,playlistId,positionSec:2,durationSec:6}})).ok);
+    await page.evaluate(() => window.dispatchEvent(new Event("hpp.changed")));
+    await button(page,"继续观看 · "+title).click();
     await page.waitForFunction(()=>document.querySelector(".mode-full video")?.currentTime>=2);
     assert.equal(await page.locator("dialog[open]").count(),0,"history card resumes without a detail gate");
     await button(page,"返回").click();

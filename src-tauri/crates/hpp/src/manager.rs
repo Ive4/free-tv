@@ -122,17 +122,28 @@ pub struct PluginManager {
     mutation: tokio::sync::Mutex<()>,
     strict: Option<bool>,
     cooldown: Arc<Mutex<HashMap<String, Instant>>>,
-    distribution_network: Arc<Network>,
+    pub(crate) distribution_network: Arc<Network>,
     distribution: distribution::Distribution,
     sync: plugin_sync::PluginSync,
     updater: updater::Updater,
     pub(crate) playback_gate: tokio::sync::RwLock<()>,
     pub(crate) resolver_preferences: crate::resolver_preferences::ResolverPreferences,
     pub sessions: crate::media::MediaSessions,
+    pub(crate) diagnostics: crate::diagnostics::Diagnostics,
+    pub(crate) torrent_transfers: crate::media::torrent::TorrentTransfers,
     pub(crate) disk_cache: Arc<crate::disk_cache::DiskCache>,
+    pub(crate) downloads: crate::downloads::Downloads,
     pub library: crate::library::Library,
 }
 impl PluginManager {
+    pub async fn playback_diagnosis(&self, request_id: &str) -> Option<crate::PlaybackDiagnosis> {
+        if let Some(report) = self.diagnostics.get(request_id) {
+            return Some(report);
+        }
+        self.list().await.into_iter().filter_map(|plugin| plugin.source_check?.diagnosis)
+            .find(|report| report.request_id() == request_id)
+    }
+
     pub fn open(root: PathBuf) -> Result<Self> {
         Self::with_mode(root, None)
     }
@@ -192,10 +203,12 @@ impl PluginManager {
         let resolver_preferences = crate::resolver_preferences::ResolverPreferences::open(
             root.join("resolver-preferences.json"),
         )?;
+        let torrent_transfers = crate::media::torrent::TorrentTransfers::new(cache_dir.join("torrent"));
         let disk_cache = Arc::new(crate::disk_cache::DiskCache::open(&root, cache_dir)?);
         let distribution_network = Arc::new(Self::new_distribution_network(&root, strict, cooldown.clone())?);
         Ok(Self {
             media_capabilities: Default::default(),
+            downloads: crate::downloads::Downloads::open(root.join("downloads"))?,
             root,
             document_reader: None,
             web_login: None,
@@ -210,6 +223,8 @@ impl PluginManager {
             playback_gate: Default::default(),
             resolver_preferences,
             sessions: Default::default(),
+            diagnostics: Default::default(),
+            torrent_transfers,
             disk_cache,
             library,
         })
@@ -407,12 +422,22 @@ impl PluginManager {
             .map(|worker| worker.methods.as_slice())
             .or_else(|| self.cached_methods(p))
     }
+    pub(crate) fn supports_media_feature(&self, feature: &str) -> bool {
+        use crate::capabilities::MediaFormat;
+        let media = self.media_capabilities.lock().unwrap();
+        match feature {
+            "playback.torrent" => media.formats.contains(&MediaFormat::Progressive),
+            "format.dash" => media.formats.contains(&MediaFormat::Dash),
+            "subtitle.ass" => media.ass,
+            _ => false,
+        }
+    }
     fn requirements(&self, meta: &Meta) -> Result<()> {
         for r in &meta.requires {
             let supported = match r.r#type.as_str() {
                 "feature" if r.name == "webview" => self.web_login.is_some(),
                 "api" if r.name == "webview.open" => self.web_login.is_some(),
-                "feature" => r.name == "charset.legacy",
+                "feature" => r.name == "charset.legacy" || self.supports_media_feature(&r.name),
                 "api" => [
                     "http.fetch",
                     "storage.get",
@@ -1055,7 +1080,17 @@ impl PluginManager {
             .await
             .map(|v| v.json())
     }
+    pub(crate) fn torrent_route(&self, network: &Network) -> crate::media::torrent::TorrentRoute {
+        use crate::media::torrent::TorrentRoute;
+        if matches!(network.proxy_route(), crate::proxy::Route::Direct) {
+            TorrentRoute::Direct { strict: network.strict(), dht: self.strict.is_none() }
+        } else {
+            TorrentRoute::ProxyRequired
+        }
+    }
+
     pub async fn cancel(&self, request_id: &str) {
+        self.sessions.cancel_torrent_request(request_id);
         self.sessions.cancel_refresh_waiter(request_id);
         self.distribution.cancel(request_id);
         let list = self
@@ -1083,7 +1118,12 @@ impl PluginManager {
 
     pub(crate) async fn set_default_proxy(&self, options: &Value) -> Result<Value> {
         let _mutation = self.mutation.lock().await;
-        crate::proxy::save_options(options).await.map_err(PluginError::invalid)
+        let before = crate::proxy::get();
+        let next = crate::proxy::save_options(options).await.map_err(PluginError::invalid)?;
+        if next != before {
+            self.release_torrents();
+        }
+        Ok(next)
     }
 
     pub(crate) async fn set_proxy_mode(&self, id: &str, mode: crate::proxy::PluginMode) -> Result<PluginInfo> {
@@ -1093,9 +1133,15 @@ impl PluginManager {
         if entry.proxy_mode != mode {
             entry.proxy_mode = mode;
             self.commit_entries(BTreeMap::from([(id.to_owned(), entry)])).await?;
+            self.release_torrents();
         }
         let plugin = plugin.lock().await;
         Ok(self.info(&plugin))
+    }
+
+    pub fn release_torrents(&self) {
+        self.sessions.release_torrents();
+        self.downloads.cancel_torrents();
     }
     pub async fn settings_set(&self, id: &str, key: String, value: Value) -> Result<PluginInfo> {
         let _mutation = self.mutation.lock().await;

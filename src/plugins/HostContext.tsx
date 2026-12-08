@@ -4,6 +4,7 @@ import type { MediaItem } from "./protocol";
 import { clearMetadataCache } from './metadataCache';
 import { emptyUpdateState, pendingUpdates, tickPluginUpdates, type UpdateState } from "./updateClient";
 import { usePluginImport } from "./usePluginImport";
+import { librarySyncEvent, syncLibrary, type LibrarySyncUpdate } from "./LibrarySync";
 import { DEFAULT_SOURCE_CHECK_CONCURRENCY, DEFAULT_SOURCE_CHECK_TIMEOUT, MAX_SOURCE_CHECK_CONCURRENCY, MAX_SOURCE_CHECK_TIMEOUT, useSourceChecks } from "./useSourceChecks";
 
 export interface LocalProgress { pluginId: string; mediaId: string; playlistId?: string; episodeId: string; positionSec: number; durationSec?: number; at: number }
@@ -18,12 +19,12 @@ export interface LibraryEntry {
   trackingPlaylistId?: string;
   trackingUpdate?: { label: string; at: number };
 }
-export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; playbackFallback: boolean; autoNext: boolean; homeAutoPlay: boolean; sourceCheckConcurrency: number; sourceCheckTimeoutSec: number }
+export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; playbackFallback: boolean; backgroundPlayback: boolean; autoNext: boolean; homeAutoPlay: boolean; sourceCheckConcurrency: number; sourceCheckTimeoutSec: number }
 export type PluginListState =
   | { kind: "loading" }
   | { kind: "ready"; refreshError: string }
   | { kind: "failed"; error: string };
-const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], mature: false, playbackFallback: true, autoNext: true, homeAutoPlay: true, sourceCheckConcurrency: DEFAULT_SOURCE_CHECK_CONCURRENCY, sourceCheckTimeoutSec: DEFAULT_SOURCE_CHECK_TIMEOUT };
+const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], mature: false, playbackFallback: true, backgroundPlayback: false, autoNext: true, homeAutoPlay: true, sourceCheckConcurrency: DEFAULT_SOURCE_CHECK_CONCURRENCY, sourceCheckTimeoutSec: DEFAULT_SOURCE_CHECK_TIMEOUT };
 function readPreferences(): Preferences {
   try {
     const raw = JSON.parse(localStorage.getItem("hpp.preferences") || "{}"), p = { ...defaults };
@@ -34,7 +35,7 @@ function readPreferences(): Preferences {
       p.sourceCheckConcurrency = raw.sourceCheckConcurrency;
     if (Number.isInteger(raw.sourceCheckTimeoutSec) && raw.sourceCheckTimeoutSec >= 1 && raw.sourceCheckTimeoutSec <= MAX_SOURCE_CHECK_TIMEOUT)
       p.sourceCheckTimeoutSec = raw.sourceCheckTimeoutSec;
-    p.mature = raw.mature === true; p.playbackFallback = raw.playbackFallback !== false; p.autoNext = raw.autoNext !== false; p.homeAutoPlay = raw.homeAutoPlay !== false; return p;
+    p.mature = raw.mature === true; p.playbackFallback = raw.playbackFallback !== false; p.backgroundPlayback = raw.backgroundPlayback === true; p.autoNext = raw.autoNext !== false; p.homeAutoPlay = raw.homeAutoPlay !== false; return p;
   } catch { return defaults; }
 }
 const Ctx = createContext<{
@@ -85,6 +86,20 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
   }, []);
   useEffect(() => { try { localStorage.setItem("hpp.preferences", JSON.stringify(prefs)); } catch { setError("无法保存显示偏好"); } }, [prefs]);
   const refreshLibrary = useCallback(async () => { setLibrary(await pluginCommand<LibraryEntry[]>("library.list")); }, []);
+  useEffect(() => {
+    const online = () => void syncLibrary(true);
+    const updated = (event: Event) => {
+      if ("lastSuccessAt" in (event as CustomEvent<LibrarySyncUpdate>).detail) {
+        void refreshLibrary().catch(cause => setError(pluginError(cause)));
+      }
+    };
+    window.addEventListener("online", online);
+    window.addEventListener(librarySyncEvent, updated);
+    return () => {
+      window.removeEventListener("online", online);
+      window.removeEventListener(librarySyncEvent, updated);
+    };
+  }, [refreshLibrary]);
   const listGeneration = useRef(0);
   const reload = useCallback(async () => {
     const generation = ++listGeneration.current;

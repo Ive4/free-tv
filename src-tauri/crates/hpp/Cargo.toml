@@ -42,6 +42,11 @@ flate2 = "1"
 httpdate = "1"
 axum = "0.7"
 regex = "1"
+tempfile = "3"
+wt-core = { path = "../../vendor/torrent-player/engine-rs/crates/wt-core" }
+wt-discovery = { path = "../../vendor/torrent-player/engine-rs/crates/wt-discovery" }
+wt-meta = { path = "../../vendor/torrent-player/engine-rs/crates/wt-meta" }
+wt-storage = { path = "../../vendor/torrent-player/engine-rs/crates/wt-storage" }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "android"))'.dependencies]
 meow-common = { git = "https://github.com/Ive4/meow-rs.git", rev = "898daaf6126e31b19cfba7e63245291870e5c2b3", optional = true }
@@ -58,8 +63,6 @@ ndk-context = "0.1"
 [target.'cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))'.dependencies]
 rquickjs = { version = "0.12.2", features = ["bindgen"] }
 
-[dev-dependencies]
-tempfile = "3"
 
 [patch.crates-io]
 rquickjs-sys = { path = "../../vendor/rquickjs-sys" }

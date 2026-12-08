@@ -43,8 +43,12 @@ pub fn window_remember_set(app: tauri::AppHandle, remember: bool) -> Result<bool
     }
 }
 #[tauri::command]
-pub fn security_set(strict: bool) -> Result<bool, String> {
+pub fn security_set(strict: bool, host: tauri::State<'_, crate::plugins::PluginHost>) -> Result<bool, String> {
+    let previous = crate::network_policy::strict_security();
     crate::network_policy::set_strict_security(strict)?;
+    if strict != previous {
+        host.release_torrents();
+    }
     Ok(crate::network_policy::strict_security())
 }
 #[tauri::command]
@@ -60,7 +64,11 @@ pub fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn open_external_media(app: tauri::AppHandle, url: String) -> Result<(), String> {
-    hghub_hpp::model::url(&url, true, true).map_err(|e| e.message)?;
-    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+pub fn open_external_media(app: tauri::AppHandle, url: String, expires_at: Option<u64>) -> Result<(), String> {
+    hghub_hpp::model::external_playback_url(&url).map_err(|e| e.message)?;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+    if expires_at.is_some_and(|expiration| i128::from(expiration) <= now) {
+        return Err("外部地址已过期，请刷新播放".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|error| error.to_string())
 }

@@ -5,6 +5,7 @@ import { pluginCommand, pluginError } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import { useAssetUrls } from "./MediaCards";
 import { syncTracking } from "./tracking";
+import LibrarySyncControls from "./LibrarySync";
 import type { MediaDetail } from "./protocol";
 import { Button, SegmentedControl } from "../components/ui";
 import { PhoneRemotePanel } from "../remote/PhoneRemote";
@@ -155,6 +156,7 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
     onChange={setKind}/>;
   return <div className={"hpp-page hpp-library-page refined-page discovery-page"+(isMobile?" refined-mobile":"")}><header className="hpp-header">
     <h1>我的</h1>
+    <div className="hpp-header-tools"><Button onClick={() => app.push({kind:"downloads"})}>离线下载</Button></div>
     {kind === "tv" && <div className="hpp-header-tools">
       <Button className="library-device-button" onClick={openSmart}><ISparkF size={16}/>智能服务</Button>
     </div>}
@@ -171,6 +173,7 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
     {kind === "tv" ? <PhoneRemotePanel active={active} openSmart={openSmart}/> : <>
     <div className="library-workspace">
       {!isMobile && tabs}
+      <LibrarySyncControls active={active}/>
       <div className="library-control-bar">
         <div className="library-search hg-search-bar" role="search" aria-label="筛选片库">
           <div className="library-search-field">

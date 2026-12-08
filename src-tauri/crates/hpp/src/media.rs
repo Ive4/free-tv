@@ -1,5 +1,6 @@
 //! Loopback transport. Every resource retains its provider and request environment.
 use crate::{
+    diagnostics::{PlaybackDiagnosis, Stage},
     disk_cache::Kind as CacheKind,
     network::{self, Network},
     store::now,
@@ -15,12 +16,12 @@ use axum::{
 };
 use base64::Engine;
 use futures_util::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, Weak,
     },
     time::Duration,
@@ -34,10 +35,20 @@ static IMAGE_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
     once_cell::sync::Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
 mod preload;
 mod disk;
+mod export;
 mod playlists;
 mod probe;
 mod refresh;
 mod subtitles;
+pub mod torrent;
+mod torrent_open;
+mod input;
+mod dash;
+use torrent_open::TorrentContext;
+pub(crate) use export::{ArchiveFile, DownloadMedia, DownloadSource, DownloadTrackSelection};
+pub(crate) use preload::content_range;
+pub(crate) use dash::offline_mpd;
+pub(crate) use playlists::parse as parse_hls;
 #[derive(Default)]
 pub struct MediaSessions {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
@@ -48,6 +59,7 @@ pub struct MediaSessions {
     refreshing: Mutex<HashMap<String, tokio::sync::watch::Sender<Option<Result<PreparedMedia>>>>>,
     refresh_waiters: Mutex<HashMap<String, CancellationToken>>,
     playlists: playlists::Cache,
+    torrent_requests: torrent_open::TorrentRequests,
 }
 struct Foreground(Arc<AtomicUsize>);
 impl Drop for Foreground {
@@ -60,9 +72,12 @@ struct Session {
     refresh_input: Option<refresh::Input>,
     prepared: Mutex<Option<PreparedMedia>>,
     playback: AtomicBool,
+    // The low bit records playback activity. Higher bits order asynchronous transfers.
+    background: AtomicU64,
     providers: BTreeMap<String, (Arc<Network>, String)>,
     cancel: CancellationToken,
     resources: Mutex<Vec<Resource>>,
+    local_media: Option<torrent::LocalMedia>,
     expires_at: Option<u64>,
     cache: preload::Cache,
     egress: Mutex<BTreeMap<(String, String), network::Egress>>,
@@ -79,6 +94,7 @@ struct Resource {
     disk_cache: Option<CacheKind>,
     public_lineage: bool,
     proxy_hint: Option<bool>,
+    dash_template: Option<dash::Template>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,13 +108,15 @@ pub struct PreparedMedia {
     /// Display-only choices; never expose provider URLs, headers or transform keys.
     pub choices: Value,
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct PlaybackSelection {
     pub stream_index: usize,
     pub resolver_id: Option<String>,
     pub resolver_host: Option<String>,
     pub resolver_servers: BTreeMap<String, String>,
     pub resolver_stream_index: usize,
+    pub allow_torrent: bool,
+    pub allow_external: bool,
 }
 fn stream_choices(playback: &Value) -> Value {
     json!(playback["streams"]
@@ -119,21 +137,51 @@ fn stream_choices(playback: &Value) -> Value {
         })
         .collect::<Vec<_>>())
 }
-fn filter_external_streams(playback: &mut Value) -> Result<()> {
+fn order_supported_streams(playback: &mut Value) -> Result<()> {
     let streams = playback["streams"].as_array_mut().unwrap();
-    streams.retain(|stream| stream["kind"] != "external");
+    streams.retain(|stream| stream["kind"] != "external"
+        || stream["url"].as_str().is_some_and(|raw| crate::model::external_playback_url(raw).is_ok()));
+    streams.sort_by_key(|stream| match stream["kind"].as_str() {
+        Some("external") => 2,
+        Some("torrent") => 1,
+        _ => 0,
+    });
     if streams.is_empty() {
         return Err(PluginError::new("UNSUPPORTED", "暂不支持外部播放流"));
     }
     Ok(())
 }
 impl MediaSessions {
+    fn insert_session(&self, id: String, session: Session) -> Result<()> {
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.len() >= 64 {
+            return Err(PluginError::new("RATE_LIMITED", "媒体会话数量超限，请关闭闲置播放"));
+        }
+        sessions.insert(id, Arc::new(session));
+        Ok(())
+    }
+
     pub fn has_playback(&self) -> bool {
         self.sessions
             .lock()
             .unwrap()
             .values()
-            .any(|s| !s.cancel.is_cancelled() && s.playback.load(Ordering::Acquire))
+            .any(|s| !s.cancel.is_cancelled() &&
+                (s.playback.load(Ordering::Acquire) || s.background.load(Ordering::Acquire) & 1 == 1))
+    }
+    pub fn prepared_session(&self, id: &str, version: u64) -> Result<PreparedMedia> {
+        let all = self.sessions.lock().unwrap();
+        let session = all.get(id).filter(|session| {
+            session.version == version && !session.cancel.is_cancelled()
+        }).ok_or_else(|| PluginError::cancelled())?;
+        let prepared = session.prepared.lock().unwrap().clone()
+            .ok_or_else(|| PluginError::invalid("会话没有可播放媒体"))?;
+        Ok(prepared)
+    }
+    pub fn background_activity(&self, id: &str, version: u64, stamp: u64, playing: bool) {
+        if let Some(session) = self.sessions.lock().unwrap().get(id).filter(|session| session.version == version) {
+            session.background.fetch_max((stamp << 1) | u64::from(playing), Ordering::AcqRel);
+        }
     }
     pub fn activity(&self, id: &str, playing: bool, version: Option<u64>) -> Result<()> {
         let all = self.sessions.lock().unwrap();
@@ -144,6 +192,21 @@ impl MediaSessions {
             session.playback.store(playing, Ordering::Release);
         }
         Ok(())
+    }
+    pub fn release_torrents(&self) {
+        self.torrent_requests.cancel_all();
+        self.sessions.lock().unwrap().retain(|_, session| {
+            if matches!(session.local_media, Some(torrent::LocalMedia::Torrent { .. })) {
+                session.cancel.cancel();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    pub(crate) fn cancel_torrent_request(&self, id: &str) {
+        self.torrent_requests.cancel(id);
     }
     pub fn cancel_preload(&self, id: &str) {
         if let Some(s) = self.sessions.lock().unwrap().get(id) {
@@ -209,14 +272,15 @@ impl Drop for MediaSessions {
 impl Session {
     fn register(&self, resource: Resource) -> Result<usize> {
         let mut all = self.resources.lock().unwrap();
+        let offset = usize::from(self.local_media.is_some());
         if let Some(i) = all.iter().position(|r| r == &resource) {
-            return Ok(i);
+            return Ok(i + offset);
         }
         if all.len() >= 50_000 {
             return Err(PluginError::invalid("媒体会话资源数量超限"));
         }
         all.push(resource);
-        Ok(all.len() - 1)
+        Ok(all.len() - 1 + offset)
     }
 }
 #[cfg(test)]
@@ -287,6 +351,7 @@ fn resource(provider: &str, stream: &Value, headers: Value, kind: &str) -> Resul
         disk_cache: None,
         public_lineage: true,
         proxy_hint: None,
+        dash_template: None,
     })
 }
 fn matches(pattern: &str, value: &str) -> bool {
@@ -311,6 +376,164 @@ fn matches(pattern: &str, value: &str) -> bool {
     }
 }
 impl PluginManager {
+    pub async fn register_torrent_file(
+        self: &Arc<Self>,
+        transfer: torrent::TorrentTransfer,
+        file_index: u32,
+    ) -> Result<PreparedMedia> {
+        self.register_torrent_context(transfer, file_index, None).await
+    }
+
+    async fn register_torrent_context(
+        self: &Arc<Self>,
+        transfer: torrent::TorrentTransfer,
+        file_index: u32,
+        context: Option<TorrentContext>,
+    ) -> Result<PreparedMedia> {
+        let file = transfer.files().into_iter().find(|file| file.index == file_index)
+            .ok_or_else(|| PluginError::new("NOT_FOUND", "所选文件不能在播放器打开"))?;
+        let context = context.unwrap_or_else(|| TorrentContext::local(json!({})));
+        let mut context = context;
+        if context.provider == torrent_open::LOCAL_PROVIDER {
+            context.playback["local"] = json!({"id":transfer.file_identity(file_index),"title":file.name});
+        }
+        context.playback["downloadable"] = json!(true);
+        self.register_local_media(torrent::LocalMedia::Torrent { transfer, file }, context).await
+    }
+
+    async fn register_local_media(self: &Arc<Self>, media: torrent::LocalMedia, context: TorrentContext) -> Result<PreparedMedia> {
+        let base = MediaSessions::start(self).await?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let TorrentContext { provider, providers, mut playback, choices, subtitles, audio_tracks } = context;
+        let expires_at = playback["expiresAt"].as_u64();
+        let format = match &media {
+            torrent::LocalMedia::Archive(archive) => archive.format.clone(),
+            _ => "progressive".into(),
+        };
+        let session = Session {
+            version: 0,
+            refresh_input: None,
+            prepared: Mutex::new(None),
+            playback: AtomicBool::new(true),
+            background: AtomicU64::new(0),
+            providers,
+            cancel: CancellationToken::new(),
+            resources: Mutex::new(Vec::new()),
+            local_media: Some(media),
+            expires_at,
+            cache: preload::Cache::default(),
+            egress: Mutex::new(BTreeMap::new()),
+        };
+        if matches!(session.local_media, Some(torrent::LocalMedia::Archive(_))) {
+            for field in ["subtitles", "audioTracks"] {
+                if let Some(tracks) = playback.get_mut(field).and_then(Value::as_array_mut) {
+                    for track in tracks {
+                        let slot = track["url"].as_str().unwrap();
+                        track["url"] = json!(format!("{base}/hpp/{id}/{slot}?v=0"));
+                    }
+                }
+            }
+        } else {
+            self.register_subtitles(&session, &base, &id, &provider, &mut playback, subtitles).await?;
+            self.register_audio_tracks(&session, &base, &id, &provider, &mut playback, audio_tracks).await?;
+        }
+        let prepared = PreparedMedia {
+            version: 0,
+            session_id: id.clone(),
+            url: format!("{base}/hpp/{id}/0?v=0"),
+            format,
+            provider_id: provider,
+            playback,
+            choices,
+        };
+        *session.prepared.lock().unwrap() = Some(prepared.clone());
+        self.sessions.insert_session(id, session)?;
+        Ok(prepared)
+    }
+
+    async fn register_subtitles(
+        &self,
+        session: &Session,
+        base: &str,
+        id: &str,
+        provider: &str,
+        playback: &mut Value,
+        mut subtitle_providers: Vec<(String, Value)>,
+    ) -> Result<()> {
+        if !self.supports_media_feature("subtitle.ass") {
+            subtitle_providers.retain(|(_, track)| track["format"] != "ass");
+        }
+        let mut subtitles = vec![];
+        let mut identities = HashMap::new();
+        let default_track = subtitle_providers
+            .iter()
+            .position(|(owner, track)| {
+                owner == provider && track["default"] == true
+            })
+            .or_else(|| {
+                subtitle_providers
+                    .iter()
+                    .position(|(_, track)| track["default"] == true)
+            });
+        for (track_index, (owner, mut track)) in subtitle_providers.into_iter().enumerate() {
+            let address = url::Url::parse(track["url"].as_str().unwrap()).unwrap();
+            let identity = json!([owner, address.path(), track["format"], track["language"], track["label"]]).to_string();
+            let occurrence = identities.entry(identity.clone()).or_insert(0);
+            track["id"] = json!(crate::disk_cache::digest(&format!("{identity}:{occurrence}")));
+            *occurrence += 1;
+            let mut subtitle = resource(
+                &owner,
+                &track,
+                effective_headers(&self.meta(&owner).await?, &track["headers"])?,
+                "subtitle",
+            )?;
+            if session.expires_at.is_none() { subtitle.disk_cache = Some(CacheKind::Subtitles); }
+            let index = session.register(subtitle)?;
+            track["url"] = json!(format!("{base}/hpp/{id}/{index}?v={}", session.version));
+            if track["format"] == "srt" {
+                track["format"] = json!("vtt");
+            }
+            if track.get("default").is_some() {
+                track["default"] = json!(default_track == Some(track_index));
+            }
+            if let Some(o) = track.as_object_mut() {
+                o.remove("headers");
+            }
+            subtitles.push(track);
+        }
+        playback["subtitles"] = json!(subtitles);
+        Ok(())
+    }
+
+    async fn register_audio_tracks(
+        &self,
+        session: &Session,
+        base: &str,
+        session_id: &str,
+        provider: &str,
+        playback: &mut Value,
+        tracks: Vec<(String, Value)>,
+    ) -> Result<()> {
+        let default = tracks.iter().position(|(owner, track)| owner == provider && track["default"] == true)
+            .or_else(|| tracks.iter().position(|(_, track)| track["default"] == true));
+        let mut prepared = Vec::with_capacity(tracks.len());
+        for (position, (owner, mut track)) in tracks.into_iter().enumerate() {
+            let kind = if track["format"] == "hls" { "playlist" } else { "media" };
+            let headers = effective_headers(&self.meta(&owner).await?, &track["headers"])?;
+            let index = session.register(resource(&owner, &track, headers, kind)?)?;
+            let track_id = track["id"].as_str().unwrap();
+            track["id"] = json!(format!("{owner}:{track_id}"));
+            track["url"] = json!(format!("{base}/hpp/{session_id}/{index}?v={}", session.version));
+            track["default"] = json!(default == Some(position));
+            track.as_object_mut().unwrap().remove("headers");
+            prepared.push(track);
+        }
+        if !prepared.is_empty() {
+            playback["audioTracks"] = json!(prepared);
+        }
+        Ok(())
+    }
+
     pub async fn prepare_assets(
         self: &Arc<Self>,
         plugin_id: &str,
@@ -335,9 +558,11 @@ impl PluginManager {
                 refresh_input: None,
                 prepared: Mutex::new(None),
                 playback: AtomicBool::new(false),
+                background: AtomicU64::new(0),
                 providers: BTreeMap::from([(plugin_id.into(), (network, revision))]),
                 cancel: CancellationToken::new(),
                 resources: Mutex::new(vec![]),
+                local_media: None,
                 expires_at: None,
                 egress: Default::default(),
                 cache: Default::default(),
@@ -417,6 +642,45 @@ impl PluginManager {
         selection: PlaybackSelection,
         request_id: String,
     ) -> Result<PreparedMedia> {
+        let mut diagnosis = PlaybackDiagnosis::new(&request_id);
+        let report_failure = params["reason"] != "preload";
+        let mut result = self.prepare_diagnosed(plugin_id, method, params, selection, &request_id, &mut diagnosis).await;
+        match &mut result {
+            Ok(media) => self.diagnostics.save(diagnosis, Some(media)),
+            Err(error) if report_failure && error.code != "CANCELLED" => {
+                error.diagnosis_id = Some(request_id);
+                self.diagnostics.save(diagnosis, None);
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    pub(crate) async fn prepare_diagnosed(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        method: &str,
+        params: Value,
+        selection: PlaybackSelection,
+        request_id: &str,
+        diagnosis: &mut PlaybackDiagnosis,
+    ) -> Result<PreparedMedia> {
+        let result = self.prepare_selected(plugin_id, method, params, selection, request_id, diagnosis).await;
+        if let Err(error) = &result {
+            diagnosis.fail_preparation(error);
+        }
+        result
+    }
+
+    async fn prepare_selected(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        method: &str,
+        params: Value,
+        selection: PlaybackSelection,
+        request_id: &str,
+        diagnosis: &mut PlaybackDiagnosis,
+    ) -> Result<PreparedMedia> {
         let _playback = self.playback_gate.read().await;
         if !matches!(
             method,
@@ -432,6 +696,9 @@ impl PluginManager {
             } else {
                 method
             });
+        let allow_torrent = selection.allow_torrent && method == "media.resolvePlayback" && params["reason"] == "play";
+        let mut opening = allow_torrent.then(|| self.sessions.torrent_requests.begin(request_id)).transpose()?;
+        let budget = if allow_torrent { budget + Duration::from_secs(50) } else { budget };
         let result = tokio::time::timeout(
             budget,
             self.prepare_inner(
@@ -439,13 +706,16 @@ impl PluginManager {
                 method,
                 params,
                 selection,
-                request_id.clone(),
+                request_id.to_owned(),
                 None,
+                diagnosis,
             ),
         )
         .await;
         if result.is_err() {
-            self.cancel(&request_id).await;
+            self.cancel(request_id).await;
+        } else if let (Some(opening), Ok(Err(error))) = (&mut opening, &result) {
+            opening.keep = error.playback_choices.as_ref().is_some_and(|choices| choices["torrentFiles"].is_object());
         }
         result.unwrap_or_else(|_| Err(PluginError::timeout()))
     }
@@ -457,6 +727,7 @@ impl PluginManager {
         selection: PlaybackSelection,
         request_id: String,
         replacement: Option<(String, Arc<Session>)>,
+        diagnosis: &mut PlaybackDiagnosis,
     ) -> Result<PreparedMedia> {
         let mut refresh_input = refresh::Input {
             plugin_id: plugin_id.into(),
@@ -485,6 +756,7 @@ impl PluginManager {
                 request_id.clone(),
             )
             .await?;
+        diagnosis.pass(Stage::Plugin, "插件已返回播放数据");
         if method == "articles.getDetail" {
             // Article metadata never becomes media-session transport configuration.
             playback = crate::model::playback(
@@ -493,7 +765,7 @@ impl PluginManager {
                 false,
             )?;
         }
-        filter_external_streams(&mut playback)?;
+        order_supported_streams(&mut playback)?;
         let mut selected = playback["streams"]
             .get(selection.stream_index)
             .cloned()
@@ -510,6 +782,9 @@ impl PluginManager {
             .unwrap_or_default()
             .into_iter()
             .map(|s| (provider.clone(), s))
+            .collect::<Vec<_>>();
+        let mut audio_tracks = playback["audioTracks"].as_array().into_iter().flatten()
+            .map(|track| (provider.clone(), track.clone()))
             .collect::<Vec<_>>();
         if selected["kind"] == "page" {
             let url = selected["url"].as_str().unwrap();
@@ -594,13 +869,13 @@ impl PluginManager {
                 resolver_params["serverId"] = json!(server);
             }
             let mut resolved = self
-                .call(&provider, "resolver.resolve", resolver_params, request_id)
+                .call(&provider, "resolver.resolve", resolver_params, request_id.clone())
                 .await
                 .map_err(|mut e| {
                     e.playback_choices = Some(choices.clone());
                     e
                 })?;
-            filter_external_streams(&mut resolved)?;
+            order_supported_streams(&mut resolved)?;
             selected = resolved["streams"]
                 .get(selection.resolver_stream_index)
                 .cloned()
@@ -618,6 +893,10 @@ impl PluginManager {
                     .into_iter()
                     .map(|s| (provider.clone(), s)),
             );
+            audio_tracks.extend(
+                resolved["audioTracks"].as_array().into_iter().flatten()
+                    .map(|track| (provider.clone(), track.clone())),
+            );
             for key in ["durationSec", "resumeSec", "skip"] {
                 if let Some(v) = resolved.get(key) {
                     playback[key] = v.clone();
@@ -632,12 +911,39 @@ impl PluginManager {
             .min());
             playback["streams"] = resolved["streams"].clone();
         }
+        if selected["kind"] == "external" {
+            let mut error = PluginError::new("INTERACTION_REQUIRED", "请选择外部线路并确认打开");
+            if selection.allow_external && params["reason"] == "play" {
+                if playback["expiresAt"].as_u64().is_some_and(|time| time <= now()) {
+                    return Err(PluginError::new("AUTH_EXPIRED", "外部地址已过期，请刷新播放"));
+                }
+                choices["external"] = json!({
+                    "url":selected["url"],
+                    "app":selected["external"]["app"],
+                    "mime":selected["external"]["mime"],
+                    "expiresAt":playback["expiresAt"],
+                });
+            }
+            error.playback_choices = Some(choices);
+            return Err(error);
+        }
+        if selected["kind"] == "torrent" {
+            diagnosis.pass(Stage::Resolve, "已选择 BT 线路");
+            return self.prepare_torrent(&request_id, &selected, TorrentContext {
+                provider, providers, playback, choices, subtitles: subtitle_providers, audio_tracks,
+            }).await;
+        }
         let format = selected["format"].as_str().unwrap_or("").to_string();
-        if !matches!(format.as_str(), "hls" | "progressive") {
+        if !matches!(format.as_str(), "hls" | "progressive" | "dash") {
             let mut e = PluginError::new("UNSUPPORTED", "当前播放器尚不支持该媒体格式");
             e.playback_choices = Some(choices);
             return Err(e);
         }
+        diagnosis.pass(Stage::Resolve, if choices["resolver"].is_object() {
+            "解析器已返回媒体"
+        } else {
+            "已选择直连媒体"
+        });
         if format == "progressive"
             && selected["transforms"]
                 .as_object()
@@ -667,9 +973,11 @@ impl PluginManager {
             refresh_input: Some(refresh_input),
             prepared: Mutex::new(None),
             playback: AtomicBool::new(params["reason"] != "preload"),
+            background: AtomicU64::new(0),
             providers,
             cancel: CancellationToken::new(),
             resources: Mutex::new(vec![]),
+            local_media: None,
             expires_at: playback["expiresAt"].as_u64(),
             egress: Default::default(),
             cache: Default::default(),
@@ -678,7 +986,7 @@ impl PluginManager {
             &provider,
             &selected,
             effective_headers(&self.meta(&provider).await?, &selected["headers"])?,
-            if format == "hls" { "playlist" } else { "media" },
+            match format.as_str() { "hls" => "playlist", "dash" => "dash", _ => "media" },
         )?;
         if format == "progressive" && method == "media.resolvePlayback" && session.expires_at.is_none() && selected["live"] != true {
             primary.disk_cache = Some(CacheKind::Video);
@@ -687,42 +995,9 @@ impl PluginManager {
         let id = replacement
             .as_ref()
             .map_or_else(|| uuid::Uuid::new_v4().to_string(), |(id, _)| id.clone());
-        let mut subtitles = vec![];
-        let default_track = subtitle_providers
-            .iter()
-            .position(|(owner, track)| {
-                owner == &provider && track["format"] != "ass" && track["default"] == true
-            })
-            .or_else(|| {
-                subtitle_providers
-                    .iter()
-                    .position(|(_, track)| track["format"] != "ass" && track["default"] == true)
-            });
-        for (track_index, (owner, mut track)) in subtitle_providers.into_iter().enumerate() {
-            if track["format"] == "ass" {
-                continue;
-            }
-            let mut subtitle = resource(
-                &owner,
-                &track,
-                effective_headers(&self.meta(&owner).await?, &track["headers"])?,
-                "subtitle",
-            )?;
-            if session.expires_at.is_none() { subtitle.disk_cache = Some(CacheKind::Video); }
-            let index = session.register(subtitle)?;
-            track["url"] = json!(format!("{base}/hpp/{id}/{index}?v={}", session.version));
-            if track["format"] == "srt" {
-                track["format"] = json!("vtt");
-            }
-            if track.get("default").is_some() {
-                track["default"] = json!(default_track == Some(track_index));
-            }
-            if let Some(o) = track.as_object_mut() {
-                o.remove("headers");
-            }
-            subtitles.push(track);
-        }
-        playback["subtitles"] = json!(subtitles);
+        self.register_subtitles(&session, &base, &id, &provider, &mut playback, subtitle_providers).await?;
+        self.register_audio_tracks(&session, &base, &id, &provider, &mut playback, audio_tracks).await?;
+        playback["downloadable"] = json!(method == "media.resolvePlayback" && selected["live"] != true);
         playback.as_object_mut().unwrap().remove("streams");
         let mut all = self.sessions.sessions.lock().unwrap();
         if replacement.is_none() && all.len() >= 64 {
@@ -786,8 +1061,10 @@ async fn serve_resource(
     method: Method,
     headers: HeaderMap,
 ) -> Response<Body> {
+    let manager = weak.upgrade();
+    let mut observed_session = None;
     let result = async {
-        let manager = weak.upgrade().ok_or_else(PluginError::cancelled)?;
+        let manager = manager.as_ref().ok_or_else(PluginError::cancelled)?;
         let session = manager
             .sessions
             .sessions
@@ -801,6 +1078,7 @@ async fn serve_resource(
         }
         let version = query.get("v").map(|v| v.parse::<u64>()).transpose().map_err(|_| PluginError::invalid("媒体版本无效"))?.unwrap_or(0);
         if version != session.version { return Err(PluginError::cancelled()); }
+        observed_session = (method == Method::GET).then(|| session.clone());
         let pending = manager.sessions.refreshing.lock().unwrap().get(&id).map(|task| task.subscribe());
         if let Some(mut pending) = pending {
             loop {
@@ -815,7 +1093,7 @@ async fn serve_resource(
             }
         }
         for (owner, (_, revision)) in &session.providers {
-            if !manager.revision(owner).await.is_ok_and(|v| v == *revision) {
+            if !revision.is_empty() && !manager.revision(owner).await.is_ok_and(|v| v == *revision) {
                 return Err(PluginError::cancelled());
             }
         }
@@ -825,13 +1103,39 @@ async fn serve_resource(
                 "播放地址已过期，请刷新播放",
             ));
         }
-        let resource = session
+        let local = match session.local_media.as_ref() {
+            Some(torrent::LocalMedia::Archive(archive)) => Some(torrent::LocalMedia::File(archive.open(index)?)),
+            Some(media) if index == 0 => Some(media.clone()),
+            _ => None,
+        };
+        if let Some(media) = local {
+            manager.sessions.foreground.fetch_add(1, Ordering::AcqRel);
+            let foreground = Foreground(manager.sessions.foreground.clone());
+            let permit = tokio::select! {
+                _ = session.cancel.cancelled() => return Err(PluginError::cancelled()),
+                value = MEDIA_TRANSFERS.clone().acquire_owned() => value.map_err(|_| PluginError::cancelled())?,
+            };
+            let response = media.response(method, &headers, session.cancel.clone(), permit);
+            let (parts, body) = response.into_parts();
+            let stream = body.into_data_stream().map(move |chunk| {
+                let _keep = &foreground;
+                chunk
+            });
+            return Ok(Response::from_parts(parts, Body::from_stream(stream)));
+        }
+        let mut resource = session
             .resources
             .lock()
             .unwrap()
-            .get(index)
+            .get(index - usize::from(session.local_media.is_some()))
             .cloned()
             .ok_or_else(|| PluginError::new("NOT_FOUND", "媒体资源不存在"))?;
+        if matches!(resource.kind.as_str(), "image" | "subtitle" | "audio") {
+            observed_session = None;
+        }
+        if let Some(template) = resource.dash_template.take() {
+            resource.url = template.resolve(&resource.url, &query)?;
+        }
         let (gate, foreground) = if resource.kind == "image" {
             (&*IMAGE_TRANSFERS, None)
         } else {
@@ -847,7 +1151,7 @@ async fn serve_resource(
             _ = session.cancel.cancelled() => return Err(PluginError::cancelled()),
             value = gate.clone().acquire_owned() => value.map_err(|_| PluginError::cancelled())?,
         };
-        let response = proxy(&manager, &session, &id, resource, method, headers).await?;
+        let response = proxy(manager, &session, &id, resource, method, headers).await?;
         let (parts, body) = response.into_parts();
         // Keep the permit for the streamed body, not only until response headers.
         let stream = body.into_data_stream().map(move |chunk| {
@@ -857,6 +1161,42 @@ async fn serve_resource(
         Ok(Response::from_parts(parts, Body::from_stream(stream)))
     }
     .await;
+    let result = match (manager, observed_session, result) {
+        (Some(manager), Some(session), Ok(response)) if !session.cancel.is_cancelled() => {
+            let version = session.version;
+            let status = response.status();
+            if !status.is_success() {
+                let mut error = PluginError::new("UPSTREAM_ERROR", "媒体请求失败");
+                error.details = Some(json!({"status": status.as_u16()}));
+                manager.diagnostics.observe_read(&id, version, Err(error));
+                return cors(response);
+            }
+            let (parts, body) = response.into_parts();
+            let mut received = false;
+            let cancel = session.cancel.clone();
+            let manager = Arc::downgrade(&manager);
+            let stream = body.into_data_stream().map(move |chunk| {
+                if let Some(manager) = manager.upgrade().filter(|_| !cancel.is_cancelled()) {
+                    match &chunk {
+                        Ok(bytes) if !received && !bytes.is_empty() => {
+                            received = true;
+                            manager.diagnostics.observe_read(&id, version, Ok(()));
+                        }
+                        Err(_) => manager.diagnostics.observe_read(&id, version,
+                            Err(PluginError::new("NETWORK", "媒体读取中断"))),
+                        Ok(_) => {}
+                    }
+                }
+                chunk
+            });
+            Ok(Response::from_parts(parts, Body::from_stream(stream)))
+        }
+        (Some(manager), Some(session), Err(error)) if !session.cancel.is_cancelled() => {
+            manager.diagnostics.observe_read(&id, session.version, Err(error.clone()));
+            Err(error)
+        }
+        (_, _, result) => result,
+    };
     cors(result.unwrap_or_else(|e| {
         Response::builder()
             .status(match e.code.as_str() {
@@ -915,7 +1255,7 @@ async fn proxy_upstream(
     let network = &session.providers[&r.provider].0;
     let transform = r.transforms.get(&r.kind).filter(|v| !v.is_null());
     let buffered =
-        r.kind == "playlist" || r.subtitle_format.as_deref() == Some("srt") || transform.is_some();
+        matches!(r.kind.as_str(), "playlist" | "dash") || matches!(r.subtitle_format.as_deref(), Some("srt" | "ass")) || transform.is_some();
     let mut headers = network::headers(&r.headers)?;
     if origin(&r.url)? != r.credential_origin {
         headers.remove("authorization");
@@ -968,7 +1308,7 @@ async fn proxy_upstream(
             }
         }
     }
-    if r.kind == "playlist" && status.is_success() {
+    if matches!(r.kind.as_str(), "playlist" | "dash") && status.is_success() {
         r.proxy_hint = egress.map(|egress| egress.via_proxy).or(r.proxy_hint);
     }
     if buffered && !status.is_success() {
@@ -978,7 +1318,7 @@ async fn proxy_upstream(
             .unwrap());
     }
     if !buffered {
-        let mut response = Response::builder().status(status);
+        let mut response = Response::builder().status(status).extension(final_url);
         for k in [
             "content-type",
             "content-length",
@@ -1060,9 +1400,17 @@ async fn proxy_upstream(
         data = playlists::rewrite(manager, session, id, &r, text, &final_url, false)?;
         content_type = "application/vnd.apple.mpegurl".into();
     }
+    if r.kind == "dash" {
+        let base = manager.sessions.base.get().expect("active media session has a loopback address");
+        data = dash::rewrite_mpd(&data, &final_url, session, &r, &format!("{base}/hpp/{id}/"))?;
+        content_type = "application/dash+xml".into();
+    }
     if r.subtitle_format.as_deref() == Some("srt") {
         data = subtitles::srt_to_vtt(&data, &content_type)?;
         content_type = "text/vtt; charset=utf-8".into();
+    } else if r.subtitle_format.as_deref() == Some("ass") {
+        data = subtitles::decode(&data, &content_type, "ASS")?.into_owned().into_bytes();
+        content_type = "text/x-ssa; charset=utf-8".into();
     }
     bounded_response(data, &content_type, method, &incoming)
 }
@@ -1139,7 +1487,7 @@ fn bounded_response(
         })
         .unwrap())
 }
-fn rewrite_hls(
+pub(crate) fn rewrite_hls(
     text: &str,
     mut rewrite: impl FnMut(&str, &str) -> Result<String>,
 ) -> Result<String> {

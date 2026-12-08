@@ -3,13 +3,17 @@ import type { PlaybackHandoffTarget } from "../remote/playbackHandoff";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setMobileOrientation } from "../orientation";
-import { isMobile } from "../environment";
+import { isAndroidTv, isMobile, platform } from "../environment";
+import { isTauri } from "@tauri-apps/api/core";
+import { useHost } from "../plugins/HostContext";
 import { fmtTime } from "../format";
 import { playbackRates } from "../playbackRates";
 import { useStore } from "../store";
 import { PlaybackWindowActions } from "./DesktopChrome";
 import { Sheet } from "./ui";
 import VideoSurface, { type VideoHandle, type InitialHandoff } from "./VideoSurface";
+import { canRenderAss } from "../plugins/mediaCapabilities";
+import type { ExternalAudioState } from "../plugins/externalAudio";
 import PlayerControls, { PlaybackButtons } from "./PlayerControls";
 import LoadingStatus from "./LoadingStatus";
 import PlaybackLock from "./PlaybackLock";
@@ -17,6 +21,8 @@ import { registerBackHandler } from "../back";
 import { registerRemotePlayback, type PlaybackHandler, type RemoteEpisode, type RemotePlayback } from "../remote/tvActions";
 import { useVerticalSwipe } from './useVerticalSwipe';
 import type { PreparedMedia } from "../plugins/client";
+import { PlaybackDiagnosisView } from "../plugins/PlaybackDiagnosisView";
+import SaveOffline from "../plugins/SaveOffline";
 import { IMore, IHeart, IHeartF, IPip, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
 
 export type PlayerPanel = "detail" | "episodes" | "comments" | "playback";
@@ -38,6 +44,7 @@ export interface FeedProps extends FeedPresentation {
   handoffEpisode?: { playbackId: string; target: Omit<PlaybackHandoffTarget, "positionSec"> };
   autoPlay?: boolean;
   media: PreparedMedia | null; position: number; active?: boolean; preparing?: boolean; error?: string; onRetry?: () => void;
+  diagnosisId?: string;
   live?: boolean;
   onPosition: (t: number, duration?: number) => void; onFailure: () => void;
   onPlaying?: () => void; onStopped?: () => void; onEnded?: () => void;
@@ -64,9 +71,10 @@ function PlaybackLoading({ buffering = false }: { buffering?: boolean }) {
 
 /** Restored from 5f88442 Feed: shared desktop chrome and mobile gestures.
  * Plugin adapters own metadata, sessions and persistence; this component owns presentation. */
-export default function Feed({media, position, initialHandoff, handoffEpisode, autoPlay=true, active=true, live=false, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
+export default function Feed({media, position, initialHandoff, handoffEpisode, autoPlay=true, active=true, live=false, preparing=false, error="", diagnosisId, onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
  title="", author="", sourceName, onBeginPlayback, onChooseSource, poster:posterUrl, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
  playIntent=0, mode="full", onOpenDetail, panels={}, social, onPanelChange, onRemoteSources, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
+  const { prefs } = useHost();
   const store=useStore(), {muted,setMuted,volume,setVolume,isTv,desktopTvMode}=store;
   const activeRef = useRef(active); activeRef.current = active;
   const isDesktop=!isMobile, preview=mode!=="full";
@@ -83,7 +91,7 @@ const isTouch = isMobile && !isTv;
   const toast=(message:string,_kind?:string)=>setHint(message);
   useEffect(()=>{if(!hint)return;const t=window.setTimeout(()=>setHint(""),2200);return()=>window.clearTimeout(t);},[hint]);
   const [subtitle,setSubtitle]=useState(-1);
-  useEffect(()=>setSubtitle(media?.playback.subtitles?.filter(t=>t.format==="vtt").findIndex(t=>t.default)??-1),[playKey]);
+  useEffect(()=>setSubtitle(media?.playback.subtitles?.filter(t=>t.format==="vtt" || t.format==="ass" && canRenderAss()).findIndex(t=>t.default)??-1),[playKey]);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [vsize, setVsize] = useState({ w: 0, h: 0 });
@@ -107,13 +115,28 @@ const isTouch = isMobile && !isTv;
     setRate(value);
     videoRef.current?.rate(value);
   };
-  const subtitles = media?.playback.subtitles?.filter(track => track.format === "vtt");
-  const chooseSubtitle = (index: number) => {
-    setSubtitle(index);
-    const element = videoRef.current?.el();
-    if (element) Array.from(element.textTracks).forEach((track, current) => { track.mode = current === index ? "showing" : "disabled"; });
+  const subtitles = media?.playback.subtitles?.filter(track => track.format === "vtt" || track.format === "ass" && canRenderAss());
+  const chooseSubtitle = setSubtitle;
+  const audioTracks = media?.playback.audioTracks;
+  const [audioChoice, setAudioChoice] = useState<{ sessionId: string; id: string }>();
+  const [audioLoadingUrl, setAudioLoadingUrl] = useState("");
+  const savedAudioId = audioChoice?.sessionId === media?.sessionId ? audioChoice?.id : undefined;
+  const audioTrack = savedAudioId === "" ? null : (
+    audioTracks?.find(track => track.id === savedAudioId) ?? audioTracks?.find(track => track.default) ?? null
+  );
+  const chooseAudio = (id: string) => {
+    if (media) setAudioChoice({ sessionId: media.sessionId, id });
+  };
+  const onAudioState = (state: ExternalAudioState) => {
+    setAudioLoadingUrl(state === "loading" ? audioTrack?.url ?? "" : "");
+    if (state === "error") {
+      chooseAudio("");
+      toast("独立音轨载入失败，已恢复视频原声");
+    }
   };
   const [err, setErr] = useState("");
+  const playbackDiagnosis = (diagnosisId || (err && media)) &&
+    <PlaybackDiagnosisView key={diagnosisId ?? playKey} requestId={diagnosisId} session={media ?? undefined}/>;
   /* 取播放地址失败后手动重试：递增即重新触发拉取 */
   const [panel, setPanel] = useState<SurfacePanel | null>(null);
   const canControlEpisodes = active && !panel && !preparing && !controlsLocked;
@@ -435,6 +458,17 @@ const isTouch = isMobile && !isTv;
       {onBack&&<button onClick={onBack}><IBack size={19}/>退出播放</button>}
     </div> : panels[panel]}
     {panel==="playback"&&!!subtitles?.length&&<label className="flex flex-col gap-2 mt-4">字幕<select aria-label="字幕" value={subtitle} onChange={e=>chooseSubtitle(Number(e.target.value))}><option value={-1}>字幕关闭</option>{subtitles.map((t,i)=><option key={t.url} value={i}>{t.label||t.language||`字幕 ${i+1}`}</option>)}</select></label>}
+    {panel === "playback" && !!audioTracks?.length && <label className="flex flex-col gap-2 mt-4">
+      音轨
+      <select aria-label="音轨" value={audioTrack?.id ?? ""} onChange={e => chooseAudio(e.target.value)}>
+        <option value="">视频原声</option>
+        {audioTracks.map((track, index) => <option key={track.id} value={track.id}>{track.label || track.language || "音轨 " + (index + 1)}</option>)}
+      </select>
+      {audioTrack && audioLoadingUrl === audioTrack.url && <span role="status">音轨加载中…</span>}
+    </label>}
+    {panel === "playback" && media?.playback.downloadable && <SaveOffline key={playKey}
+      media={media} title={title} trackSelection={media.format === "progressive" || !(subtitles?.length || audioTracks?.length)
+        ? undefined : { subtitle: subtitles?.[subtitle]?.id ?? null, audio: audioTrack?.id ?? null }}/>}
   </div></>;
   /* —— 双指捏合缩放 & 平移（Pinch-to-Zoom & Pan） —— */
   const cancelSingleGesture = () => {
@@ -773,6 +807,12 @@ const isTouch = isMobile && !isTv;
                     <VideoSurface
                       ref={videoRef}
                       media={media!} position={position} initialHandoff={initialHandoff}
+                      subtitle={subtitles?.[subtitle] ?? null} onSubtitleError={() => toast("ASS 字幕载入失败")}
+                      audioTrack={audioTrack} onAudioState={onAudioState}
+                      backgroundPlayback={prefs.backgroundPlayback && isTauri() && !isAndroidTv &&
+                        (platform === "android" || platform === "ios" && media!.format !== "dash")}
+                      backgroundTitle={title}
+                      onBackgroundError={() => toast("设备无法继续后台播放")}
                       poster={fs ? undefined : posterUrl}
                       autoPlay={autoPlay}
                       active={active}
@@ -824,6 +864,7 @@ const isTouch = isMobile && !isTv;
                       <div className="rounded-xl p-5 flex flex-col items-center gap-3 text-[13px] hg-ink-2 pointer-events-auto" style={{ background: "rgba(0,0,0,.74)" }}>
                         <span>视频暂时无法加载</span>
                         <span className="text-[10.5px] hg-ink-4 max-w-[240px] text-center break-all">{error || err}</span>
+                        {playbackDiagnosis}
                         <button className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
                           onClick={() => { setErr(""); onRetry?.(); }}>
                           重新加载
@@ -922,6 +963,7 @@ const isTouch = isMobile && !isTv;
                   <div className="rounded-xl p-5 flex flex-col items-center gap-3 text-[13px] hg-ink-2 pointer-events-auto" style={{ background: "rgba(0,0,0,.74)" }}>
                     <span>视频暂时无法加载</span>
                     <span className="text-[10.5px] hg-ink-4 max-w-[240px] text-center break-all">{error || err}</span>
+                    {playbackDiagnosis}
                     <button className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
                       onClick={() => { setErr(""); setPhase('loading'); onRetry?.(); }}>
                       重新加载

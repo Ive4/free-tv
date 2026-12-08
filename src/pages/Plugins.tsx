@@ -6,6 +6,7 @@ import type { Endpoint, Setting } from "../plugins/protocol";
 import { usePluginRequests } from "../plugins/usePluginRequests";
 import PluginForms from "../plugins/PluginForms";
 import PluginDistribution, { type RemoteImport } from "../plugins/PluginDistribution";
+import { PlaybackDiagnosisView } from "../plugins/PlaybackDiagnosisView";
 import PluginListFeedback from "../plugins/PluginListFeedback";
 import PluginConfigSync from "../plugins/PluginConfigSync";
 import { useHost } from "../plugins/HostContext";
@@ -489,6 +490,8 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
             <strong>{item.label}</strong><span className="source-check-label" data-state={item.ok ? "available" : "review"}>{item.message}</span>
           </li>)}
         </ul>}
+        {selectedPlugin.sourceCheck?.diagnosis && <PlaybackDiagnosisView
+          key={selectedPlugin.sourceCheck.diagnosis.requestId} diagnosis={selectedPlugin.sourceCheck.diagnosis}/>}
         {pluginProgress && <SourceCheckProgressView progress={pluginProgress}/>}
       </>}
       <PluginOptions key={selectedPlugin.meta.id+selectedPlugin.revision} plugin={selectedPlugin} reload={reload}>

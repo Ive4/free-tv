@@ -5,11 +5,11 @@ import { IPlugin, IBack, IChevR, IGrid, IHome, IMoon, ISun, IVolMute, IPlayF, IR
 import type { ReactNode } from "react";
 import { Button, IconButton, Panel, Toggle } from "../components/ui";
 import { useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { checkAppUpdate, type AppRelease } from "../appUpdates";
 import { useStore, type Tab } from "../store";
 import { isMotionLevel, MOTION_PRESETS } from "../motion";
-import { APP_VERSION, isMobile } from "../environment";
+import { APP_VERSION, isAndroidTv, isMobile, platform } from "../environment";
 import { useHost } from "./HostContext";
 import { BrowseFrame, Notice } from "./BrowsePages";
 import { pluginError } from "./client";
@@ -74,9 +74,16 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
         <button type="button" className="settings-entry" onClick={event=>setPicker(event.detail>0?"pointer":"keyboard")} aria-haspopup="dialog"><Setting icon={<ISource size={16}/>} title="首页播放片源" description={host.prefs.homeMode==="all"?`全部片源 · ${available.length} 个`:host.prefs.homeMode==="single"?selected[0]?.meta.name||"尚未选择片源":`已选择 ${selected.length} 个片源`}><IChevR size={16}/></Setting></button>
         <Setting icon={<IVolMute size={16}/>} title="启动时静音" description="开启后，下次启动时静音"><Toggle label="启动时静音" on={app.muteOnStartup} onChange={app.setMuteOnStartup}/></Setting>
         <Setting icon={<INext size={16}/>} title="自动播放下一条" description="播完后继续下一集或下一部作品"><Toggle label="自动播放下一条" on={host.prefs.autoNext} onChange={autoNext=>host.setPrefs({autoNext})}/></Setting>
-        <Setting icon={<IShuffle size={16}/>} title="播放失败后尝试其他播放流" description="尝试当前来源可用的其他播放流"><Toggle label="播放失败后尝试其他播放流" on={host.prefs.playbackFallback} onChange={playbackFallback=>host.setPrefs({playbackFallback})}/></Setting>
+        <Setting icon={<IShuffle size={16}/>} title="播放失败后尝试其他播放流" description="当前来源的播放流用尽后，尝试从已关联来源续播"><Toggle label="播放失败后尝试其他播放流" on={host.prefs.playbackFallback} onChange={playbackFallback=>host.setPrefs({playbackFallback})}/></Setting>
+        {isTauri() && !isAndroidTv && (platform === "android" || platform === "ios") &&
+          <Setting icon={<IPlayF size={16}/>} title="后台播放" description="锁屏或切到其他应用时继续播放支持的媒体">
+            <Toggle label="后台播放" on={host.prefs.backgroundPlayback} onChange={backgroundPlayback => host.setPrefs({backgroundPlayback})}/>
+          </Setting>}
       </Section>
       <Section title="插件与内容">
+        <Setting icon={<IPlayF size={16}/>} title="媒体文件与地址">
+          <Button className="settings-action" onClick={() => app.push({kind:"openMedia"})}>打开媒体</Button>
+        </Setting>
         <Setting icon={<ILayers size={16}/>} title="检测并发数" description="同时检测的插件数量。下次检测时生效。">
           <select className="settings-select" aria-label="检测并发数" value={host.prefs.sourceCheckConcurrency}
             onChange={event => host.setPrefs({ sourceCheckConcurrency: Number(event.target.value) })}>

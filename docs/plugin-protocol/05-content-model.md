@@ -14,7 +14,7 @@
 | 时间 | 一律 Unix 毫秒 |
 | 时长 | 一律秒（字段名以 `Sec` 结尾） |
 | 文本 | 一律按纯文本渲染，唯一例外是标注为富文本的字段（§9） |
-| 地址 | 宿主请求的资源为绝对 `https:` 地址，声明 `allowInsecureHttp` 时可用 `http:`；external 流的例外见 §7.3 |
+| 地址 | 宿主请求的资源为绝对 `https:` 地址，声明 `allowInsecureHttp` 时可用 `http:`。BT 与外部流的地址见 §7.3 |
 | 可选项 | 除明确标注"必需"外都可省略。宿主按字段是否存在决定界面元素的显隐 |
 | 长度上限 | 见 §8；展示文本截断，机器处理字段校验失败，超量列表条目丢弃 |
 
@@ -181,6 +181,7 @@ interface PlaybackInfo {
   streams: Stream[];              // 至少一条；宿主结合设备能力与用户设置挑选
   servers?: PlaybackServer[];     // 可切换的播放线路
   subtitles?: SubtitleTrack[];
+  audioTracks?: AudioTrack[];
   expiresAt?: number;             // 本次播放信息失效时间；刷新沿宿主记录的解析链进行（09 §5）
   durationSec?: number;
   resumeSec?: number;             // 上游记录的续播位置（宿主本地记录优先）
@@ -194,7 +195,7 @@ interface PlaybackServer {
 
 interface Stream {
   url: string;
-  kind?: "media" | "page" | "external";    // 默认 media
+  kind?: "media" | "page" | "external" | "torrent";    // 默认 media
   format?: "hls" | "dash" | "progressive"; // kind 为 media 时必需
   codec?: "h264" | "hevc" | "av1";
   label?: string;                          // 如 "1080P"
@@ -210,16 +211,18 @@ interface Stream {
     key?: ResourceTransform;
   };
   external?: { app?: string; mime?: string };   // kind 为 external 时的提示信息
+  fileIndex?: number;                     // kind 为 torrent 时指定从零开始的文件序号
 }
 ```
 
-三种 `kind` 的含义：
+播放流按 `kind` 选择处理方式。
 
 | `kind` | 含义 | 宿主行为 |
 | --- | --- | --- |
 | `media` | 可直接播放的媒体地址 | 交给播放器 |
 | `page` | 只有播放页，需要解析 | 交给已安装的解析器插件（[06 §3](06-capabilities.md)）；没有可用解析器时提示用户 |
-| `external` | 无法在应用内播放（磁力链、外部站点） | 当前宿主暂不支持，播放选择时过滤；后续可实现确认后外部打开 |
+| `torrent` | 磁力链或 HTTP(S) 种子文件 | 用户选择后由宿主取流，可进一步选择视频文件 |
+| `external` | RTSP、RTMP 与 eD2k 地址 | 用户选择线路并确认后，由系统打开 |
 
 `external.url` 是外部打开地址，允许 HTTP(S)、`magnet:`、`ed2k:`、`rtsp:`、`rtmp:`；
 当前宿主保留该协议类型但不会打开外部流；若过滤后没有可播放流，返回 `UNSUPPORTED`。
@@ -233,7 +236,7 @@ HTTP 在此仅交给外部应用，不因 `allowInsecureHttp` 关闭而被当作
 
 ### 7.4 请求头
 
-媒体请求（图片、播放列表、密钥、分片、字幕）的请求头按以下优先级合并，高优先级覆盖低优先级：
+媒体请求（图片、播放列表、密钥、分片、字幕、独立音轨）的请求头按以下优先级合并，高优先级覆盖低优先级：
 
 | 优先级 | 来源 |
 | --- | --- |
@@ -263,7 +266,23 @@ interface SubtitleTrack {
 }
 ```
 
-宿主负责 SRT → VTT 转换与编码识别；`ass` 轨是否渲染由宿主决定，不支持时忽略该轨。
+宿主负责 SRT 转为 VTT，并为 SRT、VTT 与 ASS 识别编码。具备 `subtitle.ass` 能力的播放器可以显示原样式的 ASS 字幕。可同时提供 VTT 或 SRT 轨供其他设备选择。
+
+### 7.6 独立音轨
+
+```ts
+interface AudioTrack {
+  id: string;
+  url: string;
+  format: "progressive" | "hls";
+  language?: string;      // BCP 47
+  label?: string;
+  headers?: Record<string, string>;
+  default?: boolean;
+}
+```
+
+每个提供者内轨道 `id` 唯一，同一轨刷新后保持原 ID。音轨与视频使用相同的起点和播放时间轴。需要授权的地址应提供轨道自己的 `headers`。默认项随选中来源或解析器生效，用户可切回视频原声。旧宿主可忽略 `audioTracks`，所以插件仍按原规则提供可播视频流。
 
 ## 8. 长度上限
 
@@ -285,6 +304,7 @@ interface SubtitleTrack {
 | `streams` | 16 |
 | `servers` | 20 |
 | `subtitles` | 32 |
+| `audioTracks` | 每个提供者 32 项 |
 
 ## 9. 富文本
 

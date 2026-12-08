@@ -302,6 +302,16 @@ class RemotePlatformPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(JSObject().put("link", link))
   }
 
+  @Command fun stageBackgroundPlayback(invoke: Invoke) = activity.runOnUiThread {
+    BackgroundPlayback.stage(activity, invoke.parseArgs(BackgroundPlaybackArgs::class.java))
+    invoke.resolve(JSObject())
+  }
+
+  @Command fun finishBackgroundPlayback(invoke: Invoke) = activity.runOnUiThread {
+    val snapshot = BackgroundPlayback.finish(activity, invoke.parseArgs(BackgroundPlaybackKey::class.java))
+    if (snapshot == null) invoke.resolve() else invoke.resolve(snapshot)
+  }
+
   @Command fun voiceStatus(invoke: Invoke) = activity.runOnUiThread { speech.status(invoke) }
   @Command fun voicePrepare(invoke: Invoke) = activity.runOnUiThread { speech.prepare(invoke) }
   @Command fun voiceProgress(invoke: Invoke) = activity.runOnUiThread { speech.progress(invoke) }

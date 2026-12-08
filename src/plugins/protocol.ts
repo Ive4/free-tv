@@ -51,10 +51,12 @@ export type Stream = StreamBase & (
   | { kind?: "media"; format: MediaFormat }
   | { kind: "page"; resolverId?: string; format?: never }
   | { kind: "external"; external?: { app?: string; mime?: string }; format?: never }
+  | { kind: "torrent"; fileIndex?: number; format?: never }
 );
 export interface PlaybackServer { id: string; label?: string }
 export interface SubtitleTrack { url: string; format: "vtt" | "srt" | "ass"; language?: string; label?: string; default?: boolean; headers?: Record<string, string> }
-export interface PlaybackInfo { streams: Stream[]; servers?: PlaybackServer[]; subtitles?: SubtitleTrack[]; expiresAt?: number; durationSec?: number; resumeSec?: number; skip?: { introEndSec?: number; outroStartSec?: number } }
+export interface AudioTrack { id: string; url: string; format: "progressive" | "hls"; language?: string; label?: string; headers?: Record<string, string>; default?: boolean }
+export interface PlaybackInfo { streams: Stream[]; servers?: PlaybackServer[]; subtitles?: SubtitleTrack[]; audioTracks?: AudioTrack[]; expiresAt?: number; durationSec?: number; resumeSec?: number; skip?: { introEndSec?: number; outroStartSec?: number } }
 export interface PlaybackParams { mediaId: string; episodeId: string; playlistId?: string; serverId?: string; reason: PlaybackReason; codecs: Codec[]; maxHeight?: number }
 type Method<P, R> = (params: P, ctx: CallContext) => R | Promise<R>;
 export interface FilterOption { id: string; label: string }

@@ -81,7 +81,11 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   const images = cache.getByRole('spinbutton', { name: '图片缓存上限' });
   const video = cache.getByRole('spinbutton', { name: '视频数据缓存上限' });
   await images.waitFor();
-  assert.equal(await cache.getByRole('button', { name: /^清理/ }).count(), 6);
+  await cache.getByRole('heading', { name: '字幕缓存', exact: true }).waitFor();
+  await cache.getByRole('heading', { name: '离线下载', exact: true }).waitFor();
+  assert.equal((await dispatch({ action: 'cache.state', params: {} })).value.downloads.usedBytes, 0);
+  await cache.getByRole('button', { name: '清理字幕缓存', exact: true }).waitFor();
+  assert.equal(await cache.getByRole('button', { name: '清理离线下载', exact: true }).count(), 0);
   const imagesLimit = await images.inputValue();
   const videoLimit = await video.inputValue();
   await images.fill('0');

@@ -41,10 +41,138 @@ pub(crate) fn append_debug(dir: &Path, message: &str) -> Result<(), String> {
         .map_err(|_| "无法写入调试日志".to_string())
 }
 
+fn diagnostic_attachment(report: &hghub_hpp::PlaybackDiagnosis) -> hghub_hpp::Result<Vec<u8>> {
+    let request_id = uuid::Uuid::parse_str(report.request_id())
+        .map_err(|_| hghub_hpp::PluginError::invalid("诊断请求标识无效"))?;
+    let attachment = serde_json::json!({
+        "requestId": request_id,
+        "platform": std::env::consts::OS,
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "steps": report.attachment_steps(),
+    });
+    serde_json::to_vec_pretty(&attachment)
+        .map_err(|_| hghub_hpp::PluginError::internal("无法编码诊断附件"))
+}
+
+fn write_diagnostic_attachment(path: &Path, bytes: &[u8]) -> hghub_hpp::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| hghub_hpp::PluginError::invalid("保存位置无效"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn export_playback_diagnostics(
+    app: tauri::AppHandle,
+    host: tauri::State<'_, crate::plugins::PluginHost>,
+    request_id: String,
+) -> hghub_hpp::Result<bool> {
+    use hghub_hpp::PluginError;
+    let request_id = uuid::Uuid::parse_str(&request_id)
+        .map_err(|_| PluginError::invalid("诊断请求标识无效"))?
+        .to_string();
+    let report = host
+        .manager(&app)
+        .await?
+        .playback_diagnosis(&request_id)
+        .await
+        .ok_or_else(|| PluginError::new("NOT_FOUND", "找不到本次诊断记录"))?;
+    let bytes = diagnostic_attachment(&report)?;
+    let filename = format!("FreeTV-playback-{request_id}.json");
+    #[cfg(target_os = "ios")]
+    {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(filename);
+        write_diagnostic_attachment(&path, &bytes)?;
+        crate::remote_platform::call(
+            &app,
+            "exportPlaybackDiagnostics",
+            serde_json::json!({"path":path}),
+        )
+        .await
+        .map_err(|_| PluginError::internal("无法保存诊断文件"))
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        tauri::async_runtime::spawn_blocking(move || {
+            let target = app
+                .dialog()
+                .file()
+                .add_filter("JSON 诊断附件", &["json"])
+                .set_file_name(filename)
+                .blocking_save_file();
+            match target {
+                None => Ok(false),
+                Some(tauri_plugin_fs::FilePath::Path(path)) => {
+                    write_diagnostic_attachment(&path, &bytes)?;
+                    Ok(true)
+                }
+                #[cfg(target_os = "android")]
+                Some(tauri_plugin_fs::FilePath::Url(uri)) => {
+                    use tauri_plugin_fs::FsExt;
+                    let mut options = tauri_plugin_fs::OpenOptions::new();
+                    options.write(true).truncate(true);
+                    app.fs().open(uri, options)?.write_all(&bytes)?;
+                    Ok(true)
+                }
+                #[cfg(not(target_os = "android"))]
+                Some(tauri_plugin_fs::FilePath::Url(_)) => {
+                    Err(PluginError::invalid("请选择本地保存位置"))
+                }
+            }
+        })
+        .await
+        .map_err(|_| PluginError::internal("诊断文件保存未完成"))?
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn export_redacts_secrets_and_signed_urls() {
+        let destination = tempfile::tempdir().unwrap();
+        let path = destination.path().join("playback-diagnostics.json");
+        let id = uuid::Uuid::new_v4();
+        let report = serde_json::from_value::<hghub_hpp::PlaybackDiagnosis>(serde_json::json!({
+            "requestId": id,
+            "steps": [
+                {"stage":"plugin","status":"passed","message":"Cookie: session=private-cookie"},
+                {"stage":"resolve","status":"passed","message":"Authorization: Bearer private-token"},
+                {"stage":"media","status":"failed","message":"https://fixture.invalid/watch?sig=private-signature"},
+                {"stage":"player","status":"notRun","message":"未执行"}
+            ],
+            "headers": {"Authorization":"another-secret"}
+        })).unwrap();
+        fs::write(&path, b"old report").unwrap();
+        let bytes = diagnostic_attachment(&report).unwrap();
+        write_diagnostic_attachment(&path, &bytes).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let exported: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(exported["requestId"], id.to_string());
+        assert_eq!(exported["platform"], std::env::consts::OS);
+        assert_eq!(
+            exported["steps"][2],
+            serde_json::json!({"stage":"media","status":"failed"})
+        );
+        for secret in [
+            "Cookie",
+            "Authorization",
+            "fixture.invalid",
+            "private-",
+            "another-secret",
+        ] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 1);
+    }
 
     fn test_dir() -> std::path::PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(0);

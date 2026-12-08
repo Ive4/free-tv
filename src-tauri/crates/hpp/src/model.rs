@@ -205,6 +205,19 @@ pub fn url(raw: &str, allow_http: bool, external: bool) -> Result<()> {
     }
     Ok(())
 }
+pub fn external_playback_url(raw: &str) -> Result<()> {
+    url(raw, true, true)?;
+    if raw.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("ed2k")) {
+        return Ok(());
+    }
+    if url::Url::parse(raw).is_ok_and(|address| {
+        matches!(address.scheme(), "rtsp" | "rtmp") && address.host().is_some()
+    }) {
+        return Ok(());
+    }
+    Err(PluginError::new("UNSUPPORTED", "系统播放仅支持 RTSP、RTMP 和 eD2k"))
+}
+
 pub(crate) fn object(v: Value) -> Result<Map<String, Value>> {
     v.as_object()
         .cloned()
@@ -433,7 +446,7 @@ fn episode(v: Value, http: bool) -> Result<Value> {
     }
     Ok(Value::Object(o))
 }
-fn list<F: Fn(Value) -> Result<Value>>(v: Value, max: usize, f: F) -> Result<Value> {
+fn list<F: FnMut(Value) -> Result<Value>>(v: Value, max: usize, mut f: F) -> Result<Value> {
     let a = v
         .as_array()
         .ok_or_else(|| PluginError::internal("返回值应为数组"))?;
@@ -450,10 +463,24 @@ pub fn playback(v: Value, http: bool, resolver: bool) -> Result<Value> {
     let streams = list(o.remove("streams").unwrap_or(Value::Null), 16, |v| {
         let mut s = object(v)?;
         let kind = s.get("kind").and_then(Value::as_str).unwrap_or("media");
-        if !matches!(kind, "media" | "page" | "external") || resolver && kind == "page" {
+        if !matches!(kind, "media" | "page" | "external" | "torrent") || resolver && kind == "page" {
             return Err(PluginError::internal("无效流类型或递归解析"));
         }
-        url(&required(&s, "url")?, http, kind == "external")?;
+        let address = required(&s, "url")?;
+        if kind == "torrent" {
+            if address.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:")) {
+                if address.len() > 8192 || address.chars().any(char::is_control) {
+                    return Err(PluginError::invalid("磁力链接无效"));
+                }
+            } else {
+                url(&address, http, false)?;
+            }
+            if s.get("fileIndex").is_some_and(|value| value.as_u64().is_none_or(|index| index > u32::MAX.into())) {
+                return Err(PluginError::invalid("BT 文件序号无效"));
+            }
+        } else {
+            url(&address, http, kind == "external")?;
+        }
         if kind == "media"
             && !matches!(
                 s.get("format").and_then(Value::as_str),
@@ -461,6 +488,9 @@ pub fn playback(v: Value, http: bool, resolver: bool) -> Result<Value> {
             )
         {
             return Err(PluginError::internal("直接流缺少 format"));
+        }
+        if kind != "torrent" {
+            s.remove("fileIndex");
         }
         for key in ["label", "serverId", "resolverId"] {
             text(&mut s, key, if key == "label" { 200 } else { 256 })?;
@@ -500,6 +530,7 @@ pub fn playback(v: Value, http: bool, resolver: bool) -> Result<Value> {
                 "resolverId",
                 "transforms",
                 "external",
+                "fileIndex",
             ],
         );
         Ok(Value::Object(s))
@@ -514,6 +545,7 @@ pub fn playback(v: Value, http: bool, resolver: bool) -> Result<Value> {
             "streams",
             "servers",
             "subtitles",
+            "audioTracks",
             "expiresAt",
             "durationSec",
             "resumeSec",
@@ -552,6 +584,31 @@ pub fn playback(v: Value, http: bool, resolver: bool) -> Result<Value> {
                 Ok(Value::Object(s))
             })?,
         );
+    }
+    if let Some(v) = o.remove("audioTracks") {
+        let mut seen = std::collections::HashSet::new();
+        let tracks = list(v, 32, |v| {
+            let mut track = object(v)?;
+            id(&track, "id")?;
+            url(&required(&track, "url")?, http, false)?;
+            if !matches!(track.get("format").and_then(Value::as_str), Some("progressive" | "hls")) {
+                return Err(PluginError::invalid("独立音轨格式无效"));
+            }
+            if track.get("default").is_some_and(|value| !value.is_boolean()) {
+                return Err(PluginError::invalid("独立音轨 default 必须为布尔值"));
+            }
+            text(&mut track, "label", 200)?;
+            text(&mut track, "language", 64)?;
+            if let Some(headers) = track.get("headers") {
+                crate::network::headers(headers)?;
+            }
+            if !seen.insert(track["id"].as_str().unwrap().to_string()) {
+                return Err(PluginError::invalid("独立音轨 ID 重复"));
+            }
+            keep(&mut track, &["id", "url", "format", "language", "label", "headers", "default"]);
+            Ok(Value::Object(track))
+        })?;
+        o.insert("audioTracks".into(), tracks);
     }
     Ok(Value::Object(o))
 }

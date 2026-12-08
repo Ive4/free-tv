@@ -1,0 +1,23 @@
+[package]
+name = "wt-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wt-types.workspace = true
+wt-meta.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+rand.workspace = true
+num-bigint = "0.4"
+sha1.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+hex.workspace = true
+socket2 = "0.5"
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["socket", "net", "uio", "sched", "process"] }

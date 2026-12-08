@@ -13,6 +13,7 @@ pub enum Codec {
 #[serde(rename_all = "lowercase")]
 pub enum MediaFormat {
     Hls,
+    Dash,
     Progressive,
 }
 
@@ -22,12 +23,14 @@ pub enum MediaFormat {
 pub struct MediaCapabilities {
     pub codecs: Vec<Codec>,
     pub formats: Vec<MediaFormat>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ass: bool,
 }
 
 impl MediaCapabilities {
     pub(crate) fn validate(&self) -> Result<()> {
         if self.codecs.len() > 3
-            || self.formats.len() > 2
+            || self.formats.len() > 3
             || self
                 .codecs
                 .iter()

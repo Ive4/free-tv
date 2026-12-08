@@ -236,7 +236,7 @@
     dispose(){for(const id of [...scopes.keys()])clean(id);current=null;if(typeof plugin?.dispose==="function")plugin.dispose();},
     pack,unpack
   };
-  function configEnv(meta,media,webLogin){return {protocol:"1.0.0-dev",app:{name:"FreeTV",version:"0.0.1"},plugin:{id:meta.id,version:meta.version},platform:sync("env",{}).platform,locale:"zh-CN",features:webLogin?["charset.legacy","webview"]:["charset.legacy"],media};}
+  function configEnv(meta,media,webLogin){return {protocol:"1.0.0-dev",app:{name:"FreeTV",version:"0.0.1"},plugin:{id:meta.id,version:meta.version},platform:sync("env",{}).platform,locale:"zh-CN",features:["charset.legacy", ...(webLogin ? ["webview"] : []), ...(media.formats.includes("progressive") ? ["playback.torrent"] : []), ...(media.formats.includes("dash") ? ["format.dash"] : []), ...(media.ass ? ["subtitle.ass"] : [])],media};}
   function structuredClone(v){return unpack(pack(v));}
   Object.assign(globalThis,{AbortSignal,AbortController,TextEncoder,TextDecoder,URL,URLSearchParams,setTimeout,clearTimeout,structuredClone,
     queueMicrotask:fn=>Promise.resolve().then(fn),

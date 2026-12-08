@@ -72,8 +72,8 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   assert((await assertCentered(neighbor)) > center);
   await source(middle).click();
   assert.equal(await assertCentered(middle), center);
-  await selectCategorySource(page, names[names.length - 1]);
-  assert(await next.isDisabled(), "The last source stops at the end of the strip");
+  await strip.getByRole("button").last().click();
+  await next.and(page.locator("button:disabled")).waitFor();
 
   await selectCategorySource(page,names[0]);
   await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();

@@ -1,6 +1,6 @@
 # 调试与验收
 
-在插件“设置与日志”读取日志，先确认初始化，再调用具体方法。记录 requestId、错误码、字段路径，避免凭据。当前没有完整内置自检、日志文件导出；日志可选中复制。
+在插件“设置与日志”读取日志，先确认初始化，再调用具体方法。记录请求标识、错误码和字段路径，避免复制凭据。播放失败和来源检测结果中可以查看逐阶段诊断。
 
 | 症状 | 检查 |
 | --- | --- |
@@ -27,6 +27,8 @@
 Miru 专项运行 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test miru`。本地脚本和索引夹具通过真实 QuickJS 验证导入、身份校验、订阅更新、分页、分集和播放数据。构建 `dev_host` 后运行 `node scripts/test-plugins.mjs --import-auto`，在浏览器验证索引导入、搜索、MP4 起播和切换 HLS 分集。用外部仓库验收时，分别记录可导入、初始化、列表和搜索、详情、取流与媒体字节抽查结果。
 
 聚合导入专项运行 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test distribution collection` 与 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test plugin_sync collection`，覆盖子来源身份与重定向、失败隔离、选装与限制、取消、重复 ID、订阅和 WebDAV 保留。运行 `pnpm test:plugins --collection-import`，用本地 HTTP 夹具在 Chromium 及真实 Rust 宿主中验证具名分组、同 ID 互斥选择、保存一个聚合订阅和刷新后的默认选项。已有 `dev_host` 时也可运行 `node scripts/test-plugins.mjs --collection-import`。可通过 `BROWSER_EXECUTABLE` 指定 Chromium 浏览器路径。原生客户端上的导入入口和焦点操作需另做设备验收。
+
+片库同步专项运行 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test library_sync`。本地 WebDAV 夹具覆盖同时写、零秒重新播放、编辑进行中的同步、远端缺少文件版本、历史删除和收藏追更的并发合并。浏览器专项 `pnpm test:plugins --library-sync` 使用两个真实 Rust 宿主，覆盖离线收藏修改、重连及同步后片库。
 
 日志/卸载专项：`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --lib native::logs` 检查 240 行/分钟、2000 行保留、单行含 details 的 2 KiB 限制与丢弃计数；`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test log_limits` 检查插件日志、校验告警和业务错误共用限额。`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --lib runtime::lifecycle_tests` 检查正常卸载通知、禁止 I/O、抛错/死循环/挂起 Promise 的停用耗时，以及中断运行时跳过通知。
 
@@ -93,3 +95,9 @@ Android 的封面和媒体通过应用内 HTTP 回环服务提供。`scripts/syn
 同一同步脚本也会复制 Android 的 `OrientationPlugin.kt`。播放器通过已注册的 `set_orientation` 命令切换 Activity 的系统方向，退出时恢复进入前的方向设置；横屏不再依赖 CSS 旋转。浏览器只能模拟视口尺寸变化，系统方向与状态栏行为需在 Android 上确认。
 
 应用主 Cargo 清单的开发配置禁用增量编译，以避免当前 E: 文件系统不支持硬链接时出现旧增量对象的未解析符号。若已有损坏产物，可先执行 `cargo clean --manifest-path src-tauri/Cargo.toml -p hghub-hpp`，再运行 `pnpm app:dev`。
+
+## 播放诊断专项
+
+运行 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test source_health` 和 `pnpm test:plugins --source-management`。检查插件和解析器错误、HTTP 403、已读取但解码失败的媒体。来源抽样的播放器阶段显示未执行。实际播放按媒体会话版本接受起播和失败事件，释放后的事件返回取消。
+
+导出诊断时可选择保存 JSON 文件。附件字段限于请求标识、平台、版本、阶段、结果和可用的 HTTP 状态码。用 `cargo test --manifest-path src-tauri/Cargo.toml --lib logging` 核对实际写出的附件。用 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test disk_cache` 核对视频、字幕和下载的占用，以及清缓存时活动会话和离线文件的读取。

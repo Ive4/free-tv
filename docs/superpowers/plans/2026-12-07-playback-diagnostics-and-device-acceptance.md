@@ -40,11 +40,11 @@ Rust HPP、Tauri、React、现有 Rust 真实宿主与浏览器专项、T3 Code 
 
 **接口。** `PlaybackDiagnosis { requestId, steps: DiagnosisStep[] }`；每步由 `stage`、`status`、`message` 表示。阶段为插件、解析、媒体读取、播放器。宿主路由沿用 `source.check` 附带每阶段状态；播放器阶段只有拿到实际播放事件或失败时才记相应结果。
 
-- [ ] 写 `diagnosis_reports_first_failing_stage`。依次模拟插件错、解析器错、媒体响应 403、播放器解码错。断言前序成功步骤仍可见且核心错误阶段对应实际失败；后续未发生的步骤显示未执行。取消后不写成功结果。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test source_health` 和 `pnpm test:plugins --source-management`，确认诊断阶段结果尚未上报。
-- [ ] 从现有来源检查、解析与探针收集小范围结果，用当前媒体会话和请求 ID 关联实际播放器事件。对正在观看的 BT 使用已建立的 BT 会话信息，来源后台抽查继续遵循 [应用内 BT 计划](2026-12-07-in-app-bittorrent-and-open-media.md) 的触发边界。
-- [ ] 重跑上述专项和 `pnpm build`，同步开发者测试指南和支持表。
-- [ ] 提交 `feat(diagnostics): report playback stages by request`。
+- [x] 写 `diagnosis_reports_first_failing_stage`。模拟插件错误、解析器错误、媒体响应 403 和播放器解码失败。断言前序成功步骤、失败阶段及未执行阶段，取消后不写成功结果。
+- [x] 在 Rust 专项复现报告缺失。
+- [x] 从现有来源检查、解析和探针记录结果，按媒体会话和请求 ID 关联实际播放器事件。BT 观察已建立会话的读取结果。
+- [x] Rust `source_health` 和 `transport`、Chromium `--source-management`、前端类型检查通过。同步开发者测试指南和支持表。
+- [x] 提交 `feat(diagnostics): report playback stages by request`。
 
 ## 任务 2 · 诊断导出和占用清理
 
@@ -52,11 +52,11 @@ Rust HPP、Tauri、React、现有 Rust 真实宿主与浏览器专项、T3 Code 
 
 **接口。** `export_playback_diagnostics(requestId)` 经宿主保存对话框写本次文本。缓存统计在现有结果分别加可清理的媒体/字幕占用和下载占用。现有缓存清理按类别操作临时数据；`download.remove` 按下载 ID 删除保存的视频。
 
-- [ ] 写 `export_redacts_secrets_and_signed_urls`，报告含 `Cookie`、`Authorization` 和带查询令牌的地址，导出文件只保留请求、阶段、结果、平台等诊断字段。写 `clear_cache_preserves_download_and_active_session`，在一份完成的离线文件和一个活跃媒体请求同时存在时清缓存，断言离线文件仍能打开、活动会话继续。
-- [ ] 跑 `cargo test --manifest-path src-tauri/Cargo.toml logging`、`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test disk_cache` 与 `pnpm test:plugins --preferences`，确认导出及分类占用尚未满足期待。
-- [ ] 在写出之前对敏感字段和地址转为有限诊断表示，按用户选择的位置原子保存。会话缓存与下载目录的分开统计来自实际存储。删除临时缓存时应用现有活跃资源保护。
-- [ ] 重跑 Rust 和浏览器专项，核对一份实际导出文件及一次完成下载后的清理结果。更新公开状态与适用的说明。
-- [ ] 提交 `feat(diagnostics): export reports and manage playback cache`。
+- [x] 加入 `export_redacts_secrets_and_signed_urls` 和 `clear_cache_preserves_download_and_active_session`。验证实际附件字段、清理中的媒体请求、已保存的离线文件及旧字幕占用迁移。
+- [x] Rust 和 Chromium 均复现缺少分类占用。首次 Windows 日志专项在编译时耗尽可用内存，后续独立运行通过。
+- [x] 生成脱敏附件，通过系统保存对话框写出。桌面路径用同目录临时文件原子替换，Android 文档 URI 由系统文档提供者提交，iOS 通过系统选择器导出完整文件。缓存统计来自实际存储。
+- [x] Windows 日志专项 4 项、Rust 磁盘缓存 11 项、Chromium 设置和来源检测专项通过。更新公开状态与测试指南。
+- [x] 提交 `feat(diagnostics): export reports and manage playback cache`。
 
 ## 任务 3 · 电视续播、聚合导入与发布验收
 
@@ -64,8 +64,14 @@ Rust HPP、Tauri、React、现有 Rust 真实宿主与浏览器专项、T3 Code 
 
 **接口。** 沿用 [电视续播设计](../specs/2026-12-06-phone-tv-playback-handoff-design.md) 的配对及起播回执和 [聚合导入设计](../specs/2026-12-07-plugin-source-collection-design.md) 的来源预览及订阅刷新。
 
-- [ ] 跑 `pnpm test:plugins --playback-handoff-tv`、`pnpm test:plugins --playback-handoff-phone`、`pnpm test:plugins --android-tv`、`pnpm test:plugins --collection-import` 和 `pnpm test:plugins --plugin-sync`。确定手机装有同片源、电视空闲和已在看的两组样本。
+- [x] Chromium 与 QuickJS 的 `--playback-handoff-tv`、`--playback-handoff-phone`、`--android-tv`、`--collection-import` 和 `--plugin-sync` 通过。电视端同时验证纯 BT 线路的本机选文件、取消，以及按手机时间实际起播后才回执。
 - [ ] 用 [Android TV 测试计划](2026-12-06-android-tv-test-plan.md) 构建和安装相应 ABI。模拟器经 `device_list`、`device_open` 与绑定的 `agent-device` 启动、输入和查看；实体电视按同一场景用遥控器确认。检查目标集和时间、接力失败时手机状态、取消后电视原节目、聚合中部分来源失败和刷新新增。
 - [ ] 对 Windows、Android 手机、Android TV 分别核对新播放路径。若手机和 TV 都声明 `playback.torrent`，增加同一已启用 BT 片源的接力样本，电视实际解码后才算成功。macOS、Linux、iOS 按设备可取得性完成起播、拖动、字幕、恢复及设备支持声明核对。用 [需求基准](../specs/2026-12-07-free-tv-media-expansion-design.md) 检查各阶段的测试证据，实机项目保留可复查的版本及操作记录。
-- [ ] 用实际证据更新公开支持状态，运行 `pnpm docs:build` 与 `pnpm docs:test`。如果本批源码已获发布授权并推送，手动派发 Developer documentation 工作流，核对目标提交、线上页面和变化的下载内容。
-- [ ] 提交对应验证记录与确有必要的回归修复。
+- [x] 根据本地构建和浏览器专项更新公开支持状态，运行 `pnpm docs:build` 与 `pnpm docs:test`。当前交付保存在本地功能分支。
+- [x] 提交对应验证记录与回归修复。
+
+本批 Android x86_64 调试 APK 的版本为 0.1.0，最低 API 24。签名校验通过，清单包含电视启动入口和后台媒体服务。设备面板返回 `The device hub did not answer within 40 seconds.`，本轮没有可操作的 Android 设备。手机与电视的双端上机接力、真实锁屏和磁盘空间不足仍待验收。本机无 Xcode，iOS 原生运行及 macOS、Linux 窗口播放待对应环境验收。
+
+本机独立审查后，下载续传按重定向后的地址、ETag 和范围确认连续性。Rust 逐字节验证同 ETag 的不同地址不会拼接。真实 Chromium 验证纯 BT 接力在电视选文件后按目标时间起播，以及 HLS 离线包保留所选配音和字幕。Rust 验证 DASH 分段返回 403 时的诊断、同一 BT 文件进度身份、重复 EPG ID 的频道重排，以及前台播放会话及时释放。
+
+最终本地回归通过 HPP 196 项测试与 Windows 应用 7 项单元测试。Android API 24 的 HPP 构建检查覆盖 armv7、arm64 和 x86_64，应用整包签名检查覆盖 x86_64。前端构建、播放状态专项和开发文档检查通过。

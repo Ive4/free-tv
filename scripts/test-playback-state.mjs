@@ -7,7 +7,7 @@ const bundle = await build({ entryPoints: ['src/components/VideoSurface.tsx'], b
   format: 'esm', platform: 'node', plugins: [{ name: 'media-fixture', setup(build) {
     build.onResolve({ filter: /^(react|hls\.js)|\/plugins\/(client|playbackTiming)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ contents:
-      path === 'react' ? `export const forwardRef=f=>f;export const useRef=v=>globalThis.fixture.useRef(v);export const useEffect=(f,d)=>globalThis.fixture.useEffect(f,d);export const useImperativeHandle=(ref,f)=>{ref.current=f()};` :
+      path === 'react' ? `export const forwardRef=f=>f;export const useRef=v=>globalThis.fixture.useRef(v);export const useEffect=(f,d)=>globalThis.fixture.useEffect(f,d);export const useLayoutEffect=useEffect;export const useImperativeHandle=(ref,f)=>{ref.current=f()};` :
       path === 'react/jsx-runtime' ? `export const jsx=(type,props)=>({type,props});export const jsxs=jsx;` :
       path.includes('worker') ? `export default 'worker.js';` :
       path === 'hls.js' ? `export default class Hls{static isSupported(){return false}}` :
@@ -23,6 +23,7 @@ class Video extends EventTarget {
   paused=true; readyState=0; currentTime=0; duration=100; ended=false; requests=[];
   play() { this.paused=false; this.fire('play'); const d=deferred(); this.requests.push(d); return d.promise; }
   pause() { if(!this.paused){this.paused=true;this.fire('pause');} }
+  querySelectorAll() { return []; }
   removeAttribute() {} load() { this.paused=true;this.readyState=0; }
   fire(name) { this.dispatchEvent(new Event(name)); const prop={play:'onPlay',waiting:'onWaiting',seeking:'onSeeking',seeked:'onSeeked'}[name]; if(prop)callbacks[prop]?.(); }
 }
@@ -108,3 +109,81 @@ video.fire("loadedmetadata");
 assert.deepEqual(unseekable, ["positionUnavailable"]);
 cleanup();
 console.log('Playback state: stale/superseded play rejection, buffering cancellation, explicit pause/seek, autoplay denial, end fallback/deduplication and disposal passed.');
+
+const audioBundle = await build({
+  entryPoints: ['src/plugins/externalAudio.ts'], bundle: true, write: false, format: 'esm', platform: 'node',
+});
+const { synchronizeExternalAudio } = await import(
+  'data:text/javascript;base64,' + Buffer.from(audioBundle.outputFiles[0].text).toString('base64')
+);
+class AudioClock extends EventTarget {
+  paused = true; readyState = 4; seeking = false; ended = false;
+  currentTime = 0; playbackRate = 1; muted = false;
+  emit(name) { this.dispatchEvent(new Event(name)); }
+  play() { this.paused = false; return Promise.resolve(); }
+  pause() { this.paused = true; }
+}
+async function external_audio_resyncs_after_seek_and_stall() {
+  const video = new AudioClock(), audio = new AudioClock(), status = [];
+  const sync = synchronizeExternalAudio(video, audio, state => status.push(state));
+  video.paused = false;
+  video.emit('playing');
+  await flush();
+  assert(!audio.paused && !audio.muted);
+  video.seeking = true;
+  video.currentTime = 8;
+  video.emit('seeking');
+  assert(audio.paused && audio.muted);
+  video.seeking = false;
+  video.emit('seeked');
+  await flush();
+  assert.equal(audio.currentTime, 8);
+  audio.readyState = 2;
+  audio.emit('waiting');
+  assert.equal(status.at(-1), 'loading');
+  assert(audio.paused && audio.muted);
+  video.currentTime = 8.6;
+  video.emit('timeupdate');
+  audio.readyState = 4;
+  audio.emit('canplay');
+  await flush();
+  assert.equal(audio.currentTime, 8.6);
+  assert(!audio.paused && !audio.muted);
+  video.playbackRate = 1.5;
+  video.emit('ratechange');
+  assert.equal(audio.playbackRate, 1.5);
+  sync.setMuted(true);
+  assert(audio.muted);
+  video.paused = true;
+  video.emit('pause');
+  assert(audio.paused);
+  sync.dispose();
+  video.paused = false;
+  video.emit('playing');
+  await flush();
+  assert(audio.paused, 'detached tracks cannot start again');
+}
+await external_audio_resyncs_after_seek_and_stall();
+console.log('external_audio_resyncs_after_seek_and_stall passed');
+
+const backgroundBundle = await build({
+  entryPoints: ['src/plugins/backgroundPlayback.ts'], bundle: true, write: false, format: 'esm', platform: 'node',
+});
+const { matchingBackgroundSnapshot } = await import(
+  'data:text/javascript;base64,' + Buffer.from(backgroundBundle.outputFiles[0].text).toString('base64')
+);
+async function late_background_snapshot_does_not_replace_current_media() {
+  const first = { sessionId:"first-episode",version:0 };
+  const second = { sessionId:"second-episode",version:0 };
+  const saved = { ...first,positionSec:42,paused:true,rate:1.5 };
+  const waiting = deferred();
+  let current = first;
+  const response = matchingBackgroundSnapshot(waiting.promise, first, () => current);
+  current = second;
+  waiting.resolve(saved);
+  assert.equal(await response, null);
+  assert.equal(await matchingBackgroundSnapshot(Promise.resolve(saved), {...first,version:1}, () => first), null);
+  assert.equal(await matchingBackgroundSnapshot(Promise.resolve(saved), first, () => first), saved);
+}
+await late_background_snapshot_does_not_replace_current_media();
+console.log('late_background_snapshot_does_not_replace_current_media passed');

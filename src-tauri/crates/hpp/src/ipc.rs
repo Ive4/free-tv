@@ -25,6 +25,15 @@ pub async fn dispatch(
     params: Value,
 ) -> Result<Value> {
     let p = &params;
+    if let Some(action) = action.strip_prefix("download.") {
+        return crate::downloads::Downloads::operation(manager, action, p).await;
+    }
+    if action == "library.sync.run" {
+        return crate::library_sync::synchronize(&manager.library, p).await;
+    }
+    if action == "library.sync.config" {
+        return Ok(json!({"enabled":false,"configured":false}));
+    }
     if let Some(action) = action.strip_prefix("library.") {
         return manager.library.operation(action, p);
     }
@@ -34,8 +43,13 @@ pub async fn dispatch(
     if let Some(action) = action.strip_prefix("cache.") {
         let clear_http = action == "clear" && p["kind"] == "http";
         let cache = manager.disk_cache.clone();
+        let host = manager.clone();
         let action = if clear_http { "state".into() } else { action.to_owned() };
-        let mut state = tokio::task::spawn_blocking(move || cache.operation(&action, &params))
+        let mut state = tokio::task::spawn_blocking(move || {
+            let mut state = cache.operation(&action, &params)?;
+            state["downloads"] = json!({ "usedBytes": host.downloads.disk_usage()? });
+            Ok::<_, PluginError>(state)
+        })
             .await
             .map_err(|_| PluginError::internal("缓存操作未完成"))??;
         state["http"] = json!({ "usedBytes": manager.http_cache_bytes(clear_http).await });
@@ -347,11 +361,27 @@ pub async fn dispatch(
                             Default::default()
                         },
                         resolver_stream_index: stream_index(p, "resolverStreamIndex")?,
+                        allow_torrent: p["allowTorrent"] == true,
+                        allow_external: p["allowExternal"] == true,
                     },
                     text(p, "requestId")?.into()
                 )
                 .await?
         ),
+        "media.open_input" => {
+            let request_id = text(p, "requestId")?;
+            let media = manager.open_media_input(text(p, "url")?, request_id).await?;
+            manager.diagnostics.open_input(request_id, &media);
+            json!(media)
+        }
+        "media.torrent.select" => {
+            let request_id = text(p, "requestId")?;
+            let media = manager.select_torrent_file(request_id, p["fileIndex"].as_u64()
+                .and_then(|index| u32::try_from(index).ok())
+                .ok_or_else(|| PluginError::invalid("文件序号无效"))?).await?;
+            manager.diagnostics.select_file(request_id, &media);
+            json!(media)
+        }
         "media.refresh" => json!(
             manager
                 .refresh_media(
@@ -392,6 +422,19 @@ pub async fn dispatch(
                 p["version"].as_u64(),
             )?;
             Value::Null
+        }
+        "media.diagnosis" => json!(manager.diagnostics.get(text(p, "requestId")?)),
+        "media.diagnosis.current" => json!(manager.diagnostics.for_session(
+            text(p, "sessionId")?,
+            p["version"].as_u64().ok_or_else(|| PluginError::invalid("缺少媒体版本"))?,
+        )),
+        "media.diagnosis.event" => {
+            let id = text(p, "sessionId")?;
+            let version = p["version"].as_u64().ok_or_else(|| PluginError::invalid("缺少媒体版本"))?;
+            let event = serde_json::from_value(p["event"].clone())
+                .map_err(|_| PluginError::invalid("未知播放器事件"))?;
+            manager.sessions.prepared_session(id, version)?;
+            json!(manager.diagnostics.player_event(id, version, event))
         }
         "assets.prepare" => {
             manager

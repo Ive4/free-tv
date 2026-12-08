@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { testPhonePlaybackHandoff, testTvPlaybackHandoff } from "./test-playback-handoff.mjs";
 import { openSettings, openPluginCenter, openRecommendations, installedTab, importTab, pasteSource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
 // Windows integration: real Rust/QuickJS + real React + Edge media decoding.
@@ -23,6 +24,7 @@ import { testPreferences } from "./test-preferences.mjs";
 import { testSourceManagement } from "./test-source-management.mjs";
 import { testPluginCollection } from "./test-plugin-collection.mjs";
 import { testPluginSync } from "./test-plugin-sync.mjs";
+import { testLibrarySync } from "./test-library-sync.mjs";
 import { testAndroidTv, testDesktopRemoteNavigation, testPhoneRemote } from "./test-android-tv.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -48,17 +50,19 @@ try {
   page = await browser.newPage({ viewport: { width: 1180, height: 820 } });
   // Generate original H.264 media locally; no downloaded content or FFmpeg needed.
   await page.goto("about:blank");
-  const recording = await page.evaluate(async () => {
+  const clipDuration = process.argv.some(arg => ["--ass-subtitles", "--external-audio"].includes(arg)) ? 11000 : 6000;
+  const audioFixture = process.argv.some(arg => ["--external-audio", "--downloads"].includes(arg)) ? toneWav(12) : null;
+  const recording = await page.evaluate(async duration => {
     const mime = ["video/mp4;codecs=avc1.42001E", "video/mp4;codecs=avc1.42E01E", "video/mp4"].find(x => MediaRecorder.isTypeSupported(x));
     if (!mime) throw new Error("Browser cannot record an H.264 MP4 fixture");
     const canvas = document.createElement("canvas"); canvas.width = 320; canvas.height = 180;
     const context = canvas.getContext("2d"), stream = canvas.captureStream(20), recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 200000 });
     const chunks = [], finished = new Promise(resolve => { recorder.onstop = resolve; }); recorder.ondataavailable = event => chunks.push(event.data);
     recorder.start(); const started = performance.now();
-    await new Promise(resolve => { const draw = () => { const elapsed = performance.now() - started; context.fillStyle = "#19334a"; context.fillRect(0, 0, 320, 180); context.fillStyle = "#60cdff"; context.fillRect((elapsed / 15) % 280, 120, 40, 20); context.font = "24px sans-serif"; context.fillText("FreeTV / local fixture", 24, 75); if (elapsed < 6000) requestAnimationFrame(draw); else resolve(); }; draw(); });
+    await new Promise(resolve => { const draw = () => { const elapsed = performance.now() - started; context.fillStyle = "#19334a"; context.fillRect(0, 0, 320, 180); context.fillStyle = "#60cdff"; context.fillRect((elapsed / 15) % 280, 120, 40, 20); context.font = "24px sans-serif"; context.fillText("FreeTV / local fixture", 24, 75); if (elapsed < duration) requestAnimationFrame(draw); else resolve(); }; draw(); });
     recorder.stop(); await finished; stream.getTracks().forEach(t => t.stop());
     const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer()); let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte); return btoa(binary);
-  });
+  }, clipDuration);
   const clip = Buffer.from(recording, "base64"); await writeFile(join(output, "clip.mp4"), clip);
   const boxes = []; for (let offset = 0; offset + 8 <= clip.length;) { const size = clip.readUInt32BE(offset); assert(size >= 8 && offset + size <= clip.length, "Expected bounded MP4 boxes"); boxes.push({ offset, size, type: clip.toString("ascii", offset + 4, offset + 8) }); offset += size; }
   const firstFragment = boxes.find(b => b.type === "moof"); assert(firstFragment, "Expected fragmented MP4");
@@ -66,7 +70,9 @@ try {
   const upstream = [], distributionRequests = [];
   const distributionFiles = new Map();
   const delayedDownloads = new Map();
-  server = createServer((req, res) => {
+  let unblockDownload, downloadOffline = false;
+  const downloadDelay = new Promise(resolve => { unblockDownload = resolve; });
+  server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
     if (url.pathname.startsWith("/distribution/")) {
       distributionRequests.push({ path: url.pathname, headers: req.headers });
@@ -77,17 +83,69 @@ try {
       if (delay) return void delay.then(() => res.end(content));
       return res.end(content);
     }
-    upstream.push({ url: url.pathname + url.search, range: req.headers.range, token: req.headers["x-fixture-token"] });
+    const m3uFixture = process.argv.some(arg => ["--m3u-import", "--open-media", "--downloads"].includes(arg))
+      && (url.pathname === "/m3u-clip.mp4" || url.pathname.startsWith("/m3u-hls/"));
+    const dashFixture = process.argv.some(arg => ["--open-media", "--downloads"].includes(arg)) && url.pathname.startsWith("/dash/");
+    const torrentFixture = process.argv.some(arg => ["--torrent-playback", "--playback-handoff-tv"].includes(arg))
+      && url.pathname.startsWith("/torrent-video/");
+    upstream.push({ url: url.pathname + url.search, range: req.headers.range, token: req.headers["x-fixture-token"], publicFixture: m3uFixture || torrentFixture || dashFixture });
     if (url.pathname === "/") { res.writeHead(200); return res.end("fixture root"); }
-    if (req.headers["x-fixture-token"] !== "local-fixture") { res.writeHead(403); return res.end("missing provider header"); }
+    if (!m3uFixture && !torrentFixture && !dashFixture && req.headers["x-fixture-token"] !== "local-fixture") { res.writeHead(403); return res.end("missing provider header"); }
+    if (downloadOffline && (m3uFixture || dashFixture || url.searchParams.has("offline-track"))) {
+      res.writeHead(503);
+      return res.end();
+    }
+    const mediaPath = m3uFixture ? url.pathname.replace(/^\/m3u-/, "/") : url.pathname;
     let body, type;
     if (url.pathname === "/search") { type = "application/json"; body = Buffer.from(JSON.stringify({ items: [{ id: "one", title: "合成影像 · FreeTV", type: "short", cover: `${base}/cover.svg`, episodeCount: 3 }], next: null })); }
     else if (url.pathname === "/cover.svg") { type = "image/svg+xml"; body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#173b50"/><circle cx="220" cy="160" r="120" fill="#245e78"/><text x="35" y="340" fill="#b9e8ff" font-size="42">FreeTV</text><text x="35" y="380" fill="#7babbf" font-size="17">LOCAL FIXTURE</text></svg>'); }
-    else if (url.pathname === "/clip.mp4") { body = clip; type = "video/mp4"; }
+    else if (mediaPath === "/clip.mp4" || torrentFixture) { body = clip; type = "video/mp4"; }
+    else if (url.pathname === "/download-clip.mp4") {
+      if (downloadOffline) { res.writeHead(503); return res.end(); }
+      if (req.headers.range === "bytes=0-262143") await downloadDelay;
+      if (res.destroyed) return;
+      body = clip;
+      type = "video/mp4";
+      res.setHeader("ETag", '"download-fixture"');
+    }
+    else if (audioFixture && url.pathname === "/external-audio.wav") {
+      if (req.headers["x-audio-fixture"] !== "audio-owner") {
+        res.writeHead(403);
+        return res.end("missing audio header");
+      }
+      body = audioFixture;
+      type = "audio/wav";
+    }
+    else if (url.pathname === "/style.ass") {
+      type = "text/x-ssa";
+      body = Buffer.from(String.raw`[Script Info]
+ScriptType: v4.00+
+PlayResX: 320
+PlayResY: 180
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Liberation Sans,32,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.70,0:00:03.30,Default,,0,0,0,,{\pos(72,50)\c&H0000FF&}第一句
+Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第二句
+`);
+    }
     else if (url.pathname === "/test-en.vtt" || url.pathname === "/test-zh.vtt") { body = Buffer.from("WEBVTT\n\n00:00.000 --> 00:06.000\nFixture subtitle\n"); type = "text/vtt"; }
-    else if (url.pathname === "/hls/init.mp4") { body = initialization; type = "video/mp4"; }
-    else if (url.pathname === "/hls/segment.m4s") { body = fragment; type = "video/mp4"; }
-    else if (url.pathname === "/hls/list.m3u8") { type = "application/vnd.apple.mpegurl"; body = Buffer.from('#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:7\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6.1,\nsegment.m4s\n#EXT-X-ENDLIST\n'); }
+    else if (dashFixture && url.pathname === "/dash/fixture.mpd") {
+      type = "application/dash+xml";
+      body = Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>
+        <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S" minBufferTime="PT0.5S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">
+          <Period id="main"><AdaptationSet id="video" contentType="video" segmentAlignment="true">
+            <Representation id="fixture" mimeType="video/mp4" codecs="avc1.42001E" bandwidth="200000" width="320" height="180">
+              <SegmentList timescale="1000" duration="6000"><Initialization sourceURL="init.mp4"/><SegmentURL media="segment.m4s"/></SegmentList>
+            </Representation>
+          </AdaptationSet></Period>
+        </MPD>`);
+    }
+    else if (mediaPath === "/hls/init.mp4" || url.pathname === "/dash/init.mp4") { body = initialization; type = "video/mp4"; }
+    else if (mediaPath === "/hls/segment.m4s" || url.pathname === "/dash/segment.m4s") { body = fragment; type = "video/mp4"; }
+    else if (mediaPath === "/hls/list.m3u8") { type = "application/vnd.apple.mpegurl"; body = Buffer.from('#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:7\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6.1,\nsegment.m4s\n#EXT-X-ENDLIST\n'); }
     else { res.writeHead(404); return res.end(); }
     let status = 200, headers = { "Content-Type": type, "Accept-Ranges": "bytes" };
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
@@ -106,7 +164,9 @@ try {
   if (!process.argv.includes("--frontend") && !process.argv.includes("--experience")) await page.addInitScript(() => { if (!localStorage.getItem("hpp.preferences")) localStorage.setItem("hpp.preferences", JSON.stringify({ homeMode: "multiple", homeIds: [], autoNext: false })); });
   await page.goto(`${ui}tests/plugins.html`);
   if (process.argv.includes("--playback-handoff-tv")) {
-    await testTvPlaybackHandoff({ browser, connectPage, dispatch, base, ui, root, report });
+    distributionFiles.set("/distribution/handoff.torrent", videoTorrent(clip, base + "/torrent-video/"));
+    const torrentReads = () => upstream.filter(request => request.url.startsWith("/torrent-video/")).length;
+    await testTvPlaybackHandoff({ browser, connectPage, dispatch, base, ui, root, report, torrentReads });
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--playback-handoff-phone")) {
     await testPhonePlaybackHandoff({ browser, connectPage, dispatch, base, ui, root, report });
@@ -120,12 +180,430 @@ try {
   } else if (process.argv.includes("--phone-remote")) {
     await testPhoneRemote({ browser, connectPage, dispatch, ui, root, report });
     assert.deepEqual(errors, []);
+  } else if (process.argv.includes("--downloads")) {
+    const source = `
+      export const meta={id:"fixture.download-ui",name:"离线下载测试源",version:"1.0.0",protocol:1,allowInsecureHttp:true,defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
+      const item={id:"movie",title:"离线下载测试影片"};
+      const hls={id:"hls",title:"HLS 轨道离线样本"};
+      export default ()=>({
+        search:{search({query}){return {items:[query.includes("轨道")?hls:item],next:null};}},
+        media:{
+          getDetail({id}){return {...(id==="hls"?hls:item),playlists:[{id:"main",episodes:[{id:"ep",index:1}]}]};},
+          resolvePlayback({mediaId}){
+            if (mediaId==="hls") return {
+              streams:[{url:${JSON.stringify(base + "/m3u-hls/list.m3u8")},format:"hls"}],
+              subtitles:[{url:${JSON.stringify(base + "/test-en.vtt?offline-track=default")},format:"vtt",label:"默认字幕",default:true},
+                         {url:${JSON.stringify(base + "/test-zh.vtt?offline-track=selected")},format:"vtt",label:"所选字幕"}],
+              audioTracks:[{id:"selected",url:${JSON.stringify(base + "/external-audio.wav?offline-track=selected")},format:"progressive",
+                            label:"所选配音",headers:{"X-Audio-Fixture":"audio-owner"}}],
+            };
+            return {streams:[{url:${JSON.stringify(base + "/download-clip.mp4")},format:"progressive"}]};
+          }
+        }
+      });
+    `;
+    assert.equal((await dispatch({action:"import",params:{code:source}})).value?.status, "ready");
+    try {
+      await page.reload();
+      const navigation = page.getByRole("navigation", { name:"主导航" });
+      await navigation.getByRole("button", { name:"搜索",exact:true }).click();
+      const search = page.getByRole("textbox",{name:"搜索所有插件"});
+      await search.fill("离线下载测试影片");
+      await search.press("Enter");
+      await page.getByRole("button", { name:/离线下载测试影片/ }).click();
+      await page.getByRole("button", { name:"立即播放",exact:true }).click();
+      await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.1);
+      await playerPanel(page, "播放设置");
+      const save = page.getByRole("button", {name:"保存离线",exact:true});
+      await save.click();
+      await page.getByRole("status").filter({hasText:"已加入离线下载"}).waitFor();
+      await save.click();
+      await page.getByRole("status").filter({hasText:"已加入离线下载"}).waitFor();
+      assert.equal((await dispatch({action:"download.list",params:{}})).value.length, 1);
+      await page.getByRole("button",{name:"返回",exact:true}).click();
+      await navigation.getByRole("button",{name:"我的",exact:true}).click();
+      await page.getByRole("button",{name:"离线下载",exact:true}).click();
+      await page.getByRole("button",{name:"暂停下载",exact:true}).click();
+      await page.getByRole("button",{name:"继续下载",exact:true}).waitFor();
+      unblockDownload();
+      await page.getByRole("button",{name:"继续下载",exact:true}).click();
+      const watch = page.getByRole("button",{name:"离线观看",exact:true});
+      await watch.waitFor();
+      const count = upstream.filter(request => request.url === "/download-clip.mp4").length;
+      downloadOffline = true;
+      await watch.click();
+      await page.getByRole("region",{name:"离线播放器"}).waitFor();
+      await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.2);
+      assert.equal(upstream.filter(request => request.url === "/download-clip.mp4").length, count);
+      page.once("dialog", dialog => void dialog.accept());
+      await page.getByRole("button",{name:"删除下载",exact:true}).click();
+      await page.getByText("还没有离线下载。", {exact:true}).waitFor();
+      report.passed.push("离线下载任务去重、暂停、继续、上游失效后实际解码和删除");
+      downloadOffline = false;
+      await navigation.getByRole("button",{name:"搜索",exact:true}).click();
+      await search.fill("HLS 轨道离线样本");
+      await search.press("Enter");
+      await page.getByRole("button", {name:/HLS 轨道离线样本/}).click();
+      await page.getByRole("button", {name:"立即播放",exact:true}).click();
+      await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.1);
+      await playerPanel(page, "播放设置");
+      await page.getByRole("combobox", {name:"字幕",exact:true}).selectOption({label:"所选字幕"});
+      await page.getByRole("combobox", {name:"音轨",exact:true}).selectOption({label:"所选配音"});
+      await save.click();
+      await page.getByRole("status").filter({hasText:"已加入离线下载"}).waitFor();
+      await page.getByRole("button",{name:"返回",exact:true}).click();
+      await navigation.getByRole("button",{name:"我的",exact:true}).click();
+      await page.getByRole("button",{name:"离线下载",exact:true}).click();
+      const segmented = [
+        { path:"/m3u-hls/list.m3u8", format:"hls", title:"HLS 轨道离线样本" },
+        { path:"/dash/fixture.mpd", format:"dash", title:"DASH 离线样本" },
+      ];
+      for (const sample of segmented.filter(sample => sample.format === "dash")) {
+        const input = await dispatch({action:"media.open_input",params:{url:base + sample.path,requestId:sample.format + "-offline"}});
+        assert(input.ok, JSON.stringify(input));
+        assert.equal(input.value.format, sample.format);
+        const added = await dispatch({action:"download.add",params:{sessionId:input.value.sessionId,version:input.value.version,title:sample.title}});
+        assert(added.ok, JSON.stringify(added));
+        await dispatch({action:"media.release",params:{sessionId:input.value.sessionId}});
+        await page.getByRole("listitem").filter({hasText:sample.title}).getByRole("button",{name:"离线观看",exact:true}).waitFor();
+      }
+      const beforeOffline = upstream.length;
+      const hlsJob = (await dispatch({action:"download.list",params:{}})).value.find(job => job.format === "hls");
+      await page.getByRole("listitem").filter({hasText:segmented[0].title}).getByRole("button",{name:"离线观看",exact:true}).waitFor();
+      downloadOffline = true;
+      const archivedHls = await dispatch({action:"download.open",params:{id:hlsJob.id}});
+      assert.equal(archivedHls.value.playback.subtitles[0].label, "所选字幕");
+      assert.equal(archivedHls.value.playback.audioTracks[0].label, "所选配音");
+      await dispatch({action:"media.release",params:{sessionId:archivedHls.value.sessionId}});
+      const reads = [];
+      page.on("response", response => {
+        if (new URL(response.url()).pathname.startsWith("/hpp/")) reads.push([response.url(), response.status()]);
+      });
+      for (const sample of segmented) {
+        const currentVideo = page.locator("video");
+        const previousUrl = await currentVideo.count() ? await currentVideo.evaluate(video => video.currentSrc) : "";
+        await page.getByRole("listitem").filter({hasText:sample.title}).getByRole("button",{name:"离线观看",exact:true}).click();
+        await page.waitForFunction(previous => {
+          const video = document.querySelector("video");
+          return video?.currentSrc && video.currentSrc !== previous && video.currentTime > 0.1;
+        }, previousUrl, {timeout: 8000}).catch(async cause => {
+          const video = await page.locator("video").evaluate(element => ({
+            src:element.currentSrc, ready:element.readyState, time:element.currentTime, error:element.error?.message,
+          }));
+          throw new Error("Offline " + sample.format + " did not start: " + JSON.stringify({video, reads, errors}), {cause});
+        });
+        await page.locator("video").evaluate(video => { video.currentTime = 3; });
+        await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 3 && !document.querySelector("video")?.seeking);
+        if (sample.format === "hls") {
+          await page.waitForFunction(() => {
+            const video = document.querySelector("video");
+            return video?.muted && Array.from(video.textTracks).some(track => track.label === "所选字幕" && track.mode === "showing");
+          });
+        }
+      }
+      assert.equal(upstream.length, beforeOffline);
+      assert.deepEqual(errors, []);
+      report.passed.push("HLS 与 DASH 在上游断开后起播并拖动，HLS 保留用户选择的配音和字幕");
+    } finally {
+      unblockDownload();
+    }
+  } else if (process.argv.includes("--library-sync")) {
+    await testLibrarySync({ page, browser, connectPage, dispatch, root, ui, report });
+    assert.deepEqual(errors, []);
   } else if (process.argv.includes("--preferences")) {
     await testPreferences({ page, browser, dispatch, base, ui, output, report });
   } else if (process.argv.includes("--experience")) {
     await testWatchExperience({ page, browser, dispatch, base, ui, root, output, report });
   } else if (process.argv.includes("--frontend")) {
     await testFrontend({ page, browser, dispatch, base, ui, root, output, report });
+  } else if (process.argv.includes("--external-audio")) {
+    const source = `
+      export const meta={id:"fixture.audio",name:"独立音轨测试源",version:"1.0.0",protocol:1,allowInsecureHttp:true,defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
+      const item={id:"movie",title:"独立音轨测试影片"};
+      export default hg=>({
+        search:{search(){return {items:[item],next:null};}},
+        media:{
+          getDetail(){return {...item,playlists:[{id:"main",episodes:[{id:"ep",index:1}]}]};},
+          resolvePlayback(){return {
+            streams:[{url:${JSON.stringify(base + "/clip.mp4")},format:"progressive"}],
+            audioTracks:[{id:"dub",url:${JSON.stringify(base + "/external-audio.wav")},format:"progressive",label:"独立配音",headers:{"X-Audio-Fixture":"audio-owner"}}]
+          };}
+        }
+      });
+    `;
+    assert.equal((await dispatch({action:"import",params:{code:source}})).value?.status, "ready");
+    await page.addInitScript(() => {
+      const NativeAudio = window.Audio;
+      window.Audio = function Audio(...args) {
+        const element = new NativeAudio(...args);
+        window.externalAudioFixture = element;
+        return element;
+      };
+    });
+    await page.reload();
+    await page.getByRole("navigation", { name:"主导航" }).getByRole("button", { name:"搜索",exact:true }).click();
+    const search = page.getByRole("textbox",{name:"搜索所有插件"});
+    await search.fill("独立音轨测试影片");
+    await search.press("Enter");
+    await page.getByRole("button", { name:/独立音轨测试影片/ }).click();
+    await page.getByRole("button", { name:"立即播放",exact:true }).click();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.1);
+    await playerPanel(page, "播放设置");
+    const choice = page.getByRole("combobox",{name:"音轨",exact:true});
+    await choice.selectOption({label:"独立配音"});
+    const synchronized = () => page.waitForFunction(() => {
+      const audio = window.externalAudioFixture, video = document.querySelector("video");
+      return audio && video && audio.readyState >= 3 && !audio.paused &&
+        video.muted && Math.abs(audio.currentTime - video.currentTime) < 0.35;
+    });
+    await synchronized();
+    const beforeSeek = await page.locator("video").evaluate(video => {
+      const original = video.currentTime;
+      video.pause();
+      video.currentTime = 8;
+      return original;
+    });
+    assert(beforeSeek < 8);
+    await page.waitForFunction(() => {
+      const audio = window.externalAudioFixture;
+      return audio.paused && Math.abs(audio.currentTime - 8) < 0.35;
+    });
+    await page.locator("video").evaluate(async video => {
+      video.playbackRate = 1.5;
+      await video.play();
+    });
+    await synchronized();
+    await page.evaluate(() => window.externalAudioFixture.dispatchEvent(new Event("waiting")));
+    await page.getByRole("status").filter({hasText:"音轨加载中"}).waitFor();
+    assert.equal(await page.evaluate(() => window.externalAudioFixture.paused), true);
+    await page.evaluate(() => window.externalAudioFixture.dispatchEvent(new Event("canplay")));
+    await synchronized();
+    assert.equal(await page.evaluate(() => window.externalAudioFixture.playbackRate), 1.5);
+    await page.locator("video").evaluate(video => video.pause());
+    await page.waitForFunction(() => window.externalAudioFixture.paused);
+    await choice.selectOption({label:"视频原声"});
+    await page.waitForFunction(() => !document.querySelector("video").muted &&
+      !window.externalAudioFixture.getAttribute("src"));
+    assert(upstream.some(request => request.url === "/external-audio.wav"));
+    assert.deepEqual(errors, []);
+    report.passed.push("独立音轨实际解码、定位、缓冲事件后重新同步、1.5 倍速、暂停和恢复原声");
+  } else if (process.argv.includes("--ass-subtitles")) {
+    const rendererLogs = [];
+    page.on("console", message => {
+      if (/(ass|wasm|font|worker)/i.test(message.text())) rendererLogs.push(message.text());
+    });
+    const source = `
+      export const meta={id:"fixture.ass",name:"ASS 测试源",version:"1.0.0",protocol:1,allowInsecureHttp:true,defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
+      const item={id:"movie",title:"ASS 测试影片"};
+      export default hg=>({
+        search:{search(){return {items:[item],next:null};}},
+        media:{
+          getDetail(){return {...item,playlists:[{id:"main",episodes:[{id:"ep",index:1}]}]};},
+          resolvePlayback(){return {
+            streams:[{url:${JSON.stringify(base + "/clip.mp4")},format:"progressive"}],
+            subtitles:[
+              {url:${JSON.stringify(base + "/style.ass")},format:"ass",label:"ASS 样式",default:true},
+              {url:${JSON.stringify(base + "/test-en.vtt")},format:"vtt",label:"普通字幕"}
+            ]
+          };}
+        }
+      });
+    `;
+    const added = await dispatch({action:"import",params:{code:source}});
+    assert.equal(added.value?.status,"ready");
+    await page.reload();
+    await page.getByRole("navigation", { name:"主导航" }).getByRole("button", { name:"搜索",exact:true }).click();
+    const search = page.getByRole("textbox",{name:"搜索所有插件"});
+    await search.fill("ASS 测试影片");
+    await search.press("Enter");
+    await page.getByRole("button", { name:/ASS 测试影片/ }).click();
+    await page.getByRole("button", { name:"立即播放",exact:true }).click();
+    const canvas = page.locator(".libassjs-canvas");
+    const draw = async (time, channel) => {
+      await page.waitForFunction(() => document.querySelector("video")?.readyState >= 1);
+      await page.locator("video").evaluate((video, time) => { video.pause(); video.currentTime = time; }, time);
+      await page.waitForFunction(({time, channel}) => {
+        const video = document.querySelector("video"), canvas = document.querySelector(".libassjs-canvas");
+        if (!canvas?.width || !canvas.height || !video || Math.abs(video.currentTime - time) > 0.9) return false;
+        const rgba = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+        for (let i = 0; i < rgba.length; i += 4) {
+          if (rgba[i + 3] > 127 && rgba[i + channel] > 192 && rgba[i + 1 - channel] < 64) return true;
+        }
+        return false;
+      }, {time, channel}, {timeout: 6000}).catch(async error => {
+        const state = await page.evaluate(() => {
+          const video = document.querySelector("video"), canvas = document.querySelector(".libassjs-canvas");
+          return {time:video?.currentTime, paused:video?.paused, canvas:canvas ? [canvas.width, canvas.height] : null};
+        });
+        throw new Error(`ASS draw at ${time}: ${JSON.stringify({state, rendererLogs, asset:upstream.some(request => request.url === "/style.ass"), errors})}`, {cause:error});
+      });
+      return canvas.evaluate(element => element.toDataURL());
+    };
+    const first = await draw(1.2, 0);
+    const afterSeek = await draw(8.1, 1);
+    assert.notEqual(first, afterSeek);
+    await playerPanel(page, "播放设置");
+    await page.getByRole("combobox",{name:"字幕",exact:true}).selectOption({label:"普通字幕"});
+    await canvas.waitFor({state:"detached"});
+    await page.getByRole("combobox",{name:"字幕",exact:true}).selectOption({label:"ASS 样式"});
+    await canvas.waitFor();
+    await page.getByRole("combobox",{name:"字幕",exact:true}).selectOption({label:"字幕关闭"});
+    await canvas.waitFor({state:"detached"});
+    assert(upstream.some(req => req.url === "/style.ass"));
+    assert.deepEqual(errors, []);
+    report.passed.push("ass_seek_switch_disposes_renderer：ASS 实际绘制、拖动、切换 VTT 与关闭时清理");
+  } else if (process.argv.includes("--external-playback")) {
+    const rtsp = "rtsp://media.example/live";
+    const source = `
+      export const meta={id:"fixture.ext",name:"外部播放测试",version:"1.0.0",protocol:1,allowInsecureHttp:true,defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
+      const item={id:"movie",title:"外部播放夹具"};
+      export default hg=>({
+        search:{search(){return {items:[item],next:null};}},
+        media:{
+          getDetail(){return {...item,playlists:[{id:"main",episodes:[{id:"ep",index:1}]}]};},
+          resolvePlayback(){return {streams:[
+            {kind:"external",url:${JSON.stringify(rtsp)},label:"RTSP"},
+            {url:${JSON.stringify(base + "/clip.mp4")},format:"progressive",label:"普通视频"}
+          ]};}
+        }
+      });
+    `;
+    const added = await dispatch({action:"import",params:{code:source}});
+    assert.equal(added.value?.status,"ready");
+    await page.reload();
+    await page.getByRole("navigation", { name:"主导航" }).getByRole("button", { name:"搜索",exact:true }).click();
+    const search = page.getByRole("textbox",{name:"搜索所有插件"});
+    await search.fill("外部播放夹具");
+    await search.press("Enter");
+    await page.getByRole("button", { name:/外部播放夹具/ }).click();
+    await page.getByRole("button", { name:"立即播放",exact:true }).click();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
+    await playerPanel(page,"播放设置");
+    const streams = page.getByRole("combobox", {name:"源播放流"});
+    const confirmation = page.getByRole("region",{name:"外部播放确认"});
+    await streams.selectOption({label:"RTSP"});
+    await confirmation.getByRole("button",{name:"取消",exact:true}).click();
+    assert.deepEqual(await page.evaluate(() => window.__HPP_TEST_OPENED_URLS__), []);
+    await streams.selectOption({label:"RTSP"});
+    await page.evaluate(() => { window.__HPP_TEST_EXTERNAL_ERROR__ = true; });
+    await confirmation.getByRole("button",{name:"确认打开",exact:true}).click();
+    await confirmation.getByRole("status").getByText("没有可用的系统处理程序").waitFor();
+    await confirmation.getByRole("button",{name:"复制地址",exact:true}).waitFor();
+    await page.evaluate(() => { window.__HPP_TEST_EXTERNAL_ERROR__ = false; });
+    await confirmation.getByRole("button",{name:"确认打开",exact:true}).evaluate(button => { button.click(); button.click(); });
+    await confirmation.getByText("已交给系统打开。").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__HPP_TEST_OPENED_URLS__), [rtsp, rtsp]);
+    assert.deepEqual(errors, []);
+    report.passed.push("普通视频优先，外部线路取消无调用，确认单次交接与失败后复制");
+  } else if (process.argv.includes("--open-media")) {
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: "打开媒体", exact: true }).click();
+    const address = page.getByRole("textbox", { name: "媒体地址" });
+    const play = page.getByRole("button", { name: "播放", exact: true }).first();
+    await address.fill("file:///outside-selection.mp4");
+    await play.click();
+    await page.getByRole("alert").waitFor();
+    assert.equal(await address.inputValue(), "file:///outside-selection.mp4");
+    await address.fill(base + "/m3u-clip.mp4");
+    await play.click();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
+    const previous = await page.locator("video").getAttribute("src");
+    await address.fill(base + "/m3u-hls/list.m3u8");
+    await play.click();
+    await page.waitForFunction(old => {
+      const video = document.querySelector("video");
+      return video?.getAttribute("src") !== old && video?.currentTime >= 1;
+    }, previous);
+    assert(upstream.some(req => req.url === "/m3u-hls/segment.m4s"));
+    assert.deepEqual(errors, []);
+    const previousHls = await page.locator("video").getAttribute("src");
+    await address.fill(base + "/dash/fixture.mpd");
+    await play.click();
+    await page.waitForFunction(old => {
+      const video = document.querySelector("video");
+      return video?.getAttribute("src") !== old && video?.currentTime >= 1;
+    }, previousHls);
+    assert(upstream.some(req => req.url === "/dash/init.mp4"));
+    assert(upstream.some(req => req.url === "/dash/segment.m4s"));
+    assert.deepEqual(errors, []);
+    report.passed.push("打开媒体保留错误地址，随后实际播放普通视频、HLS 和 DASH");
+  } else if (process.argv.includes("--torrent-playback")) {
+    distributionFiles.set("/distribution/fixture.torrent", videoTorrent(clip, base + "/torrent-video/"));
+    const source = `
+      export const meta = {id:"fixture.bt",name:"BT 测试源",version:"1.0.0",protocol:1,allowInsecureHttp:true};
+      const item = {id:"movie",title:"BT 合成影片"};
+      export default hg => ({
+        search: { search() { return { items:[item],next:null }; } },
+        media: {
+          getDetail() { return {...item,playlists:[{id:"main",episodes:[{id:"ep",index:1,label:"测试片段"}]}]}; },
+          resolvePlayback() {
+            if (!hg.env.features.includes("playback.torrent")) throw new hg.PluginError("UNSUPPORTED", "BT feature missing");
+            return {streams:[{kind:"torrent",url:${JSON.stringify(base + "/distribution/fixture.torrent")},label:"BT"}]};
+          },
+        },
+      });
+    `;
+    const imported = await dispatch({ action: "import", params: { code: source } });
+    assert.equal(imported.value?.status, "ready", JSON.stringify(imported));
+    await dispatch({action:"proxy.plugin.set",params:{id:"fixture.bt",mode:"direct"}});
+    await page.reload();
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "搜索", exact: true }).click();
+    await page.getByRole("textbox", { name: "搜索所有插件" }).fill("BT 合成影片");
+    await page.getByRole("textbox", { name: "搜索所有插件" }).press("Enter");
+    await page.getByRole("button", { name: /BT 合成影片/ }).click();
+    await page.getByRole("button", { name: "立即播放", exact: true }).click();
+    const bt = page.getByRole("button", { name: "播放 BT", exact: true });
+    await bt.click();
+    const files = page.getByRole("region", { name: "选择种子文件", exact: true });
+    await files.getByRole("button", { name: "取消选文件", exact: true }).click();
+    await files.waitFor({ state: "detached" });
+    assert.equal(upstream.filter(req => req.url.startsWith("/torrent-video/")).length, 0);
+    await bt.click();
+    await files.getByRole("button", { name: /second\.mp4/ }).click();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
+    assert(upstream.some(request => request.url.endsWith("/second.mp4")), JSON.stringify(upstream));
+    await playerPanel(page, "播放设置");
+    await page.getByRole("button", {name:"保存离线",exact:true}).click();
+    await page.getByRole("status").filter({hasText:"已加入离线下载"}).waitFor();
+    await page.getByRole("button",{name:"返回",exact:true}).click();
+    await page.getByRole("navigation",{name:"主导航"}).getByRole("button",{name:"我的",exact:true}).click();
+    await page.getByRole("button",{name:"离线下载",exact:true}).click();
+    await page.getByRole("button",{name:"离线观看",exact:true}).click();
+    await page.getByRole("region",{name:"离线播放器"}).waitFor();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.3);
+    assert.deepEqual(errors, []);
+    report.passed.push("BT 点播线路、取消文件选择、选文件、Range 实际播放和显式保存后的离线播放");
+  } else if (process.argv.includes("--m3u-import")) {
+    distributionFiles.set("/distribution/channels.m3u", [
+      "#EXTM3U",
+      '#EXTINF:-1 tvg-id="news" group-title="新闻",合成新闻',
+      "../m3u-clip.mp4",
+      '#EXTINF:-1 tvg-id="sports" group-title="体育",合成体育',
+      "../m3u-hls/list.m3u8",
+    ].join("\n"));
+    await openPluginCenter(page);
+    await importTab(page);
+    await page.getByRole("textbox", { name: "来源地址", exact: true }).fill(`${base}/distribution/channels.m3u`);
+    await page.getByRole("button", { name: "读取", exact: true }).click();
+    const preview = page.getByRole("region", { name: "读取预览", exact: true });
+    await preview.getByText("已识别为 M3U 直播列表", { exact: true }).waitFor();
+    await preview.getByRole("button", { name: "保存订阅 · M3U 直播列表", exact: true }).click();
+    await page.getByRole("button", { name: "刷新订阅 · M3U 直播列表", exact: true }).waitFor();
+    await preview.getByRole("button", { name: "导入所选（1）", exact: true }).click();
+    await page.getByRole("region", { name: "插件导入结果" }).getByText("M3U 直播列表 · 已安装并启用", { exact: true }).waitFor();
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "分类", exact: true }).click();
+    await page.getByRole("button", { name: "直播 · M3U 直播列表", exact: true }).click();
+    const groups = page.getByRole("group", { name: "频道分组" });
+    await groups.getByRole("button", { name: "新闻" }).click();
+    await page.getByRole("button", { name: "合成新闻", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
+    assert(upstream.some(request => request.url === "/m3u-clip.mp4"));
+    await groups.getByRole("button", { name: "体育" }).click();
+    await page.getByRole("button", { name: "合成体育", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
+    assert(upstream.some(request => request.url === "/m3u-hls/segment.m4s"));
+    assert.deepEqual(errors, []);
+    report.passed.push("M3U 导入、保存订阅、按组切换频道、实际 MP4 和 HLS 播放");
   } else if (process.argv.includes("--collection-import")) {
     await testPluginCollection({ page, dispatch, base, distributionFiles, report });
   } else if (process.argv.includes("--import-auto")) {
@@ -392,11 +870,14 @@ export default class extends Extension {
   assert.equal(selectedServers[JSON.stringify(["source","fixture.local"])], "source-backup");
   assert.equal(selectedServers[JSON.stringify(["resolver","fixture.selection-resolver"])], "resolver-backup");
   await page.screenshot({path:join(output,"resolver-playback-options.png")});
-  await chooseEpisode(page, '备用流测试');
-  await page.getByRole("alert").filter({hasText:"当前播放器尚不支持该媒体格式"}).waitFor();
-  await page.getByLabel("源播放流",{exact:true}).selectOption("1");
-  await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
-  report.passed.push("An unsupported first candidate keeps the host-owned stream selector available so another candidate can be played");
+  const fallbackRequestStart = upstream.length;
+  await chooseEpisode(page, "备用流测试");
+  await page.waitForFunction(() => {
+    const streams = document.querySelector('[aria-label="源播放流"]');
+    return streams?.value === "1" && !streams.disabled && document.querySelector("video")?.currentTime > 0.5;
+  });
+  assert(upstream.slice(fallbackRequestStart).some(request => request.url === "/unavailable.mpd"));
+  report.passed.push("An unavailable DASH manifest falls back to MP4 while keeping the source stream selector available");
   report.passed.push("Source and resolver server controls use separate IDs, resolver candidate streams play, and refresh retains both stages' selections");
   await page.getByRole("button",{name:"关闭面板"}).click();
   await page.getByRole("button", { name: "返回", exact: true }).click();
@@ -735,7 +1216,7 @@ export default class extends Extension {
   assert(distributionRequests.every(r => !r.headers.cookie && !r.headers.authorization && !r.headers["x-fixture-token"]));
   report.passed.push("Native-file selection transport, local relative manifest, install-only, redirected extensionless remote manifest, selected-only downloads, identity mismatch isolation, update preview without replacement, failed-update restoration and selected higher-version installation");
   }
-  assert.deepEqual(errors, []); assert.deepEqual(report.external, []); assert(upstream.every(r => r.url === "/" || r.token === "local-fixture"));
+  assert.deepEqual(errors, []); assert.deepEqual(report.external, []); assert(upstream.every(r => r.url === "/" || r.publicFixture || r.token === "local-fixture"));
   await writeFile(join(output, "upstream.json"), JSON.stringify(upstream, null, 2));
 } catch (e) {
   report.error = String(e.stack || e); process.exitCode = 1; console.error(report.error); await page?.screenshot({ path: join(output, "failure.png") }).catch(() => {});
@@ -743,4 +1224,52 @@ export default class extends Extension {
   await writeFile(join(output, "report.json"), JSON.stringify(report, null, 2)); await browser?.close(); await vite?.close(); server?.closeAllConnections(); await new Promise(resolve => server ? server.close(resolve) : resolve()); host?.kill();
   assert(resolve(data).startsWith(resolve(tmpdir()) + sep) && basename(data).startsWith("hghub-hpp-"), "Refuse cleanup outside the generated fixture directory");
   await rm(data, { recursive: true, force: true }); console.log(JSON.stringify(report, null, 2)); console.log(`Artifacts: ${output}`);
+}
+
+
+function videoTorrent(clip, webseed) {
+  const joined = Buffer.concat([clip, clip]);
+  const pieceLength = 16384;
+  const pieces = Buffer.concat(Array.from({ length: Math.ceil(joined.length / pieceLength) }, (_, index) => {
+    return createHash("sha1").update(joined.subarray(index * pieceLength, (index + 1) * pieceLength)).digest();
+  }));
+  const files = ["first.mp4", "second.mp4"].map(name => ({ length: clip.length, path: [name] }));
+  return bencode({ info: { files, name: "fixture", "piece length": pieceLength, pieces }, "url-list": [webseed] });
+}
+
+function bencode(value) {
+  if (typeof value === "number") return Buffer.from(`i${value}e`);
+  if (typeof value === "string" || Buffer.isBuffer(value)) {
+    const bytes = Buffer.from(value);
+    return Buffer.concat([Buffer.from(`${bytes.length}:`), bytes]);
+  }
+  if (Array.isArray(value)) return Buffer.concat([Buffer.from("l"), ...value.map(bencode), Buffer.from("e")]);
+  return Buffer.concat([
+    Buffer.from("d"),
+    ...Object.keys(value).sort().flatMap(key => [bencode(key), bencode(value[key])]),
+    Buffer.from("e"),
+  ]);
+}
+
+
+function toneWav(seconds) {
+  const sampleRate = 16000;
+  const sampleCount = seconds * sampleRate;
+  const wave = Buffer.alloc(44 + sampleCount * 2);
+  wave.write("RIFF", 0);
+  wave.writeUInt32LE(wave.length - 8, 4);
+  wave.write("WAVEfmt ", 8);
+  wave.writeUInt32LE(16, 16);
+  wave.writeUInt16LE(1, 20);
+  wave.writeUInt16LE(1, 22);
+  wave.writeUInt32LE(sampleRate, 24);
+  wave.writeUInt32LE(sampleRate * 2, 28);
+  wave.writeUInt16LE(2, 32);
+  wave.writeUInt16LE(16, 34);
+  wave.write("data", 36);
+  wave.writeUInt32LE(sampleCount * 2, 40);
+  for (let sample = 0; sample < sampleCount; sample++) {
+    wave.writeInt16LE(Math.round(2500 * Math.sin(2 * Math.PI * 440 * sample / sampleRate)), 44 + sample * 2);
+  }
+  return wave;
 }

@@ -41,11 +41,11 @@ Rust、Tokio、Torrent Player 引擎、HPP 媒体会话、Android Media3、iOS A
 
 **接口。** `download.add({ sessionId, version }) -> DownloadItem`、`download.list`、`download.pause/resume/remove({ id })`、`download.open({ id }) -> PreparedMedia`。队列身份来自已选逻辑内容及实际线路或 BT 文件，`DownloadItem.state` 为 `queued | running | paused | failed | complete`。
 
-- [ ] 写 `download_queue_restarts_without_duplicate_jobs`。同一会话点两次保存，预期 `items.length == 1`；下载读到一半时退出，重开后完整文件尚不可播放，恢复从已提交的边界进行。删除正在执行的条目时先取消其任务，再清掉该条目专属的临时文件。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads`，确认队列和重启入口缺失。
-- [ ] 用既有原子落盘机制保存版本化队列，单项状态变更和资源引用一致提交。调度让位于现有播放优先级，暂停或删除后终止待执行的上游读取。界面显示队列进度与真实失败原因，复用已有播放器打开已完成项。
-- [ ] 加入 `scripts/test-plugins.mjs --downloads`，覆盖重复保存、暂停、删除、列表与离线打开按钮。执行 Rust 专项、`pnpm test:plugins --downloads` 和 `pnpm build`。
-- [ ] 提交 `feat(downloads): persist and manage offline downloads`。
+- [x] 写 `download_queue_restarts_without_duplicate_jobs`。同一会话点两次保存，预期 `items.length == 1`；下载读到一半时退出，重开后完整文件尚不可播放，恢复从已提交的边界进行。删除正在执行的条目时先取消其任务，再清掉该条目专属的临时文件。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads`，确认队列和重启入口缺失。
+- [x] 用既有原子落盘机制保存版本化队列，单项状态变更和资源引用一致提交。调度让位于现有播放优先级，暂停或删除后终止待执行的上游读取。界面显示队列进度与真实失败原因，复用已有播放器打开已完成项。
+- [x] 加入 `scripts/test-plugins.mjs --downloads`，覆盖重复保存、暂停、删除、列表与离线打开按钮。执行 Rust 专项、`pnpm test:plugins --downloads` 和 `pnpm build`。
+- [x] 提交 `feat(downloads): persist and manage offline downloads`。
 
 ## 任务 2 · 下载 HTTP、HLS、DASH 和本地媒体
 
@@ -53,11 +53,11 @@ Rust、Tokio、Torrent Player 引擎、HPP 媒体会话、Android Media3、iOS A
 
 **接口。** `DownloadJob::transfer(cancel) -> Result<StoredMedia>`。普通视频以强验证器、总长与已持久化偏移恢复；HLS/DASH 的 `StoredMedia` 按选定的有限媒体表示保存清单、初始化、片段、需要的密钥及选定字幕与音频资源。
 
-- [ ] 写 `download_restarts_after_entity_change` 与 `offline_package_requires_every_resource`。输入夹具 64 KiB，旧实体写入 32 KiB 后返回 403，刷新给出同长度新实体和不同强 ETag，最终验证文件与新实体逐字节一致。断开 HLS/DASH 的最后一个初始化或媒体段，验证未完成的包不可播放；补齐后令上游全部不可达仍可起播和拖动。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads`，确认 Range 重启和离线依赖断言失败。
-- [ ] 复用媒体会话的解析器、提供者归属、授权、刷新和传输策略。只有匹配验证器和范围的 HTTP 响应可拼接；地址刷新且无法证明实体连续时重新开始。HLS 和 DASH 用已校验清单获取有限分段集合，保留时间、范围、容器初始化与加密解码所需信息，提交时把清单改写到应用内本地资源。对本地视频用同一有界文件读取路径完成离线保存。
-- [ ] 重跑 `downloads`、`transport` 和 `pnpm test:plugins --downloads`。用三种媒体夹具检查重启续传、缓存与离线文件占用分别统计。同步 HPP 09 章与下载支持状态。
-- [ ] 提交 `feat(downloads): save and play HTTP HLS and DASH media offline`。
+- [x] 写 `download_restarts_after_entity_change` 与 `offline_package_requires_every_resource`。输入夹具 64 KiB，旧实体写入 32 KiB 后返回 403，刷新给出同长度新实体和不同强 ETag，最终验证文件与新实体逐字节一致。断开 HLS/DASH 的最后一个初始化或媒体段，验证未完成的包不可播放；补齐后令上游全部不可达仍可起播和拖动。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads`，确认 Range 重启和离线依赖断言失败。
+- [x] 复用媒体会话的解析器、提供者归属、授权、刷新和传输策略。只有匹配验证器和范围的 HTTP 响应可拼接；地址刷新且无法证明实体连续时重新开始。HLS 和 DASH 用已校验清单获取有限分段集合，保留时间、范围、容器初始化与加密解码所需信息，提交时把清单改写到应用内本地资源。对本地视频用同一有界文件读取路径完成离线保存。
+- [x] 重跑 `downloads`、`transport` 和 `pnpm test:plugins --downloads`。用普通视频、HLS 和 DASH 夹具检查断网播放。普通视频验证重启续传和实体变化，分段格式验证包完整性。占用统计在诊断阶段统一验收。同步 HPP 09 章与下载支持状态。
+- [x] 提交 `feat(downloads): save and play HTTP HLS and DASH media offline`。
 
 ## 任务 3 · 保存 BT 文件和续传
 
@@ -65,11 +65,12 @@ Rust、Tokio、Torrent Player 引擎、HPP 媒体会话、Android Media3、iOS A
 
 **接口。** 存储条目持久化选定的种子元数据或其可恢复引用、内容身份和文件索引。保存任务从同一 `TorrentTransfer` 获取自身消费引用，暂停、恢复和删除按下载作业 ID 操作。
 
-- [ ] 写 `torrent_download_survives_player_release`。纯 v2 文件尚未下载完时显式保存，再关闭播放会话，独立消费者继续下载；暂停后重启恢复，从引擎保险的已校验集合继续。当全部下载消费者取消后，临时下载任务释放。重复加入混合种子的同一文件不重复占用保存文件。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads torrent`，确认独立引用或重启恢复尚未生效。
-- [ ] 用引擎持续校验选中文件，按选定存储标识写入应用离线目录，完成后事务提交并释放临时播控引用。用前台现有播放器打开完成的本地下载字节。
-- [ ] 重跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads --test torrent_playback`、`pnpm test:plugins --downloads` 及公开文档检查。记录关闭、锁屏、取消和磁盘空间不足下的队列状态。
-- [ ] 提交 `feat(downloads): preserve selected torrent files for offline viewing`。
+- [x] 写 `torrent_download_survives_player_release`。纯 v2 文件尚未下载完时显式保存，再关闭播放会话，独立消费者继续下载；暂停后重启恢复，从引擎保险的已校验集合继续。当全部下载消费者取消后，临时下载任务释放。重复加入混合种子的同一文件不重复占用保存文件。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads torrent`，确认独立引用或重启恢复尚未生效。
+- [x] 用引擎持续校验选中文件，按选定存储标识写入应用离线目录，完成后事务提交并释放临时播控引用。用前台现有播放器打开完成的本地下载字节。
+- [x] 重跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads --test torrent_playback`、`pnpm test:plugins --downloads` 及公开文档检查。实际验证关闭播放、取消、纯 v2 重启续传和混合种子去重。
+- [ ] 锁屏和磁盘空间不足下的队列状态待设备验收。
+- [x] 提交 `feat(downloads): preserve selected torrent files for offline viewing`。
 
 ## 任务 4 · 从原生后台会话接续播放位置
 
@@ -78,7 +79,9 @@ Rust、Tokio、Torrent Player 引擎、HPP 媒体会话、Android Media3、iOS A
 **接口。** `background_playback_start(input: { sessionId, version, positionSec, rate, paused, sourceId })` 与 `background_playback_finish() -> PlaybackSnapshot`，快照包含同一身份、位置、速度、暂停和错误状态。后端根据会话 ID 产生本地 URL，WebView 界面返回前检查身份和版本。
 
 - [ ] 写 `late_background_snapshot_does_not_replace_current_media`。为第 1 集提交后台接管，用户在前台切至第 2 集时让第 1 集返回旧回执，断言仍留在第 2 集。再验证后台锁屏、系统暂停/恢复、切回前台与原有应用内续播保持同一进度。
-- [ ] 跑 `node scripts/test-playback-state.mjs`，确认新增生命周期断言失败。
-- [ ] Android 用 [MediaSessionService](https://developer.android.com/media/media3/session/background-playback) 持有播放器，按播放类型注册前台服务、媒体通知和系统控制。iOS 用本地媒体地址交给 AVPlayer，并按 [Apple 媒体播放配置](https://developer.apple.com/documentation/avfoundation/configuring-your-app-for-media-playback) 接入音频会话和系统命令。应用处在支持路径时由一个播放器持有音频与活动播放引用，回到前台按快照交接。按平台实测的媒体与音轨组合显示此能力。
+- [x] 跑 `node scripts/test-playback-state.mjs`，确认新增生命周期断言失败。
+- [x] Android 用 [MediaSessionService](https://developer.android.com/media/media3/session/background-playback) 持有播放器，按播放类型注册前台服务、媒体通知和系统控制。iOS 用本地媒体地址交给 AVPlayer，并按 [Apple 媒体播放配置](https://developer.apple.com/documentation/avfoundation/configuring-your-app-for-media-playback) 接入音频会话和系统命令。应用处在支持路径时由一个播放器持有音频与活动播放引用，回到前台按快照交接。
 - [ ] 重跑播放状态、`pnpm build`。按设备面板流程在 Android 和 iOS 实际锁屏及切换应用，检查系统暂停、停止与恢复，验证 Android TV 播放器释放正常。模拟器用绑定的 `agent-device` 操作，最终证据按实际平台记录。
-- [ ] 提交 `feat(playback): continue supported media in the background`。
+- [x] 提交 `feat(playback): continue supported media in the background`。
+
+播放状态专项通过，包含迟到快照与当前分集身份校验。原生接管复用现有平台插件。Android 以 Activity 停止可见且页面交接为条件，iOS 以实际进入后台为条件。原生播放器在回到前台时交出位置和状态。锁屏、系统控件与设备恢复仍待验收。

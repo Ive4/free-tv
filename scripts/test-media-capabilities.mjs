@@ -13,8 +13,9 @@ const bundle = await build({ entryPoints: ['src/plugins/mediaCapabilities.ts', '
 const load = name => import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles.find(f => f.path.endsWith(name)).text).toString('base64')}`);
 const { probeMediaCapabilities, hlsPlaybackPath } = await load('mediaCapabilities.js');
 const mime = { h264: 'avc1.', hevc: 'hvc1.', av1: 'av01.' };
-function setup({ file = [], mse = [], hls = false, native = false, maybe = false, audio = true } = {}) {
+function setup({ file = [], mse = [], dash = [], hls = false, native = false, maybe = false, audio = true } = {}) {
   const supports = (type, codecs) => type.startsWith('audio/') ? audio : codecs.some(c => type.includes(mime[c]));
+  globalThis.MediaSource = { isTypeSupported: type => supports(type, dash) };
   globalThis.fixture = { hls, mse: { isTypeSupported: type => supports(type, mse) } };
   const video = { canPlayType: type => /mpegurl/i.test(type) ? (native ? 'maybe' : '') : supports(type, file) ? (maybe ? 'maybe' : 'probably') : '' };
   globalThis.document = { createElement: name => { assert.equal(name, 'video'); return video; } };
@@ -37,6 +38,11 @@ assert.deepEqual(probeMediaCapabilities(), { codecs: [], formats: ['hls', 'progr
 setup({ file: ['h264'], maybe: true });
 assert.deepEqual(probeMediaCapabilities(), { codecs: [], formats: [] });
 setup({ file: ['h264'], mse: ['h264'], hls: true, audio: false });
+assert.deepEqual(probeMediaCapabilities(), { codecs: [], formats: [] });
+
+setup({ file: ['h264', 'av1'], mse: ['h264', 'av1'], dash: ['h264'], hls: true });
+assert.deepEqual(probeMediaCapabilities(), { codecs: ['h264'], formats: ['hls', 'progressive', 'dash'] });
+setup({ dash: ['h264'], audio: false });
 assert.deepEqual(probeMediaCapabilities(), { codecs: [], formats: [] });
 
 // First plugin commands must await one registration. Failure must not execute a

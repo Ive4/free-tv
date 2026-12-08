@@ -1,12 +1,13 @@
 import type { InstalledPlugin, SourceCheck } from "./client";
 
-export type SourceType = "TVBox" | "FreeTV" | "Kazumi" | "Miru";
+export type SourceType = "TVBox" | "FreeTV" | "Kazumi" | "Miru" | "M3U";
 
 const manifestNames: Record<SourceType, string> = {
   "FreeTV": "FreeTV 列表",
   TVBox: "TVBox 配置",
   Kazumi: "Kazumi 规则列表",
   Miru: "Miru 扩展列表",
+  M3U: "M3U 直播列表",
 };
 
 export function sourceType(plugin: InstalledPlugin): SourceType {
@@ -18,6 +19,8 @@ export function sourceType(plugin: InstalledPlugin): SourceType {
       return "Kazumi";
     case "miru":
       return "Miru";
+    case "m3u":
+      return "M3U";
     default:
       return "FreeTV";
   }

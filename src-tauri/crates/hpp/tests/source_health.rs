@@ -52,6 +52,91 @@ async fn check(manager: &Arc<PluginManager>, id: &str) -> Value {
 }
 
 #[tokio::test]
+async fn diagnosis_reports_first_failing_stage() {
+    let (origin, server) = serve(
+        Router::new()
+            .route("/forbidden", get(|| async { StatusCode::FORBIDDEN }))
+            .route("/prefix", get(mp4_prefix)),
+    )
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(root.path().into(), Some(false)).unwrap());
+    let listing = r#"return {items:[{id:"one",title:"影片",type:"movie"}]};"#;
+    for (id, code, expected) in [
+        (
+            "diagnostic-plugin",
+            source("diagnostic-plugin", listing)
+                .replace("return {id, title:", "throw new Error('fixture'); return {id, title:"),
+            ["failed", "notRun", "notRun", "notRun"],
+        ),
+        (
+            "diagnostic-resolver",
+            source("diagnostic-resolver", listing)
+                .replace(r#"format:"progressive""#, r#"kind:"page",resolverId:"fixture.diagnostic.parser""#),
+            ["passed", "failed", "notRun", "notRun"],
+        ),
+        (
+            "diagnostic-media",
+            source("diagnostic-media", listing)
+                .replace("https://media.example/item.mp4", &format!("{origin}/forbidden")),
+            ["passed", "passed", "failed", "notRun"],
+        ),
+        (
+            "diagnostic-player",
+            source("diagnostic-player", listing)
+                .replace("https://media.example/item.mp4", &format!("{origin}/prefix")),
+            ["passed", "passed", "passed", "notRun"],
+        ),
+    ] {
+        manager.import_code(code, None, false).await.unwrap();
+        let checked = check(&manager, id).await;
+        let diagnosis = &checked["check"]["diagnosis"];
+        assert_eq!(diagnosis["requestId"], format!("probe-{id}"));
+        for (index, status) in expected.iter().enumerate() {
+            assert_eq!(diagnosis["steps"][index]["status"], *status, "{id} {diagnosis}");
+        }
+        if id == "diagnostic-media" {
+            assert!(diagnosis["steps"][2]["message"].as_str().unwrap().contains("403"));
+        }
+    }
+
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let prepared = dispatch(&manager, "media.prepare".into(), json!({
+        "id":"fixture.diagnostic-player","args":{"mediaId":"one","episodeId":"ep","playlistId":"main","reason":"play"},
+        "requestId": request_id
+    })).await.unwrap();
+    assert!(reqwest::get(prepared["url"].as_str().unwrap()).await.unwrap().bytes().await.unwrap().starts_with(b"\0\0\0\x18ftyp"));
+    let event = json!({"sessionId":prepared["sessionId"],"version":prepared["version"],"event":"decodeFailed"});
+    let diagnosis = dispatch(&manager, "media.diagnosis.event".into(), event.clone()).await.unwrap();
+    assert_eq!(diagnosis["requestId"], request_id);
+    assert_eq!(diagnosis["steps"].as_array().unwrap().iter().map(|step| step["status"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["passed", "passed", "passed", "failed"]);
+    dispatch(&manager, "media.release".into(), json!({"sessionId":prepared["sessionId"]})).await.unwrap();
+    assert_eq!(dispatch(&manager, "media.diagnosis.event".into(), event).await.unwrap_err().code, "CANCELLED");
+    server.abort();
+}
+
+#[tokio::test]
+async fn dash_diagnosis_checks_media_after_the_manifest() {
+    let (base, server) = serve(Router::new()
+        .route("/manifest.mpd", get(|| async {
+            r#"<MPD type="static" mediaPresentationDuration="PT4S"><Period><AdaptationSet mimeType="video/mp4"><Representation id="one" bandwidth="1"><SegmentList><Initialization sourceURL="init.mp4"/><SegmentURL media="missing.m4s"/></SegmentList></Representation></AdaptationSet></Period></MPD>"#
+        }))
+        .route("/init.mp4", get(mp4_prefix))
+        .route("/missing.m4s", get(|| async {StatusCode::FORBIDDEN}))).await;
+    let directory = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(directory.path().into(), Some(false)).unwrap());
+    let code = source("dash-diagnosis", r#"return {items:[{id:"one",title:"影片",type:"movie"}]};"#)
+        .replace("https://media.example/item.mp4", &format!("{base}/manifest.mpd"))
+        .replace(r#"format:"progressive""#, r#"format:"dash""#);
+    manager.import_code(code, None, false).await.unwrap();
+    let result = check(&manager, "dash-diagnosis").await;
+    assert_eq!(result["check"]["state"], "review");
+    assert_eq!(result["check"]["diagnosis"]["steps"][2], json!({"stage":"media","status":"failed","message":"请求返回 HTTP 403"}));
+    server.abort();
+}
+
+#[tokio::test]
 async fn source_detection_timeout_is_configurable_and_requests_review() {
     let (origin, server) = serve(Router::new().route("/clip.mp4", get(mp4_prefix))).await;
     let directory = tempfile::tempdir().unwrap();
