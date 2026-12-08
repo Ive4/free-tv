@@ -17,7 +17,8 @@ const MIB: u64 = 1024 * 1024;
 const MAX_LIMIT_MB: u64 = 102_400;
 const PLUGIN_LIMIT_MB: u64 = 16;
 const CONTENT_LIMIT_MB: u64 = 16;
-const KINDS: [Kind; 4] = [Kind::Images, Kind::Video, Kind::Plugins, Kind::Content];
+const SUBTITLE_LIMIT_MB: u64 = 64;
+const KINDS: [Kind; 5] = [Kind::Images, Kind::Video, Kind::Plugins, Kind::Content, Kind::Subtitles];
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Kind {
@@ -25,6 +26,7 @@ pub(crate) enum Kind {
     Video,
     Plugins,
     Content,
+    Subtitles,
 }
 
 impl Kind {
@@ -34,6 +36,7 @@ impl Kind {
             Self::Video => "video",
             Self::Plugins => "plugins",
             Self::Content => "content",
+            Self::Subtitles => "subtitles",
         }
     }
 }
@@ -72,6 +75,7 @@ impl Limits {
             Kind::Video => self.video,
             Kind::Plugins => PLUGIN_LIMIT_MB,
             Kind::Content => CONTENT_LIMIT_MB,
+            Kind::Subtitles => self.video.min(SUBTITLE_LIMIT_MB),
         }
     }
 }
@@ -128,7 +132,7 @@ impl Bucket {
 
 struct State {
     limits: Limits,
-    buckets: [Bucket; 4],
+    buckets: [Bucket; KINDS.len()],
 }
 
 pub(crate) struct DiskCache {
@@ -151,7 +155,9 @@ impl DiskCache {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Limits::default(),
             Err(e) => return Err(e.into()),
         };
-        let mut buckets: [Bucket; 4] = Default::default();
+        let subtitle_migration = root.join(".subtitles-v1");
+        let migrate_subtitles = !subtitle_migration.try_exists()?;
+        let mut buckets: [Bucket; KINDS.len()] = Default::default();
         for kind in KINDS {
             let dir = root.join(kind.name());
             let bucket = &mut buckets[kind as usize];
@@ -169,6 +175,17 @@ impl DiskCache {
                 if name.ends_with(".tmp") {
                     fs::remove_file(file.path())?;
                 } else if name.len() == 129 && name.as_bytes()[64] == b'-' {
+                    if migrate_subtitles && kind == Kind::Video && is_subtitle_cache(&file.path())? {
+                        let subtitles = root.join(Kind::Subtitles.name());
+                        fs::create_dir_all(&subtitles)?;
+                        let target = subtitles.join(&name);
+                        if target.exists() {
+                            fs::remove_file(file.path())?;
+                        } else {
+                            fs::rename(file.path(), target)?;
+                        }
+                        continue;
+                    }
                     let meta = file.metadata()?;
                     bucket.bytes += meta.len();
                     bucket.files.insert(
@@ -181,6 +198,9 @@ impl DiskCache {
                 }
             }
             bucket.trim(&dir, limits.limit(kind).min(MAX_LIMIT_MB) * MIB, None)?;
+        }
+        if migrate_subtitles {
+            store::atomic_write(&subtitle_migration, b"1")?;
         }
         Ok(Self {
             config,
@@ -210,7 +230,7 @@ impl DiskCache {
                     match kind {
                         Kind::Images => next.images = limit,
                         Kind::Video => next.video = limit,
-                        Kind::Plugins | Kind::Content => {
+                        Kind::Plugins | Kind::Content | Kind::Subtitles => {
                             return Err(PluginError::invalid("该缓存额度由宿主管理"))
                         }
                     }
@@ -225,6 +245,12 @@ impl DiskCache {
                 let bucket = &mut state.buckets[kind as usize];
                 bucket.generation = bucket.generation.wrapping_add(1);
                 bucket.trim(&self.root.join(kind.name()), limit * MIB, None)?;
+                if action == "set" && kind == Kind::Video {
+                    let limit = state.limits.limit(Kind::Subtitles) * MIB;
+                    let subtitles = &mut state.buckets[Kind::Subtitles as usize];
+                    subtitles.generation = subtitles.generation.wrapping_add(1);
+                    subtitles.trim(&self.root.join(Kind::Subtitles.name()), limit, None)?;
+                }
             }
             _ => return Err(PluginError::new("UNSUPPORTED", "未知缓存操作")),
         }
@@ -241,7 +267,7 @@ impl DiskCache {
     pub(crate) fn remove_provider(&self, provider: &str) {
         let prefix = digest(provider);
         let mut state = self.state.lock().unwrap();
-        for kind in [Kind::Images, Kind::Video, Kind::Content] {
+        for kind in [Kind::Images, Kind::Video, Kind::Content, Kind::Subtitles] {
             let bucket = &mut state.buckets[kind as usize];
             bucket.generation = bucket.generation.wrapping_add(1);
             let dir = self.root.join(kind.name());
@@ -387,6 +413,15 @@ pub(crate) struct Metadata {
 pub(crate) struct Entry {
     pub(crate) meta: Metadata,
     pub(crate) body: Vec<u8>,
+}
+
+fn is_subtitle_cache(path: &Path) -> Result<bool> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut line = Vec::new();
+    BufReader::new(fs::File::open(path)?.take(32 * 1024)).read_until(b'\n', &mut line)?;
+    let meta = serde_json::from_slice::<Metadata>(&line).ok();
+    Ok(meta.as_ref().and_then(|meta| meta.headers.get("content-type"))
+        .is_some_and(|content_type| matches!(content_type.split(';').next(), Some("text/vtt" | "text/x-ssa"))))
 }
 
 impl Entry {

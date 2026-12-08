@@ -45,6 +45,30 @@ pub(crate) enum PlayerEvent {
 }
 
 impl PlaybackDiagnosis {
+    pub fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
+    pub fn attachment_steps(&self) -> serde_json::Value {
+        serde_json::Value::Array(
+            self.steps
+                .iter()
+                .map(|step| {
+                    let mut value = serde_json::json!({"stage": step.stage, "status": step.status});
+                    if let Some(code) = step
+                        .message
+                        .strip_prefix("请求返回 HTTP ")
+                        .and_then(|code| code.parse::<u16>().ok())
+                        .filter(|code| (400..=599).contains(code))
+                    {
+                        value["httpStatus"] = serde_json::json!(code);
+                    }
+                    value
+                })
+                .collect(),
+        )
+    }
+
     pub(crate) fn new(request_id: &str) -> Self {
         Self {
             request_id: request_id.into(),

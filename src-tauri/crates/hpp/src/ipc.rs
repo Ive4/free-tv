@@ -43,8 +43,13 @@ pub async fn dispatch(
     if let Some(action) = action.strip_prefix("cache.") {
         let clear_http = action == "clear" && p["kind"] == "http";
         let cache = manager.disk_cache.clone();
+        let host = manager.clone();
         let action = if clear_http { "state".into() } else { action.to_owned() };
-        let mut state = tokio::task::spawn_blocking(move || cache.operation(&action, &params))
+        let mut state = tokio::task::spawn_blocking(move || {
+            let mut state = cache.operation(&action, &params)?;
+            state["downloads"] = json!({ "usedBytes": host.downloads.disk_usage()? });
+            Ok::<_, PluginError>(state)
+        })
             .await
             .map_err(|_| PluginError::internal("缓存操作未完成"))??;
         state["http"] = json!({ "usedBytes": manager.http_cache_bytes(clear_http).await });

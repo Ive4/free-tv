@@ -30,7 +30,7 @@ pub struct SourceCheck {
     #[serde(default)]
     needs_query: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    diagnosis: Option<PlaybackDiagnosis>,
+    pub(crate) diagnosis: Option<PlaybackDiagnosis>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

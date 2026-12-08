@@ -481,7 +481,7 @@ impl PluginManager {
                 effective_headers(&self.meta(&owner).await?, &track["headers"])?,
                 "subtitle",
             )?;
-            if session.expires_at.is_none() { subtitle.disk_cache = Some(CacheKind::Video); }
+            if session.expires_at.is_none() { subtitle.disk_cache = Some(CacheKind::Subtitles); }
             let index = session.register(subtitle)?;
             track["url"] = json!(format!("{base}/hpp/{id}/{index}?v={}", session.version));
             if track["format"] == "srt" {

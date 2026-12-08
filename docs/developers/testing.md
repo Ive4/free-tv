@@ -99,3 +99,5 @@ Android 的封面和媒体通过应用内 HTTP 回环服务提供。`scripts/syn
 ## 播放诊断专项
 
 运行 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test source_health` 和 `pnpm test:plugins --source-management`。检查插件和解析器错误、HTTP 403、已读取但解码失败的媒体。来源抽样的播放器阶段显示未执行。实际播放按媒体会话版本接受起播和失败事件，释放后的事件返回取消。
+
+导出诊断时可选择保存 JSON 文件。附件字段限于请求标识、平台、版本、阶段、结果和可用的 HTTP 状态码。用 `cargo test --manifest-path src-tauri/Cargo.toml --lib logging` 核对实际写出的附件。用 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test disk_cache` 核对视频、字幕和下载的占用，以及清缓存时活动会话和离线文件的读取。

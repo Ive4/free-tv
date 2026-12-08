@@ -235,6 +235,22 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   const playerDiagnosis = failedPlayer.getByRole("list", { name: "播放诊断", exact: true });
   await playerDiagnosis.getByText("媒体读取 · 通过", { exact: true }).waitFor();
   await playerDiagnosis.getByText("播放器 · 失败", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke.bind(bridge);
+    bridge.invoke = (command, args) => {
+      if (command !== "export_playback_diagnostics") return invoke(command, args);
+      window.exportedDiagnosis = args.requestId;
+      return Promise.resolve(true);
+    };
+  });
+  await failedPlayer.getByRole("button", { name: "导出诊断", exact: true }).click();
+  await failedPlayer.getByText("诊断文件已保存", { exact: true }).waitFor();
+  const exportedRequestId = await page.evaluate(() => window.exportedDiagnosis);
+  const savedDiagnosis = await dispatch({ action: "media.diagnosis", params: { requestId: exportedRequestId } });
+  assert(savedDiagnosis.ok);
+  assert.equal(savedDiagnosis.value.requestId, exportedRequestId);
+  assert.equal(savedDiagnosis.value.steps.at(-1).status, "failed");
   report.passed.push("Source diagnosis leaves the player untested, real Chromium rejects a readable invalid MP4 at the player stage");
   report.passed.push("Group and individual scopes, atomic invalidation and undo, category and search exclusion, same-version reimport, successful recheck and explicit recovery");
 

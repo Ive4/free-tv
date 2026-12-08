@@ -408,6 +408,68 @@ async fn replay_reuses_mp4_prefix_and_converted_subtitle_without_mixing_versions
     server.abort();
 }
 
+#[tokio::test]
+async fn clear_cache_preserves_download_and_active_session() {
+    let (base, _, server) = upstream().await;
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let plugin = PLUGIN.replace("resolvePlayback() { return { streams: [] }; }", &format!(
+        "resolvePlayback() {{ return {{streams:[{{url:'{base}/prefix.mp4',format:'progressive'}}],subtitles:[{{url:'{base}/captions.srt',format:'srt'}}]}}; }}"
+    ));
+    manager.import_code(plugin, None, false).await.unwrap();
+    let prepared = manager.prepare_media(
+        "fixture.disk-cache", json!({"mediaId":"one","episodeId":"ep1","reason":"play"}),
+        0, None, uuid::Uuid::new_v4().to_string(),
+    ).await.unwrap();
+    let job = dispatch(&manager, "download.add".into(), json!({
+        "sessionId":prepared.session_id,"version":prepared.version,"title":"离线夹具"
+    })).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let downloads = dispatch(&manager, "download.list".into(), json!({})).await.unwrap();
+            assert_ne!(downloads[0]["state"], "failed", "{downloads}");
+            if downloads[0]["state"] == "complete" { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+    }).await.unwrap();
+    let client = reqwest::Client::new();
+    let subtitle_url = prepared.playback["subtitles"][0]["url"].as_str().unwrap();
+    let subtitle = client.get(subtitle_url).send().await.unwrap().text().await.unwrap();
+    let active = client.get(&prepared.url).header("range", "bytes=0-").send().await.unwrap();
+    assert_eq!(active.status(), 206);
+    let before = dispatch(&manager, "cache.state".into(), json!({})).await.unwrap();
+    assert!(before["subtitles"]["usedBytes"].as_u64().is_some_and(|size| size > 0));
+    assert!(before["downloads"]["usedBytes"].as_u64().is_some_and(|size| size >= 2 * 1024 * 1024));
+    let cleared = dispatch(&manager, "cache.clear".into(), json!({"kind":"subtitles"})).await.unwrap();
+    assert_eq!(cleared["subtitles"]["usedBytes"], 0);
+    let cleared = dispatch(&manager, "cache.clear".into(), json!({"kind":"video"})).await.unwrap();
+    assert_eq!(cleared["video"]["usedBytes"], 0);
+    assert_eq!(cleared["downloads"], before["downloads"]);
+    let bytes = active.bytes().await.unwrap();
+    assert_eq!(bytes.len(), 2 * 1024 * 1024 + 16);
+    assert_eq!(client.get(subtitle_url).send().await.unwrap().text().await.unwrap(), subtitle);
+    server.abort();
+    let offline = dispatch(&manager, "download.open".into(), json!({"id":job["id"]})).await.unwrap();
+    assert_eq!(client.get(offline["url"].as_str().unwrap()).send().await.unwrap().bytes().await.unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn existing_subtitle_files_are_counted_after_upgrade() {
+    let root = tempfile::tempdir().unwrap();
+    let video = root.path().join(".cache/video");
+    std::fs::create_dir_all(&video).unwrap();
+    let name = format!("{}-{}", "a".repeat(64), "b".repeat(64));
+    let bytes = b"{\"headers\":{\"content-type\":\"text/vtt; charset=utf-8\"},\"fresh_until\":0}\nWEBVTT\n";
+    std::fs::write(video.join(&name), bytes).unwrap();
+    for _ in 0..2 {
+        let manager = Arc::new(PluginManager::open(root.path().into()).unwrap());
+        let state = dispatch(&manager, "cache.state".into(), json!({})).await.unwrap();
+        assert_eq!(state["video"]["usedBytes"], 0);
+        assert_eq!(state["subtitles"]["usedBytes"], bytes.len());
+    }
+    assert_eq!(std::fs::read(root.path().join(".cache/subtitles").join(name)).unwrap(), bytes);
+}
+
 async fn read_images(manager: &Arc<PluginManager>, base: &str) -> Vec<String> {
     let images: Vec<_> = ["poster.png", "changing.png", "private.png"]
         .into_iter()

@@ -136,6 +136,14 @@ pub struct PluginManager {
     pub library: crate::library::Library,
 }
 impl PluginManager {
+    pub async fn playback_diagnosis(&self, request_id: &str) -> Option<crate::PlaybackDiagnosis> {
+        if let Some(report) = self.diagnostics.get(request_id) {
+            return Some(report);
+        }
+        self.list().await.into_iter().filter_map(|plugin| plugin.source_check?.diagnosis)
+            .find(|report| report.request_id() == request_id)
+    }
+
     pub fn open(root: PathBuf) -> Result<Self> {
         Self::with_mode(root, None)
     }

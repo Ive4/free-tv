@@ -52,11 +52,11 @@ Rust HPP、Tauri、React、现有 Rust 真实宿主与浏览器专项、T3 Code 
 
 **接口。** `export_playback_diagnostics(requestId)` 经宿主保存对话框写本次文本。缓存统计在现有结果分别加可清理的媒体/字幕占用和下载占用。现有缓存清理按类别操作临时数据；`download.remove` 按下载 ID 删除保存的视频。
 
-- [ ] 写 `export_redacts_secrets_and_signed_urls`，报告含 `Cookie`、`Authorization` 和带查询令牌的地址，导出文件只保留请求、阶段、结果、平台等诊断字段。写 `clear_cache_preserves_download_and_active_session`，在一份完成的离线文件和一个活跃媒体请求同时存在时清缓存，断言离线文件仍能打开、活动会话继续。
-- [ ] 跑 `cargo test --manifest-path src-tauri/Cargo.toml logging`、`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test disk_cache` 与 `pnpm test:plugins --preferences`，确认导出及分类占用尚未满足期待。
-- [ ] 在写出之前对敏感字段和地址转为有限诊断表示，按用户选择的位置原子保存。会话缓存与下载目录的分开统计来自实际存储。删除临时缓存时应用现有活跃资源保护。
-- [ ] 重跑 Rust 和浏览器专项，核对一份实际导出文件及一次完成下载后的清理结果。更新公开状态与适用的说明。
-- [ ] 提交 `feat(diagnostics): export reports and manage playback cache`。
+- [x] 加入 `export_redacts_secrets_and_signed_urls` 和 `clear_cache_preserves_download_and_active_session`。验证实际附件字段、清理中的媒体请求、已保存的离线文件及旧字幕占用迁移。
+- [x] Rust 和 Chromium 均复现缺少分类占用。首次 Windows 日志专项在编译时耗尽可用内存，后续独立运行通过。
+- [x] 生成脱敏附件，通过系统保存对话框写出。桌面路径用同目录临时文件原子替换，Android 文档 URI 由系统文档提供者提交，iOS 通过系统选择器导出完整文件。缓存统计来自实际存储。
+- [x] Windows 日志专项 4 项、Rust 磁盘缓存 11 项、Chromium 设置和来源检测专项通过。更新公开状态与测试指南。
+- [x] 提交 `feat(diagnostics): export reports and manage playback cache`。
 
 ## Task 3 · 电视续播、聚合导入与发布验收
 

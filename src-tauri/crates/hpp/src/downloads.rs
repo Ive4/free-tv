@@ -85,6 +85,32 @@ fn missing() -> PluginError {
 }
 
 impl Downloads {
+    pub(crate) fn disk_usage(&self) -> Result<u64> {
+        let mut directories = vec![self.root.clone()];
+        let mut used = 0;
+        while let Some(path) = directories.pop() {
+            let entries = match fs::read_dir(&path) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            for entry in entries {
+                let entry = entry?;
+                let metadata = match entry.metadata() {
+                    Ok(metadata) => metadata,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                if metadata.is_dir() {
+                    directories.push(entry.path());
+                } else if metadata.is_file() {
+                    used += metadata.len();
+                }
+            }
+        }
+        Ok(used)
+    }
+
     pub(crate) fn open(root: PathBuf) -> Result<Self> {
         let mut index = match fs::read(root.join("index.json")) {
             Ok(bytes) => serde_json::from_slice::<Index>(&bytes)

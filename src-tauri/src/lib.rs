@@ -104,6 +104,7 @@ pub fn run() {
             plugins::hpp_manage,
             plugins::pick_plugin_files,
             plugins::media_open_file,
+            logging::export_playback_diagnostics,
             background_playback::background_playback_start,
             background_playback::background_playback_finish,
             plugins::pick_proxy_yaml,
