@@ -217,6 +217,13 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await page.getByRole("textbox",{name:"搜索所有插件"}).fill("城市");
   await page.locator("form.hpp-search").getByRole("button",{name:"搜索",exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll(".legacy-search-poster").length===2&&[...document.querySelectorAll(".legacy-search-poster img")].every(i=>i.naturalWidth>0));
+  const desktopViewport = page.viewportSize();
+  for (const viewport of [{ width: 2560, height: 1440 }, { width: 3840, height: 2160 }]) {
+    await page.setViewportSize(viewport);
+    const columns = await page.locator(".refined-results-grid").evaluate(grid => getComputedStyle(grid).gridTemplateColumns.split(" ").length);
+    assert.equal(columns, 9, `Desktop search poster columns at ${viewport.width}×${viewport.height}`);
+  }
+  await page.setViewportSize(desktopViewport);
   await page.screenshot({animations:"disabled",path:join(output,"restored-search-results.png")});
   await page.getByRole("button",{name:"清除搜索",exact:true}).click();
   const history=page.getByRole("region",{name:"搜索历史"});
@@ -348,7 +355,16 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   assert.equal(await cardColumns(),1,"Detailed cards are available in a single column on mobile");
   await mobile.getByRole("button",{name:"海报网格",exact:true}).click();
   await mobile.screenshot({animations:"disabled",path:join(output,"restored-mobile-search.png")});
+  await mobile.setViewportSize({ width: 768, height: 1024 });
+  const portraitColumns = await cardColumns();
+  assert(portraitColumns > 2, "Tablet portrait fits more than two posters per row");
+  await mobile.setViewportSize({ width: 1024, height: 768 });
+  assert((await cardColumns()) > portraitColumns, "Rotating a tablet fits more posters per row");
+  await mobile.getByRole("button", { name: "详细卡片", exact: true }).click();
+  assert.equal(await cardColumns(), 2, "Tablet details fit two cards per row");
+  await mobile.getByRole("button", { name: "海报网格", exact: true }).click();
   await mobile.setViewportSize({width:320,height:680});
+  assert.equal(await cardColumns(), 2, "Narrow phones fit two posters per row");
   assert(await mobile.locator(".legacy-search-page").evaluate(e=>e.scrollWidth<=innerWidth));
   await mobile.getByRole("button",{name:"清除搜索",exact:true}).click();
   await mobile.getByRole("region",{name:"搜索历史"}).getByRole("button",{name:"旅行",exact:true}).waitFor();

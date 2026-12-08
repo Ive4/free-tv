@@ -15,18 +15,18 @@ interface Command {
   refresh?: boolean;
 }
 
-interface Args {
+interface Args<Params = WebDavConnection> {
   command?: Command;
   landscape?: boolean;
   light?: boolean;
   msg?: string;
   action?: string;
-  params?: WebDavConnection;
+  params?: Params;
 }
 
-interface Invocation {
+interface Invocation<Params = WebDavConnection> {
   name: string;
-  args: Args;
+  args: Args<Params>;
 }
 
 interface Discovery {
@@ -40,9 +40,9 @@ interface Platform {
   discovery: Discovery;
 }
 
-interface Request {
+interface Request<Params> {
   platform: Platform;
-  command: Invocation;
+  command: Invocation<Params>;
 }
 
 interface Link { link: string }
@@ -52,6 +52,8 @@ interface Failure { code: string; message: string }
 interface ErrorReply { ok: boolean; error: Failure }
 interface WebDavConnection { url: string; username: string; password: string }
 interface SavedConnection { saved: boolean }
+interface ProxyFileInput { kind: string; name: string; yaml: string }
+interface ProxyFileParams { input: ProxyFileInput }
 const webdavAlias = new util.TextEncoder().encodeInto('webdav-connection');
 
 class Bridge {
@@ -97,6 +99,8 @@ class Bridge {
         }
         case 'pick_plugin_files':
           return this.ok(await this.pickFiles());
+        case 'pick_proxy_yaml':
+          return await this.pickProxyYaml();
         case 'hpp_manage':
           return await this.manage(command);
         case 'open_url':
@@ -184,13 +188,39 @@ class Bridge {
     }
   }
 
-  private async native(command: Invocation, refresh: boolean = false): Promise<string> {
+  private async native<Params>(command: Invocation<Params>, refresh: boolean = false): Promise<string> {
     const result: Discovery = refresh ? await this.discover() : { Ok: [] };
-    const request: Request = {
+    const request: Request<Params> = {
       platform: { storage: this.context.filesDir, name: deviceInfo.marketName || deviceInfo.productModel, discovery: result },
       command,
     };
     return await remote.execute(JSON.stringify(request));
+  }
+
+  private async pickProxyYaml(): Promise<string> {
+    const options = new picker.DocumentSelectOptions();
+    options.maxSelectNumber = 1;
+    options.fileSuffixFilters = ['代理配置或节点列表|.yml,.yaml,.txt'];
+    const selected = await new picker.DocumentViewPicker(this.context).select(options);
+    if (selected.length === 0) return '{"ok":true,"value":null}';
+
+    const file = await fileIo.open(selected[0], fileIo.OpenMode.READ_ONLY);
+    let yaml: string;
+    try {
+      const size = (await fileIo.stat(file.fd)).size;
+      if (size > 2 * 1024 * 1024) throw new Error('代理配置超过 2 MiB。');
+      const buffer = new ArrayBuffer(size + 1);
+      const count = await fileIo.read(file.fd, buffer);
+      if (count !== size) throw new Error('未能完整读取代理文件。');
+      yaml = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(new Uint8Array(buffer, 0, count));
+    } finally {
+      await fileIo.close(file);
+    }
+
+    return await this.native<ProxyFileParams>({
+      name: 'hpp_manage',
+      args: { action: 'proxy.prepare', params: { input: { kind: 'yaml', name: '本地代理文件', yaml } } },
+    });
   }
 
   private async pickFiles(): Promise<string[]> {

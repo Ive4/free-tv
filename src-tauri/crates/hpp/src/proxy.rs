@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::{collections::BTreeMap, net::SocketAddr};
 
-#[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+#[cfg(feature = "builtin-proxy")]
 mod embedded;
-#[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+#[cfg(feature = "builtin-proxy")]
 mod ingress;
 pub(crate) mod auto;
 pub(crate) enum ConnectAction {
@@ -23,28 +23,28 @@ pub(crate) enum ConnectAction {
 }
 
 pub(crate) enum DialReceipt {
-    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    #[cfg(feature = "builtin-proxy")]
     Builtin(Arc<embedded::Dial>),
 }
 
 impl DialReceipt {
     pub(crate) fn connect_action(&self, _error: &reqwest::Error) -> ConnectAction {
         match *self {
-            #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+            #[cfg(feature = "builtin-proxy")]
             Self::Builtin(ref dial) => dial.connect_action(_error),
         }
     }
 
     pub(crate) fn response_path(&self) -> Option<String> {
         match *self {
-            #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+            #[cfg(feature = "builtin-proxy")]
             Self::Builtin(ref dial) => dial.response_path(),
         }
     }
 }
 
 pub const MAX_PROFILE_BYTES: usize = 2 * 1024 * 1024;
-pub const BUILTIN_AVAILABLE: bool = cfg!(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")));
+pub const BUILTIN_AVAILABLE: bool = cfg!(feature = "builtin-proxy");
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Builtin {
@@ -57,7 +57,7 @@ pub(crate) struct Builtin {
     updated_at: Option<u64>,
     groups: Vec<Value>,
     nodes: BTreeMap<String, String>,
-    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    #[cfg(feature = "builtin-proxy")]
     #[serde(skip)]
     engine: tokio::sync::OnceCell<embedded::Engine>,
 }
@@ -68,7 +68,7 @@ impl PartialEq for Builtin {
 impl Eq for Builtin {}
 
 impl Builtin {
-    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    #[cfg(feature = "builtin-proxy")]
     async fn engine(&self) -> Result<&embedded::Engine, String> {
         self.engine
             .get_or_try_init(|| futures_util::FutureExt::boxed(embedded::Engine::build(self)))
@@ -89,7 +89,7 @@ impl Builtin {
             updated_at: self.updated_at,
             groups: self.groups.clone(),
             nodes,
-            #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+            #[cfg(feature = "builtin-proxy")]
             engine: Default::default(),
         }
     }
@@ -167,7 +167,7 @@ impl Route {
 
     pub(crate) fn builtin_revision(&self) -> u64 {
         match self {
-            #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+            #[cfg(feature = "builtin-proxy")]
             Self::Builtin(profile) => profile.engine.get().map_or(0, embedded::Engine::revision),
             Self::Auto(proxy, ..) => proxy.builtin_revision(),
             _ => 0,
@@ -386,7 +386,7 @@ fn options(state: &State, input: &Value) -> Result<Config, String> {
 
 pub(crate) async fn save_options(input: &Value) -> Result<Value, String> {
     let config = options(&STATE.read().unwrap(), input)?;
-    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    #[cfg(feature = "builtin-proxy")]
     if let Some(profile) = config.profile.as_ref().filter(|_| config.source == Source::Builtin) {
         profile.engine().await?;
     }
@@ -407,7 +407,7 @@ pub(crate) fn subscription(draft_id: Option<&str>) -> Result<String, String> {
 
 pub async fn prepare(contents: String, name: String, subscription: Option<String>) -> Result<Value, String> {
     if contents.len() > MAX_PROFILE_BYTES { return Err("代理配置超过 2 MiB".into()); }
-    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    #[cfg(feature = "builtin-proxy")]
     {
         let mut draft = Builtin {
             id: uuid::Uuid::new_v4().to_string(), name, contents, subscription, updated_at: None,
@@ -421,7 +421,7 @@ pub async fn prepare(contents: String, name: String, subscription: Option<String
         STATE.write().unwrap().draft = Some(Arc::new(draft));
         Ok(result)
     }
-    #[cfg(not(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android"))))]
+    #[cfg(not(feature = "builtin-proxy"))]
     {
         let _ = (contents, name, subscription);
         Err("当前平台未启用内置代理".into())
@@ -445,7 +445,7 @@ pub(crate) fn configure(builder: reqwest::ClientBuilder, route: &Route) -> Resul
 }
 
 pub(crate) async fn resolve(route: &Route, target: &url::Url, strict: bool) -> Result<Vec<SocketAddr>, String> {
-    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    #[cfg(feature = "builtin-proxy")]
     if let Route::Builtin(profile) = route {
         return profile.engine().await?.resolve(target, strict).await;
     }
@@ -456,7 +456,7 @@ pub(crate) async fn resolve(route: &Route, target: &url::Url, strict: bool) -> R
 pub(crate) async fn configure_target(
     builder: reqwest::ClientBuilder, route: &Route, target: &url::Url, addresses: &[SocketAddr],
 ) -> Result<(reqwest::ClientBuilder, Option<DialReceipt>), String> {
-    #[cfg(all(feature = "builtin-proxy", any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    #[cfg(feature = "builtin-proxy")]
     if let Route::Builtin(profile) = route {
         let engine = profile.engine().await?;
         let (client, dial) =

@@ -1,7 +1,4 @@
-#![cfg(all(
-    feature = "builtin-proxy",
-    any(target_os = "windows", target_os = "macos", target_os = "android")
-))]
+#![cfg(feature = "builtin-proxy")]
 
 use hghub_hpp::{ipc::dispatch, proxy, PluginManager};
 use serde_json::json;

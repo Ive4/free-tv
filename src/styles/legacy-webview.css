@@ -33,10 +33,9 @@ body { margin: 0; }
   .refined-search .legacy-search-poster > div:first-child { height: 0; padding-top: 150%; }
   .refined-search .refined-results-detail .legacy-search-poster > div:first-child { height: 114px; padding-top: 0; }
   @media (max-width: 600px) {
-    .refined-search .legacy-search-poster > div:first-child,
-    .refined-search .refined-results-detail .legacy-search-poster > div:first-child { height: 84px; padding-top: 0; }
+    .refined-search:not(.refined-mobile) .legacy-search-poster > div:first-child { height: 84px; padding-top: 0; }
   }
-  .refined-mobile.refined-search .legacy-search-poster > div:first-child { height: 84px; padding-top: 0; }
+  .refined-mobile.refined-search .refined-results-detail .legacy-search-poster > div:first-child { height: 84px; padding-top: 0; }
   .hpp-poster { display: block; height: 0; padding-top: 133.333333%; }
   .hpp-landscape .hpp-poster { padding-top: 56.25%; }
   .refined-page .hpp-preview-strip .hpp-poster,

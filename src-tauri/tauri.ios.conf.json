@@ -5,6 +5,7 @@
   },
   "bundle": {
     "resources": {
+      "resources/licenses/meow-rs-MIT.txt": "licenses/meow-rs-MIT.txt",
       "target/remote-speech/ios-model/": "remote-speech/"
     },
     "iOS": {

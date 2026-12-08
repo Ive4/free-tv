@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { prepareRemoteSpeech } from "./prepare-remote-speech.mjs";
@@ -15,23 +15,30 @@ const native = join(sdk, "default", "openharmony", "native");
 const sysroot = join(native, "sysroot").replaceAll("\\", "/");
 const windows = process.platform === "win32";
 const clang = join(native, "llvm", "bin", windows ? "clang.exe" : "clang");
+const clangxx = join(native, "llvm", "bin", windows ? "clang++.exe" : "clang++");
 const ar = join(native, "llvm", "bin", windows ? "llvm-ar.exe" : "llvm-ar");
+const cmakeBin = join(native, "build-tools", "cmake", "bin");
 const compilerResources = spawnSync(clang, ["-print-resource-dir"], { encoding: "utf8" });
 if (compilerResources.status !== 0) throw compilerResources.error ?? new Error(compilerResources.stderr);
 const targetDir = join(root, "src-tauri", "target", "harmony");
 const result = spawnSync("cargo", [
   ...(windows ? ["+stable-x86_64-pc-windows-msvc"] : []),
-  "build", "--manifest-path", "src-tauri/crates/remote-harmony/Cargo.toml", "--target", target, "--release",
+  "build", "--locked", "--manifest-path", "src-tauri/crates/remote-harmony/Cargo.toml", "--target", target, "--release",
 ], {
   cwd: root,
   stdio: "inherit",
   env: {
     ...process.env,
+    PATH: [cmakeBin, process.env.PATH].join(delimiter),
     CARGO_TARGET_DIR: targetDir,
     CC_aarch64_unknown_linux_ohos: clang,
-    CC_SHELL_ESCAPED_FLAGS: "1",
+    CXX_aarch64_unknown_linux_ohos: clangxx,
     AR_aarch64_unknown_linux_ohos: ar,
-    CFLAGS_aarch64_unknown_linux_ohos: `--sysroot="${sysroot}"`,
+    CMAKE_aarch64_unknown_linux_ohos: join(cmakeBin, windows ? "cmake.exe" : "cmake"),
+    CMAKE_GENERATOR_aarch64_unknown_linux_ohos: "Ninja",
+    CMAKE_TOOLCHAIN_FILE_aarch64_unknown_linux_ohos: join(native, "build", "cmake", "ohos.toolchain.cmake"),
+    BORING_BSSL_SYSROOT_aarch64_unknown_linux_ohos: sysroot,
+    BORING_BSSL_RUST_CPPLIB_aarch64_unknown_linux_ohos: "c++_shared",
     LIBCLANG_PATH: dirname(clang),
     BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_ohos: `--sysroot="${sysroot}" -resource-dir="${compilerResources.stdout.trim().replaceAll("\\", "/")}"`,
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER: clang,
@@ -63,11 +70,13 @@ const style = typeof css === "string" ? css : new TextDecoder().decode(css);
 
 const main = join(root, "src-harmony/entry/src/main");
 const html = join(main, "resources/rawfile/remote.html");
+const meowLicense = join(main, "resources/rawfile/licenses/meow-rs-MIT.txt");
 const icon = join(main, "resources/base/media/app_icon.png");
 const appIcon = join(root, "src-harmony/AppScope/resources/base/media/app_icon.png");
 const bridge = join(main, "cpp/lib/libhghub_remote_harmony.a");
-for (const file of [html, icon, appIcon, bridge]) mkdirSync(dirname(file), { recursive: true });
+for (const file of [html, icon, appIcon, meowLicense, bridge]) mkdirSync(dirname(file), { recursive: true });
 for (const file of [icon, appIcon]) copyFileSync(join(root, "src-tauri/icons/128x128.png"), file);
+copyFileSync(join(root, "src-tauri/resources/licenses/meow-rs-MIT.txt"), meowLicense);
 copyFileSync(join(targetDir, target, "release/libhghub_remote_harmony.a"), bridge);
 writeFileSync(html, `<!doctype html>
 <html lang="zh-CN">

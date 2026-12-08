@@ -305,6 +305,15 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await press("Enter");
   const work = page.getByRole("button", { name: /合成影像/ });
   await work.focus();
+  const searchColumns = () => page.locator(".refined-results-grid").evaluate(grid => getComputedStyle(grid).gridTemplateColumns.split(" ").length);
+  assert((await searchColumns()) >= 4, "TV search fits at least four posters per row");
+  const tvViewport = page.viewportSize();
+  for (const viewport of [{ width: 2560, height: 1440 }, { width: 3840, height: 2160 }]) {
+    await page.setViewportSize(viewport);
+    assert.equal(await searchColumns(), 7, `TV search poster columns at ${viewport.width}×${viewport.height}`);
+    await assertCoverFocus(work, "div:first-child");
+  }
+  await page.setViewportSize(tvViewport);
   await assertCoverFocus(work, "div:first-child");
   await auditTvButtons(page, report, "搜索结果");
   await press("Enter");

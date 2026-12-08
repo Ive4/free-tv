@@ -48,7 +48,6 @@ wt-discovery = { path = "../../vendor/torrent-player/engine-rs/crates/wt-discove
 wt-meta = { path = "../../vendor/torrent-player/engine-rs/crates/wt-meta" }
 wt-storage = { path = "../../vendor/torrent-player/engine-rs/crates/wt-storage" }
 
-[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "android"))'.dependencies]
 meow-common = { git = "https://github.com/Ive4/meow-rs.git", rev = "898daaf6126e31b19cfba7e63245291870e5c2b3", optional = true }
 meow-config = { git = "https://github.com/Ive4/meow-rs.git", rev = "898daaf6126e31b19cfba7e63245291870e5c2b3", default-features = false, features = ["ss", "trojan", "vless", "vless-vision", "vmess", "hysteria2"], optional = true }
 meow-proxy = { git = "https://github.com/Ive4/meow-rs.git", rev = "898daaf6126e31b19cfba7e63245291870e5c2b3", default-features = false, optional = true }

@@ -1,0 +1,10 @@
+[package]
+name = "nix"
+version = "0.26.4"
+edition = "2021"
+publish = false
+description = "HarmonyOS compatibility for webrtc-util's nix interface enumeration"
+license = "PolyForm-Noncommercial-1.0.0"
+
+[dependencies]
+nix-ohos = { package = "nix", version = "0.31", default-features = false, features = ["net"] }

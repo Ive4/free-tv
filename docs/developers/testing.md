@@ -82,7 +82,9 @@ Windows 与 Android 的实际验收环境见[实现范围](../plugin-protocol/IM
 
 「设置 → 网络 → 代理访问」保存代理来源和默认选路。自定义地址支持 HTTP、HTTPS、SOCKS。内置代理接受自包含的 Clash/Mihomo YAML、逐行节点链接以及 Base64 编码的节点列表。可导入文件或添加返回这些内容的 HTTPS 订阅。验证订阅摘要优先显示下载文件名，缺少文件名时显示主机名。点「修改订阅」后，可直接查看和编辑原地址。手动更新后，仍可用的固定节点应保留。确认删除并保存后，重开设置检查配置已移除，代理来源为跟随系统。到插件详情可选择「跟随应用」「直连」「使用代理」或「自动」。插件接口、封面、字幕和视频按归属选路，独立解析器有自己的设置。网页登录使用平台网络栈。
 
-宿主回归运行 `cargo test --locked --manifest-path src-tauri/crates/hpp/Cargo.toml --features builtin-proxy --test per_plugin_proxy --test builtin_proxy --test builtin_proxy_import --test proxy_failover`。这些用例覆盖自定义代理、真实 meow 出站、Base64 节点列表导入和 HTTP 重定向故障路径。导入用例会保存固定节点并重新加载设置，再确认连接到达所选节点。故障用例会停掉主用节点，再检查备用节点接管、旧播放地址需要刷新以及刷新后读取恢复。
+宿主回归运行 `cargo test --locked --manifest-path src-tauri/crates/hpp/Cargo.toml --features builtin-proxy --test per_plugin_proxy --test builtin_proxy --test builtin_proxy_import --test proxy_failover`。调试测试可将 `RUST_MIN_STACK` 设为 `8388608`，为组合宿主调用的测试线程分配 8 MiB 栈。这些用例覆盖自定义代理、真实 meow 出站、Base64 节点列表导入和 HTTP 重定向故障路径。导入用例会保存固定节点并重新加载设置，再确认连接到达所选节点。故障用例会停掉主用节点，再检查备用节点接管、旧播放地址需要刷新以及刷新后读取恢复。
+
+Linux 和 Apple 平台构建内置代理需要 CMake 3.22 或更新版本、C/C++ 工具链和 libclang。HarmonyOS 使用 `DEVECO_SDK_HOME` 指向的 SDK，先运行 `pnpm harmony:prepare`，再用 Hvigor 组装 ARM64 HAP。验收时先确认代理设置出现「内置代理」，再用已导入的配置检查插件请求与宿主管理的媒体是否到达所选节点。
 
 保存后新请求使用新规则。播放可以继续使用已经缓冲的内容。会话检测到已知出口变化时会刷新播放地址。连接测试按草稿的选路规则发送请求，测试所用的内置代理实例与正式流量隔离。自动模式的测试结果显示本次使用的出口。VPN 和 TUN 由操作系统接管。
 

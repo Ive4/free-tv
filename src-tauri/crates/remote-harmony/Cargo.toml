@@ -9,7 +9,7 @@ crate-type = ["staticlib"]
 
 [dependencies]
 base64 = "0.22"
-hghub-hpp = { path = "../hpp" }
+hghub-hpp = { path = "../hpp", features = ["builtin-proxy"] }
 hghub-remote-core = { path = "../remote-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -17,6 +17,8 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [patch.crates-io]
 rquickjs-sys = { path = "../../vendor/rquickjs-sys" }
+# webrtc-util 0.10 only uses interface enumeration. nix 0.26 cannot compile for OHOS.
+nix-legacy = { package = "nix", path = "../../vendor/nix-ohos" }
 
 [profile.release]
 panic = "abort"

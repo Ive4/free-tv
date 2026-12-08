@@ -1,7 +1,4 @@
-#![cfg(all(
-    feature = "builtin-proxy",
-    any(target_os = "windows", target_os = "macos", target_os = "android")
-))]
+#![cfg(feature = "builtin-proxy")]
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures_util::{future::BoxFuture, FutureExt};
