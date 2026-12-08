@@ -610,15 +610,26 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     await openPluginCenter(page);
     await importTab(page);
     const read = page.getByRole("button", { name: "读取", exact: true });
+    const reading = page.getByRole("status").filter({ hasText: "正在读取插件…" });
     const preview = page.getByRole("region", { name: "读取预览", exact: true });
     const address = page.getByRole("textbox", { name: "来源地址", exact: true });
     const kind = page.getByRole("combobox", { name: "来源类型", exact: true });
     assert.equal(await kind.inputValue(), "auto");
-    distributionFiles.set("/distribution/tvbox", JSON.stringify({ name:"测试配置", sites:[{ key:"sample",name:"测试片源",type:1,api:"./vod" }] }));
-    await address.fill(base + "/distribution/tvbox");
-    await read.click();
+    const tvboxPath = "/distribution/tvbox";
+    distributionFiles.set(tvboxPath, JSON.stringify({ name:"测试配置", sites:[{ key:"sample",name:"测试片源",type:1,api:"./vod" }] }));
+    await address.fill(base + tvboxPath);
+    let releaseRead;
+    delayedDownloads.set(tvboxPath, new Promise(resolve => { releaseRead = resolve; }));
+    try {
+      await read.click();
+      await reading.waitFor({ timeout: 4000 });
+    } finally {
+      delayedDownloads.delete(tvboxPath);
+      releaseRead();
+    }
     await preview.getByText("已识别为 TVBox 源", { exact: true }).waitFor();
-    assert.equal(distributionRequests.filter(request => request.path === "/distribution/tvbox").length, 1);
+    await reading.waitFor({ state: "hidden" });
+    assert.equal(distributionRequests.filter(request => request.path === tvboxPath).length, 1);
     await preview.getByRole("button", { name: "保存订阅 · 测试配置" }).click();
     const refreshed = page.getByRole("button", { name: "刷新订阅 · 测试配置" });
     await refreshed.waitFor();

@@ -286,6 +286,10 @@
   padding: clamp(14px, 2vw, 22px);
   overflow-wrap: anywhere;
 }
+.hpp-plugins-page.cinema-management .plugin-distribution-grid > .hg-loading-status {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
 .hpp-plugins-page.cinema-management .plugin-distribution-grid :is(h2,h3) { color: var(--p-on); font-size: 16px; font-weight: 650; }
 .hpp-plugins-page.cinema-management .plugin-distribution-grid h2 {
   display: flex;

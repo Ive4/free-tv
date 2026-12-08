@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
+import LoadingStatus from "../components/LoadingStatus";
 import { pluginCommand, pluginError, type InstalledPlugin } from "./client";
 import type { PluginFailure } from "./protocol";
 import { usePluginRequests } from "./usePluginRequests";
@@ -110,6 +111,7 @@ export default function PluginDistribution({ plugins, reload, active, importResu
   const [preview, setPreview] = useState<ImportPreview | null>(() => remoteImport?.kind === "preview" ? remoteImport.preview : null);
   const [selected, setSelected] = useState<string[]>(() => defaultImportKeys(preview, false));
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [reading, setReading] = useState(false);
   const [downgrade, setDowngrade] = useState(false), [installOnly, setInstallOnly] = useState(false);
   const [updates, setUpdates] = useState<UpdateStatus[]>([]);
   const [directoryFiles, setDirectoryFiles] = useState<{ name: string; location: string }[]>([]);
@@ -158,7 +160,12 @@ export default function PluginDistribution({ plugins, reload, active, importResu
     if ("locations" in input && !input.locations.length) return;
     replacePreview(null);
     setUpdates([]);
-    replacePreview(await request<ImportPreview>("distribution.preview", { kind, ...input }));
+    setReading(true);
+    try {
+      replacePreview(await request<ImportPreview>("distribution.preview", { kind, ...input }));
+    } finally {
+      setReading(false);
+    }
   };
   const apply = () => {
     if (!preview || !start({ token: preview.token, selected, allowDowngrade: downgrade, installOnly })) return;
@@ -248,7 +255,8 @@ export default function PluginDistribution({ plugins, reload, active, importResu
         <textarea aria-label="来源内容" placeholder="粘贴插件代码、配置、规则或分享链接" spellCheck={false} value={code} onChange={e => setCode(e.target.value)} />
         <button disabled={busy || !code.trim()} onClick={() => void run(() => read({ content: code.trim() }))}>读取内容</button>
       </details>
-</section>
+    </section>
+    {reading && <LoadingStatus>正在读取插件…</LoadingStatus>}
     {error && <div className="hpp-error" role="alert">{error}</div>}
     {active && running && <ImportProgressPanel key={running.id} task={running} onCancel={cancel}/>}
     {preview && <section className="hpp-distribution-preview" aria-label="读取预览"><div className="hpp-section-title"><h2 ref={previewTitle} tabIndex={-1}>{preview.name}</h2><span>{preview.items.length} 个条目</span></div>
