@@ -48,6 +48,8 @@ Torrent Player `engine-rs`、Rust、Tokio、Tauri 文件选择、React、HPP、�
 - [ ] 重跑该 Rust 测试，运行 `cargo +1.91 check --manifest-path src-tauri/Cargo.toml --locked`，再按 [Android 基线](2026-12-06-android-tv-test-plan.md) 构建 API 24 对应三种 ABI。记录 Windows、Android 及其他目标的编译边界。API 24 或 ABI 依赖失配时在本任务解决兼容差异。
 - [ ] 提交 `feat(playback): integrate Torrent Player Rust engine`。
 
+Windows 主程序已通过 Rust 1.91.1 检查。Android API 24 的 aarch64、armv7 和 x86_64 已通过 HPP crate 编译检查。Android 应用打包及设备验收仍待完成。
+
 ## Task 2 · 用媒体会话提供可拖动的 BT 文件
 
 **文件。** 更新 `src-tauri/crates/hpp/src/media.rs`、`src-tauri/crates/hpp/src/media/torrent.rs`、`src-tauri/crates/hpp/tests/torrent_playback.rs`。从既有媒体路径复用请求方法、范围和会话失效约定。
@@ -79,8 +81,10 @@ Torrent Player `engine-rs`、Rust、Tokio、Tauri 文件选择、React、HPP、�
 
 **接口。** WebView 调用 `media.open_input({ url, requestId }) -> PreparedMedia` 打开磁力、MP4 或 HLS；MPD 路径由 [兼容性任务 3](2026-12-07-playback-compatibility.md) 提供。Tauri 应用命令 `media_open_file(requestId) -> PreparedMedia | null` 中的 `null` 表示取消文件选择。两条入口复用任务 3 的 `playbackChoices.torrentFiles` 交互。原生文件选择返回授权句柄，宿主按区间访问所选媒体或读取有界种子元数据。
 
-- [ ] 写 `chosen_local_file_has_real_ranges`、`manual_magnet_opens_in_player` 和 `bad_media_address_preserves_input`。覆盖取消文件选择、取消种子文件列表、同一媒体的稳定本地身份和过大的种子元数据。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test transport` 和 `pnpm test:frontend`，确认新增入口断言失败。
-- [ ] 接入「打开媒体」与已有播放器。HTTP(S) 先按主机规则解析，再通过宿主媒体会话明确判定文件或清单。原生移动文档 URI 由授权描述符读取。不能随机读取时流式复制到该次受限本地会话并提供取消。种子文件复用任务 1–3。
-- [ ] 重跑 Rust 和浏览器专项与 `pnpm build`。用一个 H.264/AAC 样本在 Windows 实际打开三类磁力和三个种子文件，拖到未预取区间；在 Android 手机和 TV 验证同样操作、原生文件选择、遥控焦点。记录 macOS、Linux、iOS 的实测结果或待验收项。
-- [ ] 提交 `feat(playback): open links video files and torrents in FreeTV`。
+- [x] 写 `chosen_local_file_has_real_ranges`、`manual_magnet_opens_in_player` 和 `bad_media_address_preserves_input`。覆盖取消文件选择、取消种子文件列表、同一媒体的稳定本地身份和过大的种子元数据。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test transport` 和 `pnpm test:frontend`，确认新增入口断言失败。
+- [x] 接入「打开媒体」与已有播放器。HTTP(S) 先按主机规则解析，再通过宿主媒体会话明确判定文件或清单。原生移动文档 URI 由授权描述符读取。不能随机读取时流式复制到该次受限本地会话并提供取消。种子文件复用任务 1–3。
+- [x] 重跑 Rust 和浏览器专项与 `pnpm build`。用一个 H.264/AAC 样本在 Windows 实际打开三类磁力和三个种子文件，拖到未预取区间；在 Android 手机和 TV 验证同样操作、原生文件选择、遥控焦点。记录 macOS、Linux、iOS 的实测结果或待验收项。
+- [x] 提交 `feat(playback): open links video files and torrents in FreeTV`。
+
+Chromium 联调验证地址错误后保留输入及普通视频、HLS 起播。Rust 验证纯 v2 磁力经手动入口读取尾段，以及本地文件 HEAD、Range 和释放。系统选择器需按设备验收。

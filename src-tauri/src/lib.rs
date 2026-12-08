@@ -102,6 +102,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             plugins::hpp_manage,
             plugins::pick_plugin_files,
+            plugins::media_open_file,
             plugins::pick_proxy_yaml,
             plugins::pick_plugin_directory,
             commands::app_boot,

@@ -40,6 +40,7 @@ mod refresh;
 mod subtitles;
 pub mod torrent;
 mod torrent_open;
+mod input;
 use torrent_open::TorrentContext;
 #[derive(Default)]
 pub struct MediaSessions {
@@ -67,7 +68,7 @@ struct Session {
     providers: BTreeMap<String, (Arc<Network>, String)>,
     cancel: CancellationToken,
     resources: Mutex<Vec<Resource>>,
-    torrent: Option<torrent::TorrentMedia>,
+    local_media: Option<torrent::LocalMedia>,
     expires_at: Option<u64>,
     cache: preload::Cache,
     egress: Mutex<BTreeMap<(String, String), network::Egress>>,
@@ -135,6 +136,15 @@ fn filter_external_streams(playback: &mut Value) -> Result<()> {
     Ok(())
 }
 impl MediaSessions {
+    fn insert_session(&self, id: String, session: Session) -> Result<()> {
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions.len() >= 64 {
+            return Err(PluginError::new("RATE_LIMITED", "媒体会话数量超限，请关闭闲置播放"));
+        }
+        sessions.insert(id, Arc::new(session));
+        Ok(())
+    }
+
     pub fn has_playback(&self) -> bool {
         self.sessions
             .lock()
@@ -152,6 +162,18 @@ impl MediaSessions {
         }
         Ok(())
     }
+    pub fn release_torrents(&self) {
+        self.torrent_requests.cancel_all();
+        self.sessions.lock().unwrap().retain(|_, session| {
+            if matches!(session.local_media, Some(torrent::LocalMedia::Torrent { .. })) {
+                session.cancel.cancel();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     pub(crate) fn cancel_torrent_request(&self, id: &str) {
         self.torrent_requests.cancel(id);
     }
@@ -337,14 +359,18 @@ impl PluginManager {
     ) -> Result<PreparedMedia> {
         let file = transfer.files().into_iter().find(|file| file.index == file_index)
             .ok_or_else(|| PluginError::new("NOT_FOUND", "所选文件不能在播放器打开"))?;
+        let context = context.unwrap_or_else(|| TorrentContext::local(json!({})));
+        let mut context = context;
+        if context.provider == torrent_open::LOCAL_PROVIDER {
+            context.playback["local"] = json!({"id":transfer.file_identity(file_index),"title":file.name});
+        }
+        self.register_local_media(torrent::LocalMedia::Torrent { transfer, file }, context).await
+    }
+
+    async fn register_local_media(self: &Arc<Self>, media: torrent::LocalMedia, context: TorrentContext) -> Result<PreparedMedia> {
         let base = MediaSessions::start(self).await?;
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let TorrentContext { provider, providers, playback, choices } = context.unwrap_or_else(|| TorrentContext {
-            provider: "freetv.local".into(),
-            providers: BTreeMap::new(),
-            playback: json!({}),
-            choices: json!({}),
-        });
+        let TorrentContext { provider, providers, playback, choices } = context;
         let expires_at = playback["expiresAt"].as_u64();
         let prepared = PreparedMedia {
             version: 0,
@@ -363,16 +389,12 @@ impl PluginManager {
             providers,
             cancel: CancellationToken::new(),
             resources: Mutex::new(Vec::new()),
-            torrent: Some(torrent::TorrentMedia { transfer, file }),
+            local_media: Some(media),
             expires_at,
             cache: preload::Cache::default(),
             egress: Mutex::new(BTreeMap::new()),
         };
-        let mut sessions = self.sessions.sessions.lock().unwrap();
-        if sessions.len() >= 64 {
-            return Err(PluginError::new("RATE_LIMITED", "媒体会话数量超限，请关闭闲置播放"));
-        }
-        sessions.insert(id, Arc::new(session));
+        self.sessions.insert_session(id, session)?;
         Ok(prepared)
     }
 
@@ -403,7 +425,7 @@ impl PluginManager {
                 providers: BTreeMap::from([(plugin_id.into(), (network, revision))]),
                 cancel: CancellationToken::new(),
                 resources: Mutex::new(vec![]),
-                torrent: None,
+                local_media: None,
                 expires_at: None,
                 egress: Default::default(),
                 cache: Default::default(),
@@ -746,7 +768,7 @@ impl PluginManager {
             providers,
             cancel: CancellationToken::new(),
             resources: Mutex::new(vec![]),
-            torrent: None,
+            local_media: None,
             expires_at: playback["expiresAt"].as_u64(),
             egress: Default::default(),
             cache: Default::default(),
@@ -892,7 +914,7 @@ async fn serve_resource(
             }
         }
         for (owner, (_, revision)) in &session.providers {
-            if !manager.revision(owner).await.is_ok_and(|v| v == *revision) {
+            if !revision.is_empty() && !manager.revision(owner).await.is_ok_and(|v| v == *revision) {
                 return Err(PluginError::cancelled());
             }
         }
@@ -902,7 +924,7 @@ async fn serve_resource(
                 "播放地址已过期，请刷新播放",
             ));
         }
-        if let Some(media) = &session.torrent {
+        if let Some(media) = &session.local_media {
             if index != 0 {
                 return Err(PluginError::new("NOT_FOUND", "媒体资源不存在"));
             }

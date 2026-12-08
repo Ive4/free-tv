@@ -428,3 +428,66 @@ async fn seek_cancels_only_the_old_reader() {
     assert_eq!(transfers.active(), 1);
     seed.close();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_magnet_opens_in_player() {
+    let temp = TempDir::new().unwrap();
+    let manager =
+        Arc::new(hghub_hpp::PluginManager::with_mode(temp.path().into(), Some(false)).unwrap());
+    let original = vec![17u8; 2 * PIECE];
+    let (_, spec, magnet) = fixture(&original, Version::V2);
+    let seed = seed(spec, &original, 0);
+    let mut address = url::Url::parse(&magnet).unwrap();
+    address
+        .query_pairs_mut()
+        .append_pair("x.pe", &format!("127.0.0.1:{}", seed.local_port()));
+    hghub_hpp::proxy::bind(temp.path());
+    let previous = hghub_hpp::proxy::get();
+    hghub_hpp::ipc::dispatch(
+        &manager,
+        "proxy.set".into(),
+        serde_json::json!({"source":"system","policy":"direct"}),
+    )
+    .await
+    .unwrap();
+    let opened = hghub_hpp::ipc::dispatch(
+        &manager,
+        "media.open_input".into(),
+        serde_json::json!({
+            "url":address.as_str(), "requestId":"manual"
+        }),
+    )
+    .await;
+    let prepared = opened.unwrap();
+    assert!(prepared["playback"]["local"]["id"]
+        .as_str()
+        .unwrap()
+        .starts_with("btmh:1220"));
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let bytes = http
+        .get(prepared["url"].as_str().unwrap())
+        .header("range", "bytes=-7")
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), &original[original.len() - 7..]);
+    hghub_hpp::ipc::dispatch(&manager, "proxy.set".into(), previous)
+        .await
+        .unwrap();
+    assert_eq!(
+        http.head(prepared["url"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+    seed.close();
+}

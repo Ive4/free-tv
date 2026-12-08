@@ -353,6 +353,7 @@ pub async fn dispatch(
                 )
                 .await?
         ),
+        "media.open_input" => json!(manager.open_media_input(text(p, "url")?, text(p, "requestId")?).await?),
         "media.torrent.select" => json!(
             manager.select_torrent_file(text(p, "requestId")?, p["fileIndex"].as_u64()
                 .and_then(|index| u32::try_from(index).ok())

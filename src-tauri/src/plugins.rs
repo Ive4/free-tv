@@ -161,3 +161,31 @@ pub async fn hpp_manage(
     }
     hghub_hpp::ipc::dispatch(manager, action, params).await
 }
+
+#[tauri::command]
+pub async fn media_open_file(
+    app: tauri::AppHandle,
+    host: tauri::State<'_, PluginHost>,
+    request_id: String,
+) -> Result<Option<hghub_hpp::media::PreparedMedia>> {
+    use hghub_hpp::PluginError;
+    let manager = host.manager(&app).await?.clone();
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        let selected = app.dialog().file().add_filter(
+            "视频或 BT 种子",
+            &["mp4", "m4v", "webm", "mkv", "mov", "ts", "avi", "mpg", "mpeg", "torrent"],
+        ).blocking_pick_file();
+        let Some(path) = selected else { return Ok::<_, PluginError>(None); };
+        let name = match &path {
+            tauri_plugin_fs::FilePath::Path(path) => path.file_name().map(|name| name.to_string_lossy().into_owned()),
+            tauri_plugin_fs::FilePath::Url(url) => url.path_segments().and_then(Iterator::last)
+                .map(|name| name.rsplit(['/', ':']).next().unwrap_or(name).to_owned()),
+        }.unwrap_or_else(|| "本地视频".into());
+        let mut options = tauri_plugin_fs::OpenOptions::new();
+        options.read(true);
+        let file = app.fs().open(path, options)?;
+        Ok(Some((file, name)))
+    }).await.map_err(|_| PluginError::internal("无法打开媒体文件选择器"))??;
+    let Some((file, name)) = chosen else { return Ok(None); };
+    manager.open_picked_media(file, name, &request_id).await.map(Some)
+}

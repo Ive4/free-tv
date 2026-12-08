@@ -11,6 +11,7 @@ import { BrowseFrame, PluginRecommendations, PluginCategory, PluginSearch } from
 import PluginMediaDetail from "./plugins/PluginMediaDetail";
 import LibraryPage from "./plugins/LibraryPage";
 import ApplicationSettings from "./plugins/ApplicationSettings";
+import OpenMedia from "./plugins/OpenMedia";
 import CacheSettings from "./plugins/CacheSettings";
 import SectionPage from "./plugins/SectionPage";
 import LivePage from "./plugins/LivePage";
@@ -222,6 +223,7 @@ function Application() {
           : page.kind==="settings" ? <ApplicationSettings onBack={app.pop} managePlugins={()=>manage()}
             setDesktopTvMode={setDesktopTvMode} changingTvMode={changingTvMode}/>
           : page.kind==="cacheSettings" ? <CacheSettings onBack={app.pop}/>
+          : page.kind==="openMedia" ? <OpenMedia active={page===top} onBack={app.pop}/>
           : page.kind==="remoteSmart" ? <SmartRemoteSettings onBack={app.pop}/>
           : page.kind==="remoteSearch" ? <PluginSearch open={open} manage={manage} initialQuery={page.query}/>
           : page.kind==="section" ? <SectionRoute {...page} open={open} onBack={app.pop}/>

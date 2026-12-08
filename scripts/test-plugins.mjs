@@ -78,7 +78,7 @@ try {
       if (delay) return void delay.then(() => res.end(content));
       return res.end(content);
     }
-    const m3uFixture = process.argv.includes("--m3u-import")
+    const m3uFixture = (process.argv.includes("--m3u-import") || process.argv.includes("--open-media"))
       && (url.pathname === "/m3u-clip.mp4" || url.pathname.startsWith("/m3u-hls/"));
     const torrentFixture = process.argv.includes("--torrent-playback") && url.pathname.startsWith("/torrent-video/");
     upstream.push({ url: url.pathname + url.search, range: req.headers.range, token: req.headers["x-fixture-token"], publicFixture: m3uFixture || torrentFixture });
@@ -131,6 +131,28 @@ try {
     await testWatchExperience({ page, browser, dispatch, base, ui, root, output, report });
   } else if (process.argv.includes("--frontend")) {
     await testFrontend({ page, browser, dispatch, base, ui, root, output, report });
+  } else if (process.argv.includes("--open-media")) {
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: "打开媒体", exact: true }).click();
+    const address = page.getByRole("textbox", { name: "媒体地址" });
+    const play = page.getByRole("button", { name: "播放", exact: true }).first();
+    await address.fill("file:///outside-selection.mp4");
+    await play.click();
+    await page.getByRole("alert").waitFor();
+    assert.equal(await address.inputValue(), "file:///outside-selection.mp4");
+    await address.fill(base + "/m3u-clip.mp4");
+    await play.click();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
+    const previous = await page.locator("video").getAttribute("src");
+    await address.fill(base + "/m3u-hls/list.m3u8");
+    await play.click();
+    await page.waitForFunction(old => {
+      const video = document.querySelector("video");
+      return video?.getAttribute("src") !== old && video?.currentTime >= 1;
+    }, previous);
+    assert(upstream.some(req => req.url === "/m3u-hls/segment.m4s"));
+    assert.deepEqual(errors, []);
+    report.passed.push("打开媒体保留错误地址，随后实际播放普通视频和 HLS");
   } else if (process.argv.includes("--torrent-playback")) {
     const joined = Buffer.concat([clip, clip]);
     const info = {

@@ -13,6 +13,8 @@ use url::Url;
 
 use super::torrent::{TorrentInput, TorrentRoute, TorrentTransfer, METAINFO_LIMIT};
 
+pub(super) const LOCAL_PROVIDER: &str = "freetv.local";
+
 const CHOICE_LIFETIME: Duration = Duration::from_secs(90);
 
 pub(super) type Providers = BTreeMap<String, (Arc<Network>, String)>;
@@ -22,6 +24,17 @@ pub(super) struct TorrentContext {
     pub providers: Providers,
     pub playback: Value,
     pub choices: Value,
+}
+
+impl TorrentContext {
+    pub fn local(playback: Value) -> Self {
+        Self {
+            provider: LOCAL_PROVIDER.into(),
+            providers: BTreeMap::new(),
+            playback,
+            choices: json!({}),
+        }
+    }
 }
 
 struct Choice {
@@ -62,6 +75,13 @@ impl TorrentRequests {
         }
     }
 
+    pub fn cancel_all(&self) {
+        let pending = std::mem::take(&mut *self.0.lock().unwrap());
+        for choice in pending.into_values() {
+            choice.cancel.cancel();
+        }
+    }
+
     fn get(&self, id: &str) -> Option<Arc<Pending>> {
         self.0.lock().unwrap().get(id).cloned()
     }
@@ -84,6 +104,20 @@ pub(super) struct Opening<'a> {
     pub keep: bool,
 }
 
+impl Opening<'_> {
+    pub fn cancel(&self) -> CancellationToken {
+        self.pending.cancel.clone()
+    }
+
+    pub fn retain_choice(&mut self, result: &Result<PreparedMedia>) {
+        self.keep = result
+            .as_ref()
+            .err()
+            .and_then(|error| error.playback_choices.as_ref())
+            .is_some_and(|choices| choices["torrentFiles"].is_object());
+    }
+}
+
 impl Drop for Opening<'_> {
     fn drop(&mut self) {
         if !self.keep {
@@ -98,7 +132,7 @@ impl PluginManager {
         self: &Arc<Self>,
         request_id: &str,
         selected: &Value,
-        mut context: TorrentContext,
+        context: TorrentContext,
     ) -> Result<PreparedMedia> {
         let selection_required = || {
             let mut error = PluginError::new("INTERACTION_REQUIRED", "请选择 BT 线路开始播放");
@@ -117,11 +151,25 @@ impl PluginManager {
         let transfer = self
             .open_torrent_url(network, url, headers, pending.cancel.clone())
             .await?;
+        let index = selected["fileIndex"].as_u64().map(|index| index as u32);
+        self.offer_torrent(request_id, transfer, index, context)
+            .await
+    }
+
+    pub(super) async fn offer_torrent(
+        self: &Arc<Self>,
+        request_id: &str,
+        transfer: TorrentTransfer,
+        index: Option<u32>,
+        mut context: TorrentContext,
+    ) -> Result<PreparedMedia> {
+        let pending = self
+            .sessions
+            .torrent_requests
+            .get(request_id)
+            .ok_or_else(PluginError::cancelled)?;
         let files = transfer.files();
-        let index = selected["fileIndex"]
-            .as_u64()
-            .map(|index| index as u32)
-            .or_else(|| (files.len() == 1).then(|| files[0].index));
+        let index = index.or_else(|| (files.len() == 1).then(|| files[0].index));
         if let Some(index) = index {
             return self
                 .finish_torrent(transfer, index, context, &pending.cancel)

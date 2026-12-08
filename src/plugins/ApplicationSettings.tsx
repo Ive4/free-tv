@@ -77,6 +77,9 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
         <Setting icon={<IShuffle size={16}/>} title="播放失败后尝试其他播放流" description="尝试当前来源可用的其他播放流"><Toggle label="播放失败后尝试其他播放流" on={host.prefs.playbackFallback} onChange={playbackFallback=>host.setPrefs({playbackFallback})}/></Setting>
       </Section>
       <Section title="插件与内容">
+        <Setting icon={<IPlayF size={16}/>} title="媒体文件与地址">
+          <Button className="settings-action" onClick={() => app.push({kind:"openMedia"})}>打开媒体</Button>
+        </Setting>
         <Setting icon={<ILayers size={16}/>} title="检测并发数" description="同时检测的插件数量。下次检测时生效。">
           <select className="settings-select" aria-label="检测并发数" value={host.prefs.sourceCheckConcurrency}
             onChange={event => host.setPrefs({ sourceCheckConcurrency: Number(event.target.value) })}>

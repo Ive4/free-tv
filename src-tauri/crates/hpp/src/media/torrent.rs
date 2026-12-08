@@ -200,7 +200,7 @@ struct Transfer {
 #[derive(Clone)]
 pub struct TorrentTransfer(Arc<Transfer>);
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TorrentFile {
     pub index: u32,
@@ -209,6 +209,14 @@ pub struct TorrentFile {
 }
 
 impl TorrentTransfer {
+    pub(super) fn file_identity(&self, index: u32) -> String {
+        let torrent = &self.0.torrent;
+        match torrent.info_hash_v2() {
+            Some(hash) => format!("btmh:1220{}/{index}", hash.to_hex()),
+            None => format!("btih:{}/{index}", torrent.info_hash().to_hex()),
+        }
+    }
+
     pub fn files(&self) -> Vec<TorrentFile> {
         self.0
             .torrent
@@ -510,12 +518,16 @@ fn webseed_client(strict: bool) -> Result<reqwest::Client> {
         .map_err(|_| PluginError::internal("无法初始化 BT HTTP 客户端"))
 }
 
-pub(super) struct TorrentMedia {
-    pub transfer: TorrentTransfer,
-    pub file: TorrentFile,
+#[derive(Clone)]
+pub(super) enum LocalMedia {
+    Torrent {
+        transfer: TorrentTransfer,
+        file: TorrentFile,
+    },
+    File(super::input::FileMedia),
 }
 
-impl TorrentMedia {
+impl LocalMedia {
     pub fn response(
         &self,
         method: axum::http::Method,
@@ -527,7 +539,10 @@ impl TorrentMedia {
             body::Body,
             http::{Response, StatusCode},
         };
-        let length = self.file.length;
+        let (length, name) = match self {
+            Self::Torrent { file, .. } => (file.length, &file.name),
+            Self::File(file) => (file.length, &file.name),
+        };
         let Some((start, end, partial)) = range(headers, length) else {
             return Response::builder()
                 .status(StatusCode::RANGE_NOT_SATISFIABLE)
@@ -544,15 +559,14 @@ impl TorrentMedia {
             })
             .header("accept-ranges", "bytes")
             .header("content-length", end - start + 1)
-            .header("content-type", content_type(&self.file.name));
+            .header("content-type", content_type(name));
         if partial {
             response = response.header("content-range", format!("bytes {start}-{end}/{length}"));
         }
         let body = if method == axum::http::Method::HEAD {
             Body::empty()
         } else {
-            let file_index = self.file.index;
-            let reader = self.transfer.clone();
+            let reader = self.clone();
             let chunks = futures_util::stream::try_unfold(
                 (start, reader, permit, cancel),
                 move |(offset, reader, permit, cancel)| async move {
@@ -560,10 +574,13 @@ impl TorrentMedia {
                         return Ok::<_, io::Error>(None);
                     }
                     let size = (end - offset + 1).min(256 * 1024) as usize;
-                    let bytes = reader
-                        .read_range(file_index, offset, size, cancel.clone())
-                        .await
-                        .map_err(|error| io::Error::other(error.message))?;
+                    let bytes = match &reader {
+                        Self::Torrent { transfer, file } => transfer
+                            .read_range(file.index, offset, size, cancel.clone())
+                            .await
+                            .map_err(|error| io::Error::other(error.message))?,
+                        Self::File(file) => file.read(offset, size, cancel.clone()).await?,
+                    };
                     Ok(Some((
                         axum::body::Bytes::from(bytes),
                         (offset + size as u64, reader, permit, cancel),
@@ -602,7 +619,7 @@ fn range(headers: &axum::http::HeaderMap, length: u64) -> Option<(u64, u64, bool
     (start <= stop).then_some((start, stop, true))
 }
 
-fn content_type(name: &str) -> &'static str {
+pub(super) fn content_type(name: &str) -> &'static str {
     match name
         .rsplit('.')
         .next()

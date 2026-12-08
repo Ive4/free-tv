@@ -122,7 +122,7 @@ pub struct PluginManager {
     mutation: tokio::sync::Mutex<()>,
     strict: Option<bool>,
     cooldown: Arc<Mutex<HashMap<String, Instant>>>,
-    distribution_network: Arc<Network>,
+    pub(crate) distribution_network: Arc<Network>,
     distribution: distribution::Distribution,
     sync: plugin_sync::PluginSync,
     updater: updater::Updater,
@@ -1096,7 +1096,12 @@ impl PluginManager {
 
     pub(crate) async fn set_default_proxy(&self, options: &Value) -> Result<Value> {
         let _mutation = self.mutation.lock().await;
-        crate::proxy::save_options(options).await.map_err(PluginError::invalid)
+        let before = crate::proxy::get();
+        let next = crate::proxy::save_options(options).await.map_err(PluginError::invalid)?;
+        if next != before {
+            self.sessions.release_torrents();
+        }
+        Ok(next)
     }
 
     pub(crate) async fn set_proxy_mode(&self, id: &str, mode: crate::proxy::PluginMode) -> Result<PluginInfo> {
@@ -1106,6 +1111,7 @@ impl PluginManager {
         if entry.proxy_mode != mode {
             entry.proxy_mode = mode;
             self.commit_entries(BTreeMap::from([(id.to_owned(), entry)])).await?;
+            self.sessions.release_torrents();
         }
         let plugin = plugin.lock().await;
         Ok(self.info(&plugin))
