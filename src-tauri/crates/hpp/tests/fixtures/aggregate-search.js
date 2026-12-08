@@ -6,6 +6,7 @@ export const meta = {
   version: "1.0.0",
   protocol: 1,
   allowInsecureHttp: true,
+  defaultHeaders: index === "00" ? { "X-Fixture-Token": "local-fixture" } : undefined,
 };
 
 function item(id) {
@@ -20,6 +21,17 @@ export default function (hg) {
   return {
     search: {
       async search({ query, cursor }) {
+        if (query === "同名结果") {
+          if (index === "00") return { items: [
+            item("延迟到达"),
+            { ...item("慢源作品"), title: "同名作品", cover: base + "/cover.svg?aggregate=late" },
+          ], next: null };
+          if (index === "01") return { items: [
+            { ...item("快源作品"), title: "同名作品" },
+            item("保留焦点"),
+          ], next: null };
+          return { items: [], next: null };
+        }
         if (query === "单源综合分页" || query === "空字符串游标" || query === "all 片源分页") {
           const next = query === "空字符串游标" ? "" : "opaque:next";
           return { items: cursor === undefined ? firstPage(query) : [item(query + " · 下一页")], next };

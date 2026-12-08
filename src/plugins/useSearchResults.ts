@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { pluginError, type InstalledPlugin } from "./client";
 import type { MediaItem, Page } from "./protocol";
+import { SearchIndex, type SearchGroup, type SearchHit } from "./searchModel";
 import { usePluginRequests } from "./usePluginRequests";
 
 type SearchPagination =
@@ -17,6 +18,7 @@ export type SearchRun = {
   query: string;
   completed: number;
   sources: ReadonlyMap<string, SearchSourceResult>;
+  groups: readonly SearchGroup[];
 };
 
 type SearchJob = { plugin: InstalledPlugin } & (
@@ -27,6 +29,7 @@ type SearchJob = { plugin: InstalledPlugin } & (
 type SearchWork = {
   scopeKey: string;
   run: SearchRun;
+  index: SearchIndex;
   plugins: ReadonlyMap<string, InstalledPlugin>;
   filters: Record<string, string[]>;
   filterKey: string;
@@ -61,10 +64,10 @@ export function useSearchResults(plugins: readonly InstalledPlugin[], scopeKey: 
     active.current = null;
   }, []);
 
-  const setSource = (work: SearchWork, pluginId: string, result: SearchSourceResult) => {
+  const setSource = (work: SearchWork, pluginId: string, result: SearchSourceResult, groups = work.run.groups) => {
     const sources = new Map(work.run.sources);
     sources.set(pluginId, result);
-    work.run = { ...work.run, sources, completed: work.completedFirstPages.size };
+    work.run = { ...work.run, sources, groups, completed: work.completedFirstPages.size };
     setPublished({ scopeKey: work.scopeKey, run: work.run });
   };
 
@@ -75,6 +78,7 @@ export function useSearchResults(plugins: readonly InstalledPlugin[], scopeKey: 
     const cursor = job.kind === "page" ? job.cursor : undefined;
     const runId = work.run.id;
     let result: SearchSourceResult;
+    const added: SearchHit[] = [];
     try {
       const page = await request.readSearch<Page<MediaItem>>(plugin, "search.search", {
         query: work.run.query, filters: work.filters, cursor, limit: 40,
@@ -86,7 +90,11 @@ export function useSearchResults(plugins: readonly InstalledPlugin[], scopeKey: 
       }
       const repeated = page.next != null && consumed.has(page.next);
       const items = new Map(previous?.items.map(item => [item.id, item]));
-      for (const item of page.items) if (!items.has(item.id)) items.set(item.id, item);
+      for (const item of page.items) {
+        if (items.has(item.id)) continue;
+        items.set(item.id, item);
+        added.push({ pluginId: id, item });
+      }
       result = {
         kind: "ready",
         page: { ...page, items: [...items.values()], next: repeated ? null : page.next },
@@ -103,7 +111,7 @@ export function useSearchResults(plugins: readonly InstalledPlugin[], scopeKey: 
     }
     if (active.current?.run.id === runId) {
       if (job.kind === "first") work.completedFirstPages.add(id);
-      setSource(work, id, result);
+      setSource(work, id, result, work.index.append(added));
     }
     inFlight.current--;
     pump();
@@ -135,9 +143,10 @@ export function useSearchResults(plugins: readonly InstalledPlugin[], scopeKey: 
       query: term,
       completed: 0,
       sources: new Map(plugins.map(plugin => [plugin.meta.id, { kind: "queued" }])),
+      groups: [],
     };
     active.current = {
-      scopeKey, run, filterKey,
+      scopeKey, run, filterKey, index: new SearchIndex(),
       plugins: new Map(plugins.map(plugin => [plugin.meta.id, plugin])),
       filters: Object.fromEntries(Object.entries(filters).map(([id, values]) => [id, [...values]])),
       queue: plugins.map(plugin => ({ kind: "first", plugin })),

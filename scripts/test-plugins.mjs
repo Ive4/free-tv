@@ -965,14 +965,14 @@ export default class extends Extension {
   await page.getByText("最新", { exact: true }).last().waitFor();
   await page.screenshot({ path: join(output, "plugin-category.png") });
   const searchRules = await page.evaluate(async () => {
-    const { mergeSearch } = await import("/src/plugins/searchModel.ts");
+    const { SearchIndex } = await import("/src/plugins/searchModel.ts");
     const { alignedEpisode } = await import("/src/plugins/PluginMediaDetail.tsx");
     const hit = (pluginId, title, year, type) => ({ pluginId, item: { id: "one", title, year, type } });
     return {
-      compatible: mergeSearch([hit("a", "Ａ，B", 2026, "movie"), hit("b", "a b", 2026, "movie")]).length,
-      conflict: mergeSearch([hit("a", "AB", 2026, "movie"), hit("b", "AB", 2025, "movie")]).length,
-      typeConflict: mergeSearch([hit("a", "AB", 2026, "other"), hit("b", "AB", 2026, "movie")]).length,
-      symbolConflict: mergeSearch([hit("a", "A+B"), hit("b", "AB")]).length,
+      compatible: new SearchIndex().append([hit("a", "Ａ，B", 2026, "movie"), hit("b", "a b", 2026, "movie")]).length,
+      conflict: new SearchIndex().append([hit("a", "AB", 2026, "movie"), hit("b", "AB", 2025, "movie")]).length,
+      typeConflict: new SearchIndex().append([hit("a", "AB", 2026, "other"), hit("b", "AB", 2026, "movie")]).length,
+      symbolConflict: new SearchIndex().append([hit("a", "A+B"), hit("b", "AB")]).length,
       identity: alignedEpisode({ id: "old", index: 1, season: 2, episodeNumber: 1 }, [{ id: "wrong", index: 1, season: 1, episodeNumber: 1 }, { id: "right", index: 9, season: 2, episodeNumber: 1 }])?.id,
       ambiguous: alignedEpisode({ id: "old", index: 1, episodeNumber: 1 }, [{ id: "a", index: 1, episodeNumber: 1 }, { id: "b", index: 2, episodeNumber: 1 }]) === undefined,
       indexOnly: alignedEpisode({ id: "old", index: 1 }, [{ id: "new", index: 1 }]) === undefined,

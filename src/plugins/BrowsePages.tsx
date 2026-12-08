@@ -7,7 +7,7 @@ import { usePluginRequests } from "./usePluginRequests";
 import type { Category, Filter, FilterOption, MediaItem, Section } from "./protocol";
 import MediaCards from "./MediaCards";
 import type { OpenSection } from "./SectionPage";
-import { mergeSearch, type SearchHit } from "./searchModel";
+import { searchHitKey, type SearchHit } from "./searchModel";
 import { PageLoadMore, usePagedPlugin } from "./usePagedPlugin";
 import SearchPosters from "./SearchPosters";
 import CategorySourcePicker from "./CategorySourcePicker";
@@ -212,7 +212,7 @@ const AGGREGATE_TAB = ":all";
 export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;manage:()=>void;active:boolean;initialQuery?:string}) {
   const { discoverySources, prefs, pluginList } = useHost();
   const metadata = usePluginRequests(), suggestRequest = usePluginRequests();
-  const [query,setQuery]=useState(""),[tab,setTab]=useState(AGGREGATE_TAB),[choice,setChoice]=useState<SearchHit[]|null>(null);
+  const [query,setQuery]=useState(""),[tab,setTab]=useState(AGGREGATE_TAB),[choice,setChoice]=useState<readonly SearchHit[]|null>(null);
   const [suggest,setSuggest]=useState<string[]>([]),[trending,setTrending]=useState<Record<string,string[]>>({});
   const [filters,setFilters]=useState<Filter[]>([]),[values,setValues]=useState<Record<string,string[]>>({});
   const [viewMode,setViewMode]=useState<"grid"|"detail">("grid");
@@ -266,17 +266,18 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
   const pending = (source: SearchSourceResult | undefined) => source?.kind === "queued" || source?.kind === "loading";
   const paging = (source: SearchSourceResult | undefined) => source?.kind === "ready"
     && (source.pagination.kind === "queued" || source.pagination.kind === "loading");
-  const hits = chosen.flatMap(({ meta: { id } }) => {
-    const source = sourceResult(id);
-    return source?.kind === "ready" ? source.page.items.map(item => ({ pluginId: id, item })) : [];
-  });
   const resultSources = chosen.filter(({ meta: { id } }) => {
     const source = sourceResult(id);
     return pending(source) || paging(source) || source?.kind === "ready" && source.page.items.length > 0;
   });
   const activeTab = chosen.length > 1 && !resultSources.some(plugin => plugin.meta.id === tab) ? AGGREGATE_TAB : tab;
   const aggregate = activeTab === AGGREGATE_TAB;
-  const visibleGroups = aggregate ? mergeSearch(hits) : hits.filter(hit => hit.pluginId === activeTab).map(hit => [hit]);
+  const selectedSource = sourceResult(activeTab);
+  const visibleGroups = aggregate ? run?.groups ?? [] : selectedSource?.kind === "ready"
+    ? selectedSource.page.items.map(item => {
+      const hit = { pluginId: activeTab, item };
+      return { key: searchHitKey(hit), hits: [hit] };
+    }) : [];
   const activeSources = aggregate ? chosen : chosen.filter(plugin => plugin.meta.id === activeTab);
   const loading = activeSources.some(({ meta: { id } }) => pending(sourceResult(id)) || paging(sourceResult(id)));
   const allFailed = activeSources.length > 0 && activeSources.every(({ meta: { id } }) => sourceResult(id)?.kind === "failed");
@@ -294,7 +295,7 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
     if (!active) resetSearch();
   }, [active, resetSearch]);
   const clear = () => { resetSearch(); inputRef.current?.focus(); };
-  const openGroup=(group:SearchHit[])=>group.length>1?setChoice(group):open(group[0].pluginId,group[0].item.id);
+  const openGroup=(group:readonly SearchHit[])=>group.length>1?setChoice(group):open(group[0].pluginId,group[0].item.id);
   return <div className={"refined-page refined-search discovery-page legacy-search-page absolute inset-0 bg-bg flex flex-col"+(isMobile?" refined-mobile":"")}>
     <header className="refined-search-heading"><h1>搜索</h1></header>
     <div className="refined-search-console">

@@ -162,6 +162,44 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
   assert.equal(await progress(60).count(), 1);
   report.passed.push("Three in-flight aggregate searches, all sixty first pages, fast result detail and return with a slow source pending, duplicate submit coalescing, manual opaque-cursor pagination and deduplication");
 
+  const releaseGrouping = hold("同名结果", fixtureIds[0]);
+  const mergedCard = page.locator(".legacy-search-poster").filter({ has: page.getByText("同名作品", { exact: true }) });
+  const focusedCard = page.locator(".legacy-search-poster").filter({ has: page.getByText("保留焦点", { exact: true }) });
+  const position = card => card.evaluate(node => {
+    const { x, y } = node.getBoundingClientRect();
+    return { x, y, index: Array.from(node.parentElement.children).indexOf(node) };
+  });
+  let mergedNode, focusedNode, beforeMerged, beforeFocused;
+  try {
+    await submit("同名结果");
+    await progress(59).waitFor();
+    await focusedCard.focus();
+    mergedNode = await mergedCard.elementHandle();
+    focusedNode = await focusedCard.elementHandle();
+    beforeMerged = await position(mergedCard);
+    beforeFocused = await position(focusedCard);
+    assert.equal(await mergedCard.locator("img").count(), 0);
+  } finally {
+    releaseGrouping();
+  }
+  await progress(60).waitFor();
+  await mergedCard.getByText(/2 个来源/).first().waitFor();
+  assert.equal(await mergedCard.count(), 1);
+  assert(await mergedCard.evaluate((node, before) => node === before, mergedNode), "A late cover keeps the original merged card mounted");
+  assert(await focusedCard.evaluate((node, before) => node === before && node === document.activeElement, focusedNode), "The adjacent card retains DOM identity and focus");
+  assert.deepEqual(await position(mergedCard), beforeMerged);
+  assert.deepEqual(await position(focusedCard), beforeFocused);
+  await page.waitForFunction(() => Array.from(document.querySelectorAll(".legacy-search-poster img")).some(img => img.naturalWidth > 0));
+  await mergedCard.click();
+  const choices = page.locator(".hpp-source-choice");
+  await choices.getByRole("button", { name: /聚合片源 01/ }).waitFor();
+  await choices.getByRole("button", { name: /聚合片源 00/ }).waitFor();
+  await choices.getByRole("button", { name: /聚合片源 01/ }).click();
+  const groupedDetail = page.getByRole("dialog", { name: "作品详情" });
+  await groupedDetail.getByText("快源作品", { exact: true }).first().waitFor();
+  await groupedDetail.getByRole("button", { name: "关闭详情", exact: true }).click();
+  report.passed.push("A late matching result adds its own cover and source while preserving card positions, DOM nodes, keyboard focus and detail identity");
+
   await submit("分栏分页");
   await progress(60).waitFor();
   const strip = page.getByRole("navigation", { name: "搜索结果来源" });
