@@ -1,6 +1,6 @@
 //! Downloads own their resources independently of the player.
 use crate::{
-    media::{DownloadMedia, DownloadSource},
+    media::{ArchiveFile, DownloadMedia, DownloadSource},
     store::atomic_write,
     PluginError, PluginManager, Result,
 };
@@ -16,6 +16,7 @@ use tokio::{sync::Semaphore, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 mod http;
+mod segments;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -46,6 +47,10 @@ struct Job {
     source: DownloadSource,
     name: String,
     etag: Option<String>,
+    #[serde(default)]
+    archive: Option<Vec<ArchiveFile>>,
+    #[serde(default)]
+    tracks: Value,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -63,6 +68,7 @@ pub(crate) struct Downloads {
     root: PathBuf,
     index: Mutex<Index>,
     tasks: tokio::sync::Mutex<HashMap<String, Task>>,
+    selected_files: Mutex<HashMap<String, DownloadMedia>>,
     queue: Semaphore,
 }
 
@@ -100,6 +106,7 @@ impl Downloads {
             root,
             index: Mutex::new(index),
             tasks: Default::default(),
+            selected_files: Default::default(),
             queue: Semaphore::new(1),
         })
     }
@@ -136,6 +143,10 @@ impl Downloads {
 
     fn payload(&self, id: &str) -> PathBuf {
         self.root.join(id).join("payload")
+    }
+
+    fn archive(&self, id: &str) -> PathBuf {
+        self.root.join(id).join("media")
     }
 
     async fn stop_task(&self, tasks: &mut HashMap<String, Task>, id: &str) -> Result<()> {
@@ -194,16 +205,45 @@ impl Downloads {
                 permit = downloads.queue.acquire() => permit.map_err(|_| PluginError::cancelled())?,
             };
             downloads.update(id, |job| job.item.state = State::Running)?;
-            let media = match initial {
+            let mut media = match initial {
                 Some(media) => media,
                 None => {
                     host.restore_download_media(&job.source, cancel.clone())
                         .await?
                 }
             };
-            http::transfer(&host, job.clone(), media, &cancel).await
+            for retry in [false, true] {
+                let job = downloads.get(id)?;
+                if media.format != job.item.format {
+                    return Err(PluginError::new(
+                        "UPSTREAM_CHANGED",
+                        "播放格式已变化，请重新保存所选线路",
+                    ));
+                }
+                let result = if let Some(total) = media.file_length() {
+                    http::copy_file(&host, job.clone(), &media, total).await
+                } else if media.format == "progressive" {
+                    http::transfer(&host, job.clone(), media.clone(), &cancel).await
+                } else {
+                    segments::transfer(&host, &job, &media, &cancel).await
+                };
+                if matches!(&result, Err(error) if error.code == "AUTH_EXPIRED")
+                    && !retry
+                    && matches!(job.source, DownloadSource::Plugin { .. })
+                {
+                    media = host
+                        .restore_download_media(&job.source, cancel.clone())
+                        .await?;
+                } else {
+                    return result;
+                }
+            }
+            unreachable!("a second download attempt returns its result")
         };
         let result = work.await;
+        if result.is_ok() {
+            downloads.selected_files.lock().unwrap().remove(id);
+        }
         downloads.update(id, |job| match result {
             Ok(()) => job.item.state = State::Complete,
             Err(_) if cancel.is_cancelled() => job.item.state = State::Paused,
@@ -240,8 +280,23 @@ impl Downloads {
                 .ok_or_else(|| PluginError::invalid("缺少媒体版本"))?;
             let cancel = CancellationToken::new();
             let media = host.download_media(session, version, cancel.clone())?;
-            let id = crate::disk_cache::digest(&serde_json::to_string(&media.source).unwrap());
+            let source_key = match &media.source {
+                DownloadSource::File { identity, .. } => identity.clone(),
+                source => serde_json::to_string(source).unwrap(),
+            };
+            let id = crate::disk_cache::digest(&format!("{}:{source_key}", media.format));
             let mut tasks = downloads.tasks.lock().await;
+            if matches!(&media.source, DownloadSource::File { .. })
+                && !downloads
+                    .get(&id)
+                    .is_ok_and(|job| job.item.state == State::Complete)
+            {
+                downloads
+                    .selected_files
+                    .lock()
+                    .unwrap()
+                    .insert(id.clone(), media.clone());
+            }
             if let Ok(job) = downloads.get(&id) {
                 return Ok(json!(job.item));
             }
@@ -263,6 +318,8 @@ impl Downloads {
                 source: media.source.clone(),
                 name: media.name.clone(),
                 etag: None,
+                archive: None,
+                tracks: Value::Null,
             };
             downloads.commit(|items| {
                 items.insert(id.clone(), job);
@@ -285,11 +342,20 @@ impl Downloads {
                 json!(job.item)
             }
             "resume" => {
-                json!(Self::spawn(host, id, None, CancellationToken::new(), &mut tasks).await?)
+                let cancel = CancellationToken::new();
+                let picked = downloads
+                    .selected_files
+                    .lock()
+                    .unwrap()
+                    .get(id)
+                    .cloned()
+                    .map(|media| media.with_cancel(cancel.clone()));
+                json!(Self::spawn(host, id, picked, cancel, &mut tasks).await?)
             }
             "remove" => {
                 downloads.get(id)?;
                 downloads.stop_task(&mut tasks, id).await?;
+                downloads.selected_files.lock().unwrap().remove(id);
                 match fs::remove_dir_all(downloads.root.join(id)) {
                     Ok(()) => (),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
@@ -307,6 +373,19 @@ impl Downloads {
                     return Err(PluginError::new(
                         "INTERACTION_REQUIRED",
                         "下载完成后才能离线观看",
+                    ));
+                }
+                if let Some(archive) = job.archive {
+                    return Ok(json!(
+                        host.open_download_archive(
+                            id,
+                            &job.item.title,
+                            &job.item.format,
+                            downloads.archive(id),
+                            archive,
+                            job.tracks,
+                        )
+                        .await?
                     ));
                 }
                 let file = fs::File::open(downloads.payload(id))?;

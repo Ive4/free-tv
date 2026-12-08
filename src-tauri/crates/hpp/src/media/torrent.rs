@@ -525,6 +525,7 @@ pub(super) enum LocalMedia {
         file: TorrentFile,
     },
     File(super::input::FileMedia),
+    Archive(Arc<super::export::OfflineArchive>),
 }
 
 impl LocalMedia {
@@ -542,6 +543,7 @@ impl LocalMedia {
         let (length, name) = match self {
             Self::Torrent { file, .. } => (file.length, &file.name),
             Self::File(file) => (file.length, &file.name),
+            Self::Archive(_) => unreachable!("select an archive resource before serving"),
         };
         let Some((start, end, partial)) = range(headers, length) else {
             return Response::builder()
@@ -559,7 +561,10 @@ impl LocalMedia {
             })
             .header("accept-ranges", "bytes")
             .header("content-length", end - start + 1)
-            .header("content-type", content_type(name));
+            .header("content-type", match self {
+                Self::File(file) => file.mime.as_deref().unwrap_or_else(|| content_type(name)),
+                _ => content_type(name),
+            });
         if partial {
             response = response.header("content-range", format!("bytes {start}-{end}/{length}"));
         }
@@ -580,6 +585,7 @@ impl LocalMedia {
                             .await
                             .map_err(|error| io::Error::other(error.message))?,
                         Self::File(file) => file.read(offset, size, cancel.clone()).await?,
+                        Self::Archive(_) => unreachable!("archive requests read an individual file"),
                     };
                     Ok(Some((
                         axum::body::Bytes::from(bytes),

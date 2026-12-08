@@ -1,27 +1,120 @@
 use super::*;
 use serde::Deserialize;
-use std::{fs::File, path::Path};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum DownloadSource {
-    Plugin { input: refresh::Input },
-    Url { url: String },
+    Plugin {
+        input: refresh::Input,
+    },
+    Url {
+        url: String,
+    },
+    File {
+        identity: String,
+        path: Option<String>,
+        name: String,
+    },
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct ArchiveFile {
+    pub(crate) length: u64,
+    pub(crate) mime: String,
+}
+
+pub(super) struct OfflineArchive {
+    pub(super) format: String,
+    path: PathBuf,
+    entries: Vec<ArchiveFile>,
+}
+
+impl OfflineArchive {
+    pub(super) fn open(&self, slot: usize) -> Result<input::FileMedia> {
+        let entry = self
+            .entries
+            .get(slot)
+            .ok_or_else(|| PluginError::new("NOT_FOUND", "离线资源不存在"))?;
+        let file = File::open(self.path.join(slot.to_string()))?;
+        if file.metadata()?.len() != entry.length {
+            return Err(PluginError::invalid("离线资源长度不一致"));
+        }
+        let mut file = input::FileMedia::saved(file, "离线媒体".into(), entry.length);
+        file.mime = Some(entry.mime.clone());
+        Ok(file)
+    }
+}
+
+fn detached(session: &Session, cancel: CancellationToken) -> Arc<Session> {
+    Arc::new(Session {
+        version: 0,
+        refresh_input: None,
+        prepared: Mutex::new(None),
+        playback: AtomicBool::new(true),
+        providers: session.providers.clone(),
+        cancel,
+        resources: Mutex::new(session.resources.lock().unwrap().clone()),
+        local_media: session.local_media.clone(),
+        expires_at: session.expires_at,
+        cache: Default::default(),
+        egress: Default::default(),
+    })
+}
+
+#[derive(Clone)]
 pub(crate) struct DownloadMedia {
     pub(crate) source: DownloadSource,
     pub(crate) title: String,
     pub(crate) name: String,
     pub(crate) format: String,
+    pub(crate) tracks: Value,
     id: String,
     session: Arc<Session>,
 }
 
 impl DownloadMedia {
+    pub(crate) fn with_cancel(mut self, cancel: CancellationToken) -> Self {
+        self.session = detached(&self.session, cancel);
+        self
+    }
+
+    pub(crate) fn file_length(&self) -> Option<u64> {
+        match self.session.local_media.as_ref() {
+            Some(torrent::LocalMedia::File(file)) => Some(file.length),
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn read_file(&self, offset: u64, size: usize) -> Result<Vec<u8>> {
+        let Some(torrent::LocalMedia::File(file)) = self.session.local_media.as_ref() else {
+            return Err(PluginError::invalid("离线复制缺少源文件"));
+        };
+        Ok(file.read(offset, size, self.session.cancel.clone()).await?)
+    }
+
+    pub(crate) fn file_signature(&self) -> Result<String> {
+        let Some(torrent::LocalMedia::File(file)) = self.session.local_media.as_ref() else {
+            return Err(PluginError::invalid("离线复制缺少源文件"));
+        };
+        Ok(file.signature()?)
+    }
+
     pub(crate) async fn request(
         &self,
         host: &Arc<PluginManager>,
+        headers: HeaderMap,
+    ) -> Result<Response<Body>> {
+        self.request_resource(host, None, headers).await
+    }
+
+    pub(crate) async fn request_resource(
+        &self,
+        host: &Arc<PluginManager>,
+        location: Option<&str>,
         headers: HeaderMap,
     ) -> Result<Response<Body>> {
         for (owner, (_, revision)) in &self.session.providers {
@@ -43,7 +136,34 @@ impl DownloadMedia {
             _ = cancel.cancelled() => return Err(PluginError::cancelled()),
             permit = MEDIA_TRANSFERS.clone().acquire_owned() => permit.map_err(|_| PluginError::cancelled())?,
         };
-        let resource = self.session.resources.lock().unwrap()[0].clone();
+        let mut query = HashMap::new();
+        let slot = if let Some(location) = location {
+            let base = host.sessions.base.get().unwrap();
+            let prefix = format!("{base}/hpp/{}/", self.id);
+            let relative = location
+                .strip_prefix(&prefix)
+                .ok_or_else(|| PluginError::invalid("离线清单引用了会话之外的资源"))?;
+            let (slot, params) = relative.split_once('?').unwrap_or((relative, ""));
+            query = url::form_urlencoded::parse(params.as_bytes())
+                .into_owned()
+                .collect();
+            slot.parse::<usize>()
+                .map_err(|_| PluginError::invalid("离线资源索引无效"))?
+        } else {
+            0
+        };
+        let mut resource = self
+            .session
+            .resources
+            .lock()
+            .unwrap()
+            .get(slot)
+            .cloned()
+            .ok_or_else(|| PluginError::invalid("离线资源不存在"))?;
+        resource.disk_cache = None;
+        if let Some(template) = resource.dash_template.take() {
+            resource.url = template.resolve(&resource.url, &query)?;
+        }
         let response = proxy(
             host,
             &self.session,
@@ -86,28 +206,45 @@ impl PluginManager {
             .unwrap()
             .clone()
             .ok_or_else(|| PluginError::invalid("该媒体会话无法保存"))?;
-        if prepared.playback["downloadable"] != true || session.local_media.is_some() {
+        if prepared.playback["downloadable"] != true {
             return Err(PluginError::new("UNSUPPORTED", "该播放格式暂不能离线保存"));
         }
-        let mut resources = session.resources.lock().unwrap().clone();
-        for resource in &mut resources {
-            resource.disk_cache = None;
-        }
-        let source = match session.refresh_input.clone() {
-            Some(mut input) if input.method == "media.resolvePlayback" => {
-                input.params["reason"] = json!("refresh");
-                DownloadSource::Plugin { input }
+        let address = session
+            .resources
+            .lock()
+            .unwrap()
+            .first()
+            .map(|resource| resource.url.clone());
+        let source = if let Some(torrent::LocalMedia::File(file)) = session.local_media.as_ref() {
+            DownloadSource::File {
+                identity: prepared.playback["local"]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+                path: file.source_path.clone(),
+                name: file.name.clone(),
             }
-            Some(_) => return Err(PluginError::new("UNSUPPORTED", "该播放内容不能离线保存")),
-            None => DownloadSource::Url {
-                url: resources[0].url.clone(),
-            },
+        } else {
+            match session.refresh_input.clone() {
+                Some(mut input) if input.method == "media.resolvePlayback" => {
+                    input.params["reason"] = json!("refresh");
+                    DownloadSource::Plugin { input }
+                }
+                Some(_) => return Err(PluginError::new("UNSUPPORTED", "该播放内容不能离线保存")),
+                None => DownloadSource::Url {
+                    url: address.clone().unwrap(),
+                },
+            }
         };
-        let url = url::Url::parse(&resources[0].url).unwrap();
-        let candidate = url
-            .path_segments()
-            .and_then(Iterator::last)
-            .unwrap_or_default();
+        let url = address.map(|address| url::Url::parse(&address).unwrap());
+        let candidate = match (&source, &url) {
+            (DownloadSource::File { name, .. }, _) => name.as_str(),
+            (_, Some(url)) => url
+                .path_segments()
+                .and_then(Iterator::last)
+                .unwrap_or_default(),
+            _ => "",
+        };
         let extension = Path::new(candidate)
             .extension()
             .and_then(|part| part.to_str())
@@ -120,29 +257,41 @@ impl PluginManager {
         let title = prepared.playback["local"]["title"]
             .as_str()
             .unwrap_or(candidate);
+        let title = if title.is_empty() {
+            "下载视频".into()
+        } else {
+            title.chars().take(200).collect()
+        };
+        let export_id = uuid::Uuid::new_v4().simple().to_string();
+        let base = self.sessions.base.get().unwrap();
+        let mut tracks = json!({});
+        for field in ["subtitles", "audioTracks"] {
+            if let Some(track) = prepared.playback[field]
+                .as_array()
+                .and_then(|tracks| tracks.iter().find(|track| track["default"] == true))
+            {
+                let mut track = track.clone();
+                let prefix = format!("{base}/hpp/{id}/");
+                let slot = track["url"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix(&prefix)
+                    .unwrap()
+                    .split('?')
+                    .next()
+                    .unwrap();
+                track["url"] = json!(format!("{base}/hpp/{export_id}/{slot}?v=0"));
+                tracks[field] = json!([track]);
+            }
+        }
         Ok(DownloadMedia {
             source,
-            title: if title.is_empty() {
-                "下载视频".into()
-            } else {
-                title.chars().take(200).collect()
-            },
+            title,
             name,
             format: prepared.format,
-            id: uuid::Uuid::new_v4().simple().to_string(),
-            session: Arc::new(Session {
-                version: 0,
-                refresh_input: None,
-                prepared: Mutex::new(None),
-                playback: AtomicBool::new(true),
-                providers: session.providers.clone(),
-                cancel,
-                resources: Mutex::new(resources),
-                local_media: None,
-                expires_at: session.expires_at,
-                cache: Default::default(),
-                egress: Default::default(),
-            }),
+            tracks,
+            id: export_id,
+            session: detached(&session, cancel),
         })
     }
 
@@ -165,6 +314,24 @@ impl PluginManager {
                     .await
                 }
                 DownloadSource::Url { url } => self.open_media_input(url, &request_id).await,
+                DownloadSource::File {
+                    path: Some(path),
+                    name,
+                    ..
+                } => {
+                    let file = File::open(path)?;
+                    self.open_picked_media_with_path(
+                        file,
+                        name.clone(),
+                        Some(path.clone()),
+                        &request_id,
+                    )
+                    .await
+                }
+                DownloadSource::File { path: None, .. } => Err(PluginError::new(
+                    "INTERACTION_REQUIRED",
+                    "请重新选择原文件，再打开离线下载继续",
+                )),
             }
         };
         let prepared = tokio::select! {
@@ -178,7 +345,17 @@ impl PluginManager {
         };
         let captured = self.download_media(&prepared.session_id, prepared.version, cancel);
         self.sessions.release(&prepared.session_id);
-        captured
+        let captured = captured?;
+        if let DownloadSource::File { identity, .. } = source {
+            if !matches!(&captured.source, DownloadSource::File { identity: current, .. } if current == identity)
+            {
+                return Err(PluginError::new(
+                    "UPSTREAM_CHANGED",
+                    "原文件已变化，请将新文件另行保存",
+                ));
+            }
+        }
+        Ok(captured)
     }
 
     pub(crate) async fn open_download_file(
@@ -192,6 +369,35 @@ impl PluginManager {
         self.register_local_media(
             torrent::LocalMedia::File(input::FileMedia::saved(file, name.to_owned(), length)),
             TorrentContext::local(json!({"local":{"id":format!("download:{id}"),"title":title}})),
+        )
+        .await
+    }
+
+    pub(crate) async fn open_download_archive(
+        self: &Arc<Self>,
+        id: &str,
+        title: &str,
+        format: &str,
+        path: PathBuf,
+        entries: Vec<ArchiveFile>,
+        mut tracks: Value,
+    ) -> Result<PreparedMedia> {
+        if entries.is_empty()
+            || entries.iter().enumerate().any(|(slot, entry)| {
+                !std::fs::metadata(path.join(slot.to_string()))
+                    .is_ok_and(|info| info.is_file() && entry.length == info.len())
+            })
+        {
+            return Err(PluginError::invalid("离线媒体的清单或分段不完整"));
+        }
+        tracks["local"] = json!({"id":format!("download:{id}"),"title":title});
+        self.register_local_media(
+            torrent::LocalMedia::Archive(Arc::new(OfflineArchive {
+                format: format.into(),
+                path,
+                entries,
+            })),
+            TorrentContext::local(tracks),
         )
         .await
     }

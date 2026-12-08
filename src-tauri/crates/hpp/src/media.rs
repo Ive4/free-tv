@@ -44,8 +44,10 @@ mod torrent_open;
 mod input;
 mod dash;
 use torrent_open::TorrentContext;
-pub(crate) use export::{DownloadMedia, DownloadSource};
+pub(crate) use export::{ArchiveFile, DownloadMedia, DownloadSource};
 pub(crate) use preload::content_range;
+pub(crate) use dash::offline_mpd;
+pub(crate) use playlists::parse as parse_hls;
 #[derive(Default)]
 pub struct MediaSessions {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
@@ -385,6 +387,10 @@ impl PluginManager {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let TorrentContext { provider, providers, mut playback, choices, subtitles, audio_tracks } = context;
         let expires_at = playback["expiresAt"].as_u64();
+        let format = match &media {
+            torrent::LocalMedia::Archive(archive) => archive.format.clone(),
+            _ => "progressive".into(),
+        };
         let session = Session {
             version: 0,
             refresh_input: None,
@@ -398,13 +404,24 @@ impl PluginManager {
             cache: preload::Cache::default(),
             egress: Mutex::new(BTreeMap::new()),
         };
-        self.register_subtitles(&session, &base, &id, &provider, &mut playback, subtitles).await?;
-        self.register_audio_tracks(&session, &base, &id, &provider, &mut playback, audio_tracks).await?;
+        if matches!(session.local_media, Some(torrent::LocalMedia::Archive(_))) {
+            for field in ["subtitles", "audioTracks"] {
+                if let Some(tracks) = playback.get_mut(field).and_then(Value::as_array_mut) {
+                    for track in tracks {
+                        let slot = track["url"].as_str().unwrap();
+                        track["url"] = json!(format!("{base}/hpp/{id}/{slot}?v=0"));
+                    }
+                }
+            }
+        } else {
+            self.register_subtitles(&session, &base, &id, &provider, &mut playback, subtitles).await?;
+            self.register_audio_tracks(&session, &base, &id, &provider, &mut playback, audio_tracks).await?;
+        }
         let prepared = PreparedMedia {
             version: 0,
             session_id: id.clone(),
             url: format!("{base}/hpp/{id}/0?v=0"),
-            format: "progressive".into(),
+            format,
             provider_id: provider,
             playback,
             choices,
@@ -904,7 +921,7 @@ impl PluginManager {
             .map_or_else(|| uuid::Uuid::new_v4().to_string(), |(id, _)| id.clone());
         self.register_subtitles(&session, &base, &id, &provider, &mut playback, subtitle_providers).await?;
         self.register_audio_tracks(&session, &base, &id, &provider, &mut playback, audio_tracks).await?;
-        playback["downloadable"] = json!(method == "media.resolvePlayback" && format == "progressive" && selected["live"] != true);
+        playback["downloadable"] = json!(method == "media.resolvePlayback" && selected["live"] != true);
         playback.as_object_mut().unwrap().remove("streams");
         let mut all = self.sessions.sessions.lock().unwrap();
         if replacement.is_none() && all.len() >= 64 {
@@ -1007,7 +1024,12 @@ async fn serve_resource(
                 "播放地址已过期，请刷新播放",
             ));
         }
-        if let Some(media) = session.local_media.as_ref().filter(|_| index == 0) {
+        let local = match session.local_media.as_ref() {
+            Some(torrent::LocalMedia::Archive(archive)) => Some(torrent::LocalMedia::File(archive.open(index)?)),
+            Some(media) if index == 0 => Some(media.clone()),
+            _ => None,
+        };
+        if let Some(media) = local {
             let permit = tokio::select! {
                 _ = session.cancel.cancelled() => return Err(PluginError::cancelled()),
                 value = MEDIA_TRANSFERS.clone().acquire_owned() => value.map_err(|_| PluginError::cancelled())?,
@@ -1339,7 +1361,7 @@ fn bounded_response(
         })
         .unwrap())
 }
-fn rewrite_hls(
+pub(crate) fn rewrite_hls(
     text: &str,
     mut rewrite: impl FnMut(&str, &str) -> Result<String>,
 ) -> Result<String> {

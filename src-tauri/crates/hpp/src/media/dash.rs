@@ -436,3 +436,214 @@ pub(super) fn rewrite_mpd(
     write_xml(&root, &mut writer)?;
     Ok(writer.into_inner())
 }
+
+const OFFLINE_SEGMENTS: usize = 20_000;
+
+fn duration_seconds(raw: Option<&str>) -> Option<f64> {
+    static DURATION: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$").unwrap()
+    });
+    let matches = DURATION.captures(raw?)?;
+    let seconds = [86_400.0, 3600.0, 60.0, 1.0]
+        .into_iter()
+        .enumerate()
+        .map(|(index, unit)| matches.get(index + 1).map_or(0.0, |part| {
+            part.as_str().parse::<f64>().unwrap_or(f64::INFINITY) * unit
+        }))
+        .sum::<f64>();
+    seconds.is_finite().then_some(seconds)
+}
+
+fn offline_number(element: &Element, name: &str, fallback: u64) -> Result<u64> {
+    element.attribute(name).map_or(Ok(fallback), |value| {
+        value.parse().map_err(|_| PluginError::invalid("DASH 离线分段时间无效"))
+    })
+}
+
+fn offline_address(raw: &str, representation: &Element, number: u64, time: u64) -> Result<String> {
+    static TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\$([^$]*)\$").unwrap());
+    let mut replaced = String::new();
+    let mut offset = 0;
+    for token in TOKEN.captures_iter(raw) {
+        let whole = token.get(0).unwrap();
+        replaced.push_str(&raw[offset..whole.start()]);
+        offset = whole.end();
+        let word = token.get(1).unwrap().as_str();
+        let (key, pattern) = word.split_once('%').map_or((word, None), |(key, pattern)| (key, Some(pattern)));
+        let value = match key {
+            "" => { replaced.push('$'); continue; }
+            "RepresentationID" => {
+                replaced.push_str(representation.attribute("id").unwrap_or_default());
+                continue;
+            }
+            "Bandwidth" => offline_number(representation, "bandwidth", 0)?,
+            "Number" => number,
+            "Time" => time,
+            _ => return Err(PluginError::new("UNSUPPORTED", "此 DASH 分段模板不能离线保存")),
+        };
+        let width = pattern.and_then(|value| value.strip_suffix('d'))
+            .and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
+        replaced.push_str(&format!("{value:0width$}"));
+    }
+    replaced.push_str(&raw[offset..]);
+    Ok(replaced)
+}
+
+fn offline_template(
+    template: &Element,
+    representation: &Element,
+    period_duration: Option<f64>,
+    resource: &mut impl FnMut(&str) -> Result<String>,
+) -> Result<Element> {
+    let media = template.attribute("media").ok_or_else(|| PluginError::invalid("DASH 模板缺少媒体段"))?;
+    let prefix = template.name.rsplit_once(':').map(|(prefix, _)| prefix);
+    let element = |name: &str, attributes: Vec<(String, String)>| Element {
+        name: prefix.map_or_else(|| name.to_owned(), |prefix| format!("{prefix}:{name}")),
+        attributes,
+        children: vec![],
+    };
+    let number = offline_number(template, "startNumber", 1)?;
+    let scale = offline_number(template, "timescale", 1)?;
+    let origin = offline_number(template, "presentationTimeOffset", 0)?;
+    if scale == 0 {
+        return Err(PluginError::invalid("DASH timescale 无效"));
+    }
+    let end = period_duration.map(|seconds| origin.saturating_add((seconds * scale as f64).ceil() as u64));
+    let mut times = Vec::new();
+    let timeline = template.children.iter().find_map(|child| match child {
+        Node::Element(node) if node.local_name() == "SegmentTimeline" => Some(node),
+        _ => None,
+    });
+    let mut list = element("SegmentList", template.attributes.iter()
+        .filter(|(key, _)| matches!(key.as_str(), "timescale" | "duration" | "startNumber" | "presentationTimeOffset"))
+        .cloned().collect());
+    if let Some(timeline) = timeline {
+        let entries = timeline.children.iter().filter_map(|child| match child {
+            Node::Element(node) if node.local_name() == "S" => Some(node),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let mut time = 0;
+        for (index, entry) in entries.iter().enumerate() {
+            time = offline_number(entry, "t", time)?;
+            let step = offline_number(entry, "d", 0)?;
+            if step == 0 {
+                return Err(PluginError::invalid("DASH 分段时长无效"));
+            }
+            let repeat = entry.attribute("r").unwrap_or("0").parse::<i64>()
+                .map_err(|_| PluginError::invalid("DASH 分段重复次数无效"))?;
+            let count = if repeat >= 0 {
+                repeat as u64 + 1
+            } else {
+                let limit = entries.get(index + 1).and_then(|node| node.attribute("t"))
+                    .and_then(|value| value.parse::<u64>().ok()).or(end)
+                    .ok_or_else(|| PluginError::new("UNSUPPORTED", "DASH 分段没有确定终点"))?;
+                limit.saturating_sub(time).div_ceil(step)
+            };
+            if count > (OFFLINE_SEGMENTS - times.len()) as u64 {
+                return Err(PluginError::invalid("DASH 离线分段数量超限"));
+            }
+            for _ in 0..count {
+                times.push(time);
+                time = time.checked_add(step).ok_or_else(|| PluginError::invalid("DASH 分段时间超限"))?;
+            }
+        }
+    } else {
+        let step = offline_number(template, "duration", 0)?;
+        let end = end.filter(|end| *end > origin && step > 0)
+            .ok_or_else(|| PluginError::new("UNSUPPORTED", "DASH 清单缺少有限分段时间"))?;
+        let count = (end - origin).div_ceil(step);
+        if count > OFFLINE_SEGMENTS as u64 {
+            return Err(PluginError::invalid("DASH 离线分段数量超限"));
+        }
+        times.extend((0..count).map(|index| origin + index * step));
+    }
+    if let Some(init) = template.attribute("initialization") {
+        let address = offline_address(init, representation, number, times.first().copied().unwrap_or(origin))?;
+        list.children.push(Node::Element(element("Initialization", vec![("sourceURL".into(), resource(&address)?)])));
+    }
+    if let Some(timeline) = timeline {
+        list.children.push(Node::Element(timeline.clone()));
+    }
+    if times.is_empty() {
+        return Err(PluginError::invalid("DASH 离线清单没有媒体段"));
+    }
+    for (index, time) in times.into_iter().enumerate() {
+        let number = number.checked_add(index as u64).ok_or_else(|| PluginError::invalid("DASH 分段序号超限"))?;
+        let address = offline_address(media, representation, number, time)?;
+        let mut attributes = vec![("media".into(), resource(&address)?)];
+        if let Some(index) = template.attribute("index") {
+            let address = offline_address(index, representation, number, time)?;
+            attributes.push(("index".into(), resource(&address)?));
+        }
+        list.children.push(Node::Element(element("SegmentURL", attributes)));
+    }
+    Ok(list)
+}
+
+pub(crate) fn offline_mpd(bytes: &[u8], mut resource: impl FnMut(&str) -> Result<String>) -> Result<Vec<u8>> {
+    fn visit(
+        node: &mut Element,
+        duration: Option<f64>,
+        resource: &mut impl FnMut(&str) -> Result<String>,
+    ) -> Result<()> {
+        let mut first = true;
+        node.children.retain(|child| match child {
+            Node::Element(element) if element.local_name() == "Location" => false,
+            Node::Element(element) if element.local_name() == "Representation" => {
+                std::mem::replace(&mut first, false)
+            }
+            _ => true,
+        });
+        let duration = if node.local_name() == "Period" {
+            duration_seconds(node.attribute("duration")).or_else(|| {
+                duration.map(|seconds| seconds - duration_seconds(node.attribute("start")).unwrap_or(0.0))
+            })
+        } else { duration };
+        let representation = (node.local_name() == "Representation").then(|| Element {
+            name: node.name.clone(), attributes: node.attributes.clone(), children: vec![],
+        });
+        for (name, value) in &mut node.attributes {
+            if matches!(name.as_str(), "media" | "index" | "sourceURL") {
+                *value = resource(value)?;
+            }
+        }
+        for child in &mut node.children {
+            let Node::Element(element) = child else { continue };
+            match element.local_name() {
+                "BaseURL" => element.set_text(&resource(&element.text()?)?),
+                "SegmentTemplate" => {
+                    let representation = representation.as_ref().ok_or_else(|| PluginError::invalid("DASH 清单缺少表示层"))?;
+                    *element = offline_template(element, representation, duration, resource)?;
+                }
+                _ => visit(element, duration, resource)?,
+            }
+        }
+        Ok(())
+    }
+    let mut root = parse(bytes)?;
+    if root.attribute("type") == Some("dynamic") {
+        return Err(PluginError::new("UNSUPPORTED", "直播 DASH 清单不能离线保存"));
+    }
+    let duration = duration_seconds(root.attribute("mediaPresentationDuration"));
+    let periods = root.children.iter().enumerate().filter_map(|(slot, child)| match child {
+        Node::Element(period) if period.local_name() == "Period" =>
+            Some((slot, duration_seconds(period.attribute("start")), duration_seconds(period.attribute("duration")))),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let mut previous_end = 0.0;
+    for (index, &(slot, start, declared)) in periods.iter().enumerate() {
+        let start = start.unwrap_or(previous_end);
+        let end = periods.get(index + 1).map_or(duration, |(_, start, _)| *start);
+        if let Some(seconds) = declared.or_else(|| end.map(|end| end - start).filter(|seconds| *seconds > 0.0)) {
+            previous_end = start + seconds;
+            if declared.is_none() {
+                let Node::Element(period) = &mut root.children[slot] else { unreachable!() };
+                period.attributes.push(("duration".into(), format!("PT{seconds:.9}S")));
+            }
+        }
+    }
+    visit(&mut root, duration, &mut resource)?;
+    let mut writer = Writer::new(Vec::new());
+    write_xml(&root, &mut writer)?;
+    Ok(writer.into_inner())
+}

@@ -228,7 +228,7 @@ fn playlist_response(data: Vec<u8>, incoming: &HeaderMap) -> Result<Response<Bod
     Ok(response)
 }
 
-pub(super) fn parse(bytes: &[u8]) -> Result<&str> {
+pub(crate) fn parse(bytes: &[u8]) -> Result<&str> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| PluginError::new("UPSTREAM_CHANGED", "HLS 清单不是 UTF-8"))?;
     if !text.trim_start_matches('\u{feff}').starts_with("#EXTM3U") {

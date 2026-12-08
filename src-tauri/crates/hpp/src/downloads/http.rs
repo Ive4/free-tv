@@ -19,7 +19,7 @@ fn strong_etag(headers: &HeaderMap) -> Option<&str> {
         .filter(|tag| tag.len() >= 2 && tag.starts_with('"') && tag.ends_with('"'))
 }
 
-fn status_error(status: StatusCode) -> PluginError {
+pub(super) fn status_error(status: StatusCode) -> PluginError {
     PluginError::new(
         if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
             "AUTH_EXPIRED"
@@ -168,6 +168,49 @@ pub(super) async fn transfer(
             job.item.total_bytes = Some(total);
             job.etag = etag;
         })?;
+    }
+    Ok(())
+}
+
+pub(super) async fn copy_file(
+    host: &Arc<PluginManager>,
+    mut job: Job,
+    media: &DownloadMedia,
+    total: u64,
+) -> Result<()> {
+    let downloads = &host.downloads;
+    let path = downloads.payload(&job.item.id);
+    tokio::fs::create_dir_all(path.parent().unwrap()).await?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .await?;
+    let signature = media.file_signature()?;
+    if file.metadata().await?.len() < job.item.bytes
+        || job.etag.as_deref() != Some(signature.as_str())
+        || job.item.total_bytes != Some(total)
+    {
+        job = reset(downloads, &job, &mut file).await?;
+    } else {
+        file.set_len(job.item.bytes).await?;
+        file.seek(std::io::SeekFrom::Start(job.item.bytes)).await?;
+    }
+    while job.item.bytes < total {
+        let start = job.item.bytes;
+        let size = (total - start).min(CHUNK) as usize;
+        let bytes = media.read_file(start, size).await?;
+        file.write_all(&bytes).await?;
+        file.sync_data().await?;
+        job = downloads.update(&job.item.id, |job| {
+            job.item.bytes = start + size as u64;
+            job.item.total_bytes = Some(total);
+            job.etag = Some(signature.clone());
+        })?;
+    }
+    if media.file_signature()? != signature {
+        return Err(PluginError::new("UPSTREAM_CHANGED", "复制期间源文件已变化"));
     }
     Ok(())
 }

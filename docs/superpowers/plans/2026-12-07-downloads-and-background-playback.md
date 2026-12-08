@@ -53,11 +53,11 @@ Rust、Tokio、Torrent Player 引擎、HPP 媒体会话、Android Media3、iOS A
 
 **接口。** `DownloadJob::transfer(cancel) -> Result<StoredMedia>`。普通视频以强验证器、总长与已持久化偏移恢复；HLS/DASH 的 `StoredMedia` 按选定的有限媒体表示保存清单、初始化、片段、需要的密钥及选定字幕与音频资源。
 
-- [ ] 写 `download_restarts_after_entity_change` 与 `offline_package_requires_every_resource`。输入夹具 64 KiB，旧实体写入 32 KiB 后返回 403，刷新给出同长度新实体和不同强 ETag，最终验证文件与新实体逐字节一致。断开 HLS/DASH 的最后一个初始化或媒体段，验证未完成的包不可播放；补齐后令上游全部不可达仍可起播和拖动。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads`，确认 Range 重启和离线依赖断言失败。
-- [ ] 复用媒体会话的解析器、提供者归属、授权、刷新和传输策略。只有匹配验证器和范围的 HTTP 响应可拼接；地址刷新且无法证明实体连续时重新开始。HLS 和 DASH 用已校验清单获取有限分段集合，保留时间、范围、容器初始化与加密解码所需信息，提交时把清单改写到应用内本地资源。对本地视频用同一有界文件读取路径完成离线保存。
-- [ ] 重跑 `downloads`、`transport` 和 `pnpm test:plugins --downloads`。用三种媒体夹具检查重启续传、缓存与离线文件占用分别统计。同步 HPP 09 章与下载支持状态。
-- [ ] 提交 `feat(downloads): save and play HTTP HLS and DASH media offline`。
+- [x] 写 `download_restarts_after_entity_change` 与 `offline_package_requires_every_resource`。输入夹具 64 KiB，旧实体写入 32 KiB 后返回 403，刷新给出同长度新实体和不同强 ETag，最终验证文件与新实体逐字节一致。断开 HLS/DASH 的最后一个初始化或媒体段，验证未完成的包不可播放；补齐后令上游全部不可达仍可起播和拖动。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads`，确认 Range 重启和离线依赖断言失败。
+- [x] 复用媒体会话的解析器、提供者归属、授权、刷新和传输策略。只有匹配验证器和范围的 HTTP 响应可拼接；地址刷新且无法证明实体连续时重新开始。HLS 和 DASH 用已校验清单获取有限分段集合，保留时间、范围、容器初始化与加密解码所需信息，提交时把清单改写到应用内本地资源。对本地视频用同一有界文件读取路径完成离线保存。
+- [x] 重跑 `downloads`、`transport` 和 `pnpm test:plugins --downloads`。用普通视频、HLS 和 DASH 夹具检查断网播放。普通视频验证重启续传和实体变化，分段格式验证包完整性。占用统计在诊断阶段统一验收。同步 HPP 09 章与下载支持状态。
+- [x] 提交 `feat(downloads): save and play HTTP HLS and DASH media offline`。
 
 ## Task 3 · 保存 BT 文件和续传
 

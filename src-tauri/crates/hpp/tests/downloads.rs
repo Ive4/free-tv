@@ -210,3 +210,274 @@ async fn download_queue_restarts_without_duplicate_jobs() {
         .unwrap();
     assert_eq!(bytes.as_ref(), source.bytes.as_slice());
 }
+
+#[tokio::test]
+async fn download_restarts_after_entity_change() {
+    const LENGTH: usize = 64 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let router = Router::new()
+            .route(
+                "/old.mp4",
+                get(|request: Request| async move {
+                    if request.headers()["range"]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("bytes=0-")
+                    {
+                        (
+                            StatusCode::PARTIAL_CONTENT,
+                            [
+                                ("content-range", "bytes 0-32767/65536"),
+                                ("etag", "\"old\""),
+                            ],
+                            vec![1u8; LENGTH / 2],
+                        )
+                            .into_response()
+                    } else {
+                        StatusCode::FORBIDDEN.into_response()
+                    }
+                }),
+            )
+            .route(
+                "/new.mp4",
+                get(|request: Request| async move {
+                    let range = request.headers()["range"]
+                        .to_str()
+                        .unwrap()
+                        .strip_prefix("bytes=")
+                        .unwrap();
+                    let offset: usize = range.split_once('-').unwrap().0.parse().unwrap();
+                    let content_range = format!("bytes {offset}-65535/65536");
+                    (
+                        StatusCode::PARTIAL_CONTENT,
+                        [("content-range", content_range), ("etag", "\"new\"".into())],
+                        vec![2u8; LENGTH - offset],
+                    )
+                        .into_response()
+                }),
+            );
+        axum::serve(listener, router).await.unwrap();
+    });
+    let host = host(dir.path()).await;
+    let source = r#"
+        export const meta={id:"fixture.changed",name:"实体变化",version:"1.0.0",protocol:1,allowInsecureHttp:true};
+        export default ()=>({media:{
+          getDetail({id}){return {id,title:id,playlists:[{id:"main",episodes:[]}]};},
+          resolvePlayback({reason}){return {streams:[{url:"__BASE__/"+(reason==="refresh"?"new.mp4":"old.mp4"),format:"progressive"}]};}
+        }});
+    "#.replace("__BASE__", &base);
+    host.import_code(source, None, false).await.unwrap();
+    let media = dispatch(&host, "media.prepare", json!({
+        "id":"fixture.changed","requestId":"entity","args":{"mediaId":"show","episodeId":"ep","reason":"play"}
+    })).await.unwrap();
+    let task = dispatch(
+        &host,
+        "download.add",
+        json!({"sessionId":media["sessionId"],"version":0}),
+    )
+    .await
+    .unwrap();
+    let state = wait_item(&host, |item| {
+        item["state"] == "complete" || item["state"] == "failed"
+    })
+    .await;
+    assert_eq!(state["state"], "complete", "{state}");
+    server.abort();
+    let saved = dispatch(&host, "download.open", json!({"id":task["id"]}))
+        .await
+        .unwrap();
+    let bytes = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(saved["url"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), vec![2u8; LENGTH]);
+}
+
+#[tokio::test]
+async fn offline_package_requires_every_resource() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn({
+        let ready = ready.clone();
+        async move {
+            let router = Router::new()
+                .route("/single.m3u8", get(|| async {
+                    "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:1,\npart.m4s\n#EXT-X-ENDLIST\n"
+                }))
+                .route("/single.mpd", get(|| async {
+                    r#"<MPD type="static" mediaPresentationDuration="PT1S"><Period>
+                      <AdaptationSet mimeType="video/mp4"><Representation id="main" bandwidth="1000">
+                      <SegmentTemplate timescale="1" duration="1" startNumber="1" initialization="init.mp4" media="part-$Number$.m4s"/>
+                      </Representation></AdaptationSet></Period></MPD>"#
+                }))
+                .route("/init.mp4", get(|| async { ([("content-type", "video/mp4")], vec![3u8; 128]) }))
+                .route("/caption.vtt", get(|| async { ([("content-type", "text/vtt")], "WEBVTT\n\n00:00.000 --> 00:01.000\nOffline\n") }))
+                .route("/part.m4s", get(segment))
+                .route("/part-1.m4s", get(segment))
+                .with_state(ready);
+            axum::serve(listener, router).await.unwrap();
+        }
+    });
+    let host = host(dir.path()).await;
+    let source = r#"
+        export const meta={id:"fixture.archived",name:"离线清单",version:"1.0.0",protocol:1,allowInsecureHttp:true};
+        export default ()=>({media:{
+          getDetail({id}){return {id,title:id,playlists:[{id:"main",episodes:[]}]};},
+          resolvePlayback({episodeId}){return {streams:[{url:"__BASE__/single."+(episodeId==="hls"?"m3u8":"mpd"),format:episodeId}],
+            ...(episodeId==="hls" ? {subtitles:[{url:"__BASE__/caption.vtt",format:"vtt",default:true}]} : {})};}
+        }});
+    "#.replace("__BASE__", &base);
+    host.import_code(source, None, false).await.unwrap();
+    let mut ids = Vec::new();
+    for format in ["hls", "dash"] {
+        ready.store(false, Ordering::SeqCst);
+        let media = dispatch(
+            &host,
+            "media.prepare",
+            json!({
+                "id":"fixture.archived","requestId":format,
+                "args":{"mediaId":"show","episodeId":format,"reason":"play"}
+            }),
+        )
+        .await
+        .unwrap();
+        let task = dispatch(
+            &host,
+            "download.add",
+            json!({"sessionId":media["sessionId"],"version":0}),
+        )
+        .await
+        .unwrap();
+        let id = task["id"].clone();
+        wait_item(&host, |item| item["id"] == id && item["state"] == "failed").await;
+        assert!(dispatch(&host, "download.open", json!({"id":id}))
+            .await
+            .is_err());
+        ready.store(true, Ordering::SeqCst);
+        dispatch(&host, "download.resume", json!({"id":id}))
+            .await
+            .unwrap();
+        wait_item(&host, |item| {
+            item["id"] == id && item["state"] == "complete"
+        })
+        .await;
+        ids.push((format, id));
+    }
+    server.abort();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (format, id) in ids {
+        let saved = dispatch(&host, "download.open", json!({"id":id}))
+            .await
+            .unwrap();
+        assert_eq!(saved["format"], format);
+        let root = url::Url::parse(saved["url"].as_str().unwrap()).unwrap();
+        let manifest = client
+            .get(root.clone())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!manifest.contains(&base));
+        if format == "hls" {
+            assert!(manifest.contains("#EXT-X-ENDLIST"));
+            let subtitle = saved["playback"]["subtitles"][0]["url"].as_str().unwrap();
+            assert!(client
+                .get(subtitle)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .text()
+                .await
+                .unwrap()
+                .contains("Offline"));
+        } else {
+            assert!(manifest.contains("SegmentList"));
+        }
+        for (slot, byte) in [(1, 3), (2, 4)] {
+            let part = client
+                .get(root.join(&slot.to_string()).unwrap())
+                .header("range", "bytes=8-15")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(part.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+            assert_eq!(part.bytes().await.unwrap().as_ref(), &[byte; 8]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn saves_a_selected_local_file_after_the_player_releases_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("picked.mp4");
+    let bytes = vec![7u8; SIZE];
+    std::fs::write(&path, &bytes).unwrap();
+    let host = host(dir.path()).await;
+    let selection = host
+        .open_picked_media(
+            std::fs::File::open(&path).unwrap(),
+            "picked.mp4".into(),
+            "local-download",
+        )
+        .await
+        .unwrap();
+    let job = dispatch(
+        &host,
+        "download.add",
+        json!({"sessionId":selection.session_id,"version":0}),
+    )
+    .await
+    .unwrap();
+    host.sessions.release(&selection.session_id);
+    let finished = wait_item(&host, |item| {
+        item["state"] == "complete" || item["state"] == "failed"
+    })
+    .await;
+    assert_eq!(finished["state"], "complete", "{finished}");
+    std::fs::remove_file(path).unwrap();
+    let saved = dispatch(&host, "download.open", json!({"id":job["id"]}))
+        .await
+        .unwrap();
+    let copied = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(saved["url"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(copied.as_ref(), bytes.as_slice());
+}
+
+async fn segment(State(ready): State<Arc<std::sync::atomic::AtomicBool>>) -> Response {
+    if ready.load(Ordering::SeqCst) {
+        ([("content-type", "video/mp4")], vec![4u8; 128]).into_response()
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
+    }
+}

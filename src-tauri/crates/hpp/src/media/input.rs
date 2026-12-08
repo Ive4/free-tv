@@ -24,11 +24,20 @@ pub(super) struct FileMedia {
     file: Arc<Mutex<File>>,
     pub name: String,
     pub length: u64,
+    pub(super) mime: Option<String>,
+    pub(super) source_path: Option<String>,
 }
 
 impl FileMedia {
+    pub(super) fn signature(&self) -> io::Result<String> {
+        let info = self.file.lock().unwrap().metadata()?;
+        let modified = info.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|time| time.as_nanos());
+        Ok(format!("{:?}:{}", modified, info.len()))
+    }
+
     pub(super) fn saved(file: File, name: String, length: u64) -> Self {
-        Self { file: Arc::new(Mutex::new(file)), name, length }
+        Self { file: Arc::new(Mutex::new(file)), name, length, mime: None, source_path: None }
     }
 
     pub async fn read(
@@ -142,6 +151,8 @@ fn classify_file(
             file: Arc::new(Mutex::new(file)),
             name,
             length,
+            mime: None,
+            source_path: None,
         },
         id,
     ))
@@ -154,6 +165,16 @@ impl PluginManager {
         name: String,
         request_id: &str,
     ) -> Result<PreparedMedia> {
+        self.open_picked_media_with_path(file, name, None, request_id).await
+    }
+
+    pub async fn open_picked_media_with_path(
+        self: &Arc<Self>,
+        file: File,
+        name: String,
+        source_path: Option<String>,
+        request_id: &str,
+    ) -> Result<PreparedMedia> {
         let mut opening = self.sessions.torrent_requests.begin(request_id)?;
         let cancel = opening.cancel();
         let read_cancel = cancel.clone();
@@ -164,8 +185,9 @@ impl PluginManager {
             result = read => result.map_err(|_| PluginError::internal("本地文件读取已中断"))??,
         };
         let result = match input {
-            PickedMedia::Video(file, id) => {
-                let playback = json!({"local":{"id":id,"title":file.name}});
+            PickedMedia::Video(mut file, id) => {
+                file.source_path = source_path;
+                let playback = json!({"local":{"id":id,"title":file.name},"downloadable":true});
                 self.register_local_media(
                     LocalMedia::File(file),
                     super::torrent_open::TorrentContext::local(playback),
@@ -285,7 +307,7 @@ impl PluginManager {
             .and_then(Iterator::last)
             .filter(|name| !name.is_empty())
             .unwrap_or("网络视频");
-        let playback = json!({"local":{"id":format!("url:{:x}", Sha256::digest(target.as_str().as_bytes())), "title":name}, "downloadable":format == "progressive"});
+        let playback = json!({"local":{"id":format!("url:{:x}", Sha256::digest(target.as_str().as_bytes())), "title":name}, "downloadable":true});
         let base = MediaSessions::start(self).await?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let prepared = PreparedMedia {

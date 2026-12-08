@@ -84,13 +84,14 @@ try {
       if (delay) return void delay.then(() => res.end(content));
       return res.end(content);
     }
-    const m3uFixture = (process.argv.includes("--m3u-import") || process.argv.includes("--open-media"))
+    const m3uFixture = process.argv.some(arg => ["--m3u-import", "--open-media", "--downloads"].includes(arg))
       && (url.pathname === "/m3u-clip.mp4" || url.pathname.startsWith("/m3u-hls/"));
-    const dashFixture = process.argv.includes("--open-media") && url.pathname.startsWith("/dash/");
+    const dashFixture = process.argv.some(arg => ["--open-media", "--downloads"].includes(arg)) && url.pathname.startsWith("/dash/");
     const torrentFixture = process.argv.includes("--torrent-playback") && url.pathname.startsWith("/torrent-video/");
     upstream.push({ url: url.pathname + url.search, range: req.headers.range, token: req.headers["x-fixture-token"], publicFixture: m3uFixture || torrentFixture || dashFixture });
     if (url.pathname === "/") { res.writeHead(200); return res.end("fixture root"); }
     if (!m3uFixture && !torrentFixture && !dashFixture && req.headers["x-fixture-token"] !== "local-fixture") { res.writeHead(403); return res.end("missing provider header"); }
+    if (downloadOffline && (m3uFixture || dashFixture)) { res.writeHead(503); return res.end(); }
     const mediaPath = m3uFixture ? url.pathname.replace(/^\/m3u-/, "/") : url.pathname;
     let body, type;
     if (url.pathname === "/search") { type = "application/json"; body = Buffer.from(JSON.stringify({ items: [{ id: "one", title: "合成影像 · FreeTV", type: "short", cover: `${base}/cover.svg`, episodeCount: 3 }], next: null })); }
@@ -222,8 +223,45 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
       page.once("dialog", dialog => void dialog.accept());
       await page.getByRole("button",{name:"删除下载",exact:true}).click();
       await page.getByText("还没有离线下载。", {exact:true}).waitFor();
-      assert.deepEqual(errors, []);
       report.passed.push("离线下载任务去重、暂停、继续、上游失效后实际解码和删除");
+      downloadOffline = false;
+      const segmented = [
+        { path:"/m3u-hls/list.m3u8", format:"hls", title:"HLS 离线样本" },
+        { path:"/dash/fixture.mpd", format:"dash", title:"DASH 离线样本" },
+      ];
+      for (const sample of segmented) {
+        const input = await dispatch({action:"media.open_input",params:{url:base + sample.path,requestId:sample.format + "-offline"}});
+        assert(input.ok, JSON.stringify(input));
+        assert.equal(input.value.format, sample.format);
+        const added = await dispatch({action:"download.add",params:{sessionId:input.value.sessionId,version:input.value.version,title:sample.title}});
+        assert(added.ok, JSON.stringify(added));
+        await dispatch({action:"media.release",params:{sessionId:input.value.sessionId}});
+        await page.getByRole("listitem").filter({hasText:sample.title}).getByRole("button",{name:"离线观看",exact:true}).waitFor();
+      }
+      const beforeOffline = upstream.length;
+      downloadOffline = true;
+      const reads = [];
+      page.on("response", response => {
+        if (new URL(response.url()).pathname.startsWith("/hpp/")) reads.push([response.url(), response.status()]);
+      });
+      for (const sample of segmented) {
+        const previousUrl = await page.locator("video").evaluate(video => video.currentSrc);
+        await page.getByRole("listitem").filter({hasText:sample.title}).getByRole("button",{name:"离线观看",exact:true}).click();
+        await page.waitForFunction(previous => {
+          const video = document.querySelector("video");
+          return video?.currentSrc && video.currentSrc !== previous && video.currentTime > 0.1;
+        }, previousUrl, {timeout: 8000}).catch(async cause => {
+          const video = await page.locator("video").evaluate(element => ({
+            src:element.currentSrc, ready:element.readyState, time:element.currentTime, error:element.error?.message,
+          }));
+          throw new Error("Offline " + sample.format + " did not start: " + JSON.stringify({video, reads, errors}), {cause});
+        });
+        await page.locator("video").evaluate(video => { video.currentTime = 3; });
+        await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 3 && !document.querySelector("video")?.seeking);
+      }
+      assert.equal(upstream.length, beforeOffline);
+      assert.deepEqual(errors, []);
+      report.passed.push("HLS 与 DASH 完整保存，断开上游后实际起播并拖动");
     } finally {
       unblockDownload();
     }

@@ -208,9 +208,13 @@ pub async fn media_open_file(
         }.unwrap_or_else(|| "本地视频".into());
         let mut options = tauri_plugin_fs::OpenOptions::new();
         options.read(true);
+        let source_path = match &path {
+            tauri_plugin_fs::FilePath::Path(path) => path.to_str().map(str::to_owned),
+            tauri_plugin_fs::FilePath::Url(_) => None,
+        };
         let file = app.fs().open(path, options)?;
-        Ok(Some((file, name)))
+        Ok(Some((file, name, source_path)))
     }).await.map_err(|_| PluginError::internal("无法打开媒体文件选择器"))??;
-    let Some((file, name)) = chosen else { return Ok(None); };
-    manager.open_picked_media(file, name, &request_id).await.map(Some)
+    let Some((file, name, source_path)) = chosen else { return Ok(None); };
+    manager.open_picked_media_with_path(file, name, source_path, &request_id).await.map(Some)
 }
