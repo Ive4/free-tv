@@ -205,6 +205,19 @@ pub fn url(raw: &str, allow_http: bool, external: bool) -> Result<()> {
     }
     Ok(())
 }
+pub fn external_playback_url(raw: &str) -> Result<()> {
+    url(raw, true, true)?;
+    if raw.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("ed2k")) {
+        return Ok(());
+    }
+    if url::Url::parse(raw).is_ok_and(|address| {
+        matches!(address.scheme(), "rtsp" | "rtmp") && address.host().is_some()
+    }) {
+        return Ok(());
+    }
+    Err(PluginError::new("UNSUPPORTED", "系统播放仅支持 RTSP、RTMP 和 eD2k"))
+}
+
 pub(crate) fn object(v: Value) -> Result<Map<String, Value>> {
     v.as_object()
         .cloned()

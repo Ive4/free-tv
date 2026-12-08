@@ -131,6 +131,49 @@ try {
     await testWatchExperience({ page, browser, dispatch, base, ui, root, output, report });
   } else if (process.argv.includes("--frontend")) {
     await testFrontend({ page, browser, dispatch, base, ui, root, output, report });
+  } else if (process.argv.includes("--external-playback")) {
+    const rtsp = "rtsp://media.example/live";
+    const source = `
+      export const meta={id:"fixture.ext",name:"外部播放测试",version:"1.0.0",protocol:1,allowInsecureHttp:true,defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
+      const item={id:"movie",title:"外部播放夹具"};
+      export default hg=>({
+        search:{search(){return {items:[item],next:null};}},
+        media:{
+          getDetail(){return {...item,playlists:[{id:"main",episodes:[{id:"ep",index:1}]}]};},
+          resolvePlayback(){return {streams:[
+            {kind:"external",url:${JSON.stringify(rtsp)},label:"RTSP"},
+            {url:${JSON.stringify(base + "/clip.mp4")},format:"progressive",label:"普通视频"}
+          ]};}
+        }
+      });
+    `;
+    const added = await dispatch({action:"import",params:{code:source}});
+    assert.equal(added.value?.status,"ready");
+    await page.reload();
+    await page.getByRole("navigation", { name:"主导航" }).getByRole("button", { name:"搜索",exact:true }).click();
+    const search = page.getByRole("textbox",{name:"搜索所有插件"});
+    await search.fill("外部播放夹具");
+    await search.press("Enter");
+    await page.getByRole("button", { name:/外部播放夹具/ }).click();
+    await page.getByRole("button", { name:"立即播放",exact:true }).click();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
+    await playerPanel(page,"播放设置");
+    const streams = page.getByRole("combobox", {name:"源播放流"});
+    const confirmation = page.getByRole("region",{name:"外部播放确认"});
+    await streams.selectOption({label:"RTSP"});
+    await confirmation.getByRole("button",{name:"取消",exact:true}).click();
+    assert.deepEqual(await page.evaluate(() => window.__HPP_TEST_OPENED_URLS__), []);
+    await streams.selectOption({label:"RTSP"});
+    await page.evaluate(() => { window.__HPP_TEST_EXTERNAL_ERROR__ = true; });
+    await confirmation.getByRole("button",{name:"确认打开",exact:true}).click();
+    await confirmation.getByRole("status").getByText("没有可用的系统处理程序").waitFor();
+    await confirmation.getByRole("button",{name:"复制地址",exact:true}).waitFor();
+    await page.evaluate(() => { window.__HPP_TEST_EXTERNAL_ERROR__ = false; });
+    await confirmation.getByRole("button",{name:"确认打开",exact:true}).evaluate(button => { button.click(); button.click(); });
+    await confirmation.getByText("已交给系统打开。").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__HPP_TEST_OPENED_URLS__), [rtsp, rtsp]);
+    assert.deepEqual(errors, []);
+    report.passed.push("普通视频优先，外部线路取消无调用，确认单次交接与失败后复制");
   } else if (process.argv.includes("--open-media")) {
     await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "打开媒体", exact: true }).click();

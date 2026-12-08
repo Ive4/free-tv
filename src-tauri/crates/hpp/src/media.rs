@@ -106,6 +106,7 @@ pub struct PlaybackSelection {
     pub resolver_servers: BTreeMap<String, String>,
     pub resolver_stream_index: usize,
     pub allow_torrent: bool,
+    pub allow_external: bool,
 }
 fn stream_choices(playback: &Value) -> Value {
     json!(playback["streams"]
@@ -126,10 +127,15 @@ fn stream_choices(playback: &Value) -> Value {
         })
         .collect::<Vec<_>>())
 }
-fn filter_external_streams(playback: &mut Value) -> Result<()> {
+fn order_supported_streams(playback: &mut Value) -> Result<()> {
     let streams = playback["streams"].as_array_mut().unwrap();
-    streams.retain(|stream| stream["kind"] != "external");
-    streams.sort_by_key(|stream| stream["kind"] == "torrent");
+    streams.retain(|stream| stream["kind"] != "external"
+        || stream["url"].as_str().is_some_and(|raw| crate::model::external_playback_url(raw).is_ok()));
+    streams.sort_by_key(|stream| match stream["kind"].as_str() {
+        Some("external") => 2,
+        Some("torrent") => 1,
+        _ => 0,
+    });
     if streams.is_empty() {
         return Err(PluginError::new("UNSUPPORTED", "暂不支持外部播放流"));
     }
@@ -586,7 +592,7 @@ impl PluginManager {
                 false,
             )?;
         }
-        filter_external_streams(&mut playback)?;
+        order_supported_streams(&mut playback)?;
         let mut selected = playback["streams"]
             .get(selection.stream_index)
             .cloned()
@@ -693,7 +699,7 @@ impl PluginManager {
                     e.playback_choices = Some(choices.clone());
                     e
                 })?;
-            filter_external_streams(&mut resolved)?;
+            order_supported_streams(&mut resolved)?;
             selected = resolved["streams"]
                 .get(selection.resolver_stream_index)
                 .cloned()
@@ -724,6 +730,22 @@ impl PluginManager {
             .flatten()
             .min());
             playback["streams"] = resolved["streams"].clone();
+        }
+        if selected["kind"] == "external" {
+            let mut error = PluginError::new("INTERACTION_REQUIRED", "请选择外部线路并确认打开");
+            if selection.allow_external && params["reason"] == "play" {
+                if playback["expiresAt"].as_u64().is_some_and(|time| time <= now()) {
+                    return Err(PluginError::new("AUTH_EXPIRED", "外部地址已过期，请刷新播放"));
+                }
+                choices["external"] = json!({
+                    "url":selected["url"],
+                    "app":selected["external"]["app"],
+                    "mime":selected["external"]["mime"],
+                    "expiresAt":playback["expiresAt"],
+                });
+            }
+            error.playback_choices = Some(choices);
+            return Err(error);
         }
         if selected["kind"] == "torrent" {
             return self.prepare_torrent(&request_id, &selected, TorrentContext {

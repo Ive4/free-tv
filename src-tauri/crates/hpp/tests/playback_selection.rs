@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use std::sync::Arc;
 
 #[tokio::test]
-async fn external_streams_are_filtered_without_creating_media_sessions() {
+async fn unselected_external_streams_do_not_create_media_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
     let source = r#"
@@ -38,7 +38,11 @@ async fn external_streams_are_filtered_without_creating_media_sessions() {
                 .await
                 .err()
                 .unwrap();
-            assert_eq!(error.code, "UNSUPPORTED", "{url}: {error:?}");
+            let supported = model::external_playback_url(url).is_ok();
+            assert_eq!(error.code, if supported { "INTERACTION_REQUIRED" } else { "UNSUPPORTED" }, "{url}: {error:?}");
+            if let Some(choices) = error.playback_choices {
+                assert!(choices["external"].is_null());
+            }
             assert!(!manager.sessions.has_playback());
         }
     }
@@ -374,4 +378,36 @@ async fn cancelled_torrent_choice_cannot_open() {
     assert_eq!(expired.code, "CANCELLED");
     assert!(!manager.sessions.has_playback());
     server.abort();
+}
+
+#[tokio::test]
+async fn external_launch_requires_confirmation() {
+    let root = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(root.path().into(), Some(false)).unwrap());
+    manager.import_code(r#"
+      export const meta={id:'fixture.external.confirm',name:'External',version:'1.0.0',protocol:1};
+      export default hg=>({media:{
+        getDetail({id}){return {id,title:id,playlists:[{id:'main',episodes:[]}]};},
+        resolvePlayback({episodeId}){return {streams:[
+          {kind:'external',url:episodeId, label:'外部播放器', headers:{Cookie:'secret'}},
+          {url:'https://media.example/movie.mp4',format:'progressive'},
+        ]};}
+      }});
+    "#.into(),None,false).await.unwrap();
+    for url in ["rtsp://media.example/live", "rtmp://media.example/live", "ed2k://|file|clip|3|abc|/"] {
+        let params = |stream, reason, allow| json!({"id":"fixture.external.confirm","streamIndex":stream,
+            "allowExternal":allow,"requestId":format!("external-{reason}-{stream}"),
+            "args":{"mediaId":"one","episodeId":url,"reason":reason,"codecs":[]}});
+        let normal = ipc::dispatch(&manager, "media.prepare".into(), params(0, "play", false)).await.unwrap();
+        assert_eq!(normal["format"], "progressive");
+        assert_eq!(normal["choices"]["source"]["streams"][1]["kind"], "external");
+        assert!(!normal.to_string().contains(url));
+        let preload = ipc::dispatch(&manager, "media.prepare".into(), params(1, "preload", true)).await.err().unwrap();
+        assert!(preload.playback_choices.unwrap()["external"].is_null());
+        let selected = ipc::dispatch(&manager, "media.prepare".into(), params(1, "play", true)).await.err().unwrap();
+        assert_eq!(selected.code, "INTERACTION_REQUIRED");
+        let handoff = selected.playback_choices.unwrap()["external"].clone();
+        assert_eq!(handoff["url"], url);
+        assert!(handoff["headers"].is_null());
+    }
 }

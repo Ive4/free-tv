@@ -102,6 +102,12 @@ pub struct PluginHost {
     ready: tokio::sync::OnceCell<Arc<PluginManager>>,
 }
 impl PluginHost {
+    pub(crate) fn release_torrents(&self) {
+        if let Some(manager) = self.ready.get() {
+            manager.sessions.release_torrents();
+        }
+    }
+
     pub fn new(dir: std::path::PathBuf, cache_dir: std::path::PathBuf) -> Self {
         Self {
             dir,

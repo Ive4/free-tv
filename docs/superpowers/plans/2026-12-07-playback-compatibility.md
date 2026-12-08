@@ -54,9 +54,9 @@ Chromium 与真实宿主联调通过 MP4、HLS、分组切台、订阅保存与�
 
 **接口。** `choices.external` 继续使用 `{ url, app?, mime?, expiresAt? }`。RTSP、RTMP、eD2k 选中后返回可确认的交互结果；由用户点击调用现有 `open_external_media`。留在普通媒体会话的地址按现有选择处理。
 
-- [ ] 写 `external_launch_requires_confirmation`。让夹具返回 MP4 和 RTSP，断言自动播放 MP4，切到 RTSP 后点击取消，系统命令调用次数仍为零。确认后调用一次。系统无处理程序时保留复制地址和换线路入口。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test playback_selection external` 和 `pnpm test:frontend`，确认用例因可确认选项缺失而失败。
-- [ ] 从已校验的源流或解析器流中保留可打开的外部候选。调用系统前再次校验允许的协议与过期边界。采用合成外部处理程序或 IPC 回执验证，交接参数只包含地址。同步 HPP 05、08 章及支持状态。
+- [x] 写 `external_launch_requires_confirmation`。让夹具返回 MP4 和 RTSP，断言自动播放 MP4，切到 RTSP 后点击取消，系统命令调用次数仍为零。确认后调用一次。系统无处理程序时保留复制地址和换线路入口。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test playback_selection external` 和 `pnpm test:frontend`，确认用例因可确认选项缺失而失败。
+- [x] 从已校验的源流或解析器流中保留可打开的外部候选。调用系统前再次校验允许的协议与过期边界。采用合成外部处理程序或 IPC 回执验证，交接参数只包含地址。同步 HPP 05、08 章及支持状态。
 - [ ] 重跑两个专项和公开文档检查，验收确认、取消、连续点击、无处理程序和 Android TV 焦点。
 - [ ] 提交 `feat(playback): confirm RTSP RTMP and eD2k handoffs`。
 

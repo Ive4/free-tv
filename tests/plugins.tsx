@@ -14,6 +14,14 @@ Object.assign(window, { isTauri: true, __HPP_TEST_WINDOW_COMMANDS__: windowComma
 Object.assign(window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} }, __HPP_TEST_OPENED_URLS__: openedUrls, __TAURI_INTERNALS__: { async invoke(cmd: string, args: unknown) {
   if (cmd === "pick_plugin_files") return (window as unknown as { __HPP_TEST_FILE_PATHS__?: string[] }).__HPP_TEST_FILE_PATHS__ || [];
   if (cmd === "open_url") { openedUrls.push((args as { url: string }).url); return; }
+  if (cmd === "open_external_media") {
+    const { url } = args as { url: string };
+    openedUrls.push(url);
+    if ((window as unknown as { __HPP_TEST_EXTERNAL_ERROR__?: boolean }).__HPP_TEST_EXTERNAL_ERROR__) {
+      throw new Error("没有可用的系统处理程序");
+    }
+    return;
+  }
   if (cmd === "open_cache_settings") return false;
   if (cmd === "model_cache") return { usedBytes: 0, busy: false };
   if (cmd === "tv_remote_start") { windowCommands.push(cmd); return null; }

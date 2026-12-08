@@ -227,8 +227,8 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     }
   }, [active, canPlay]);
   const play = async (ep: Episode, reason: "play" | "refresh" | "switch" | "fallback" = "play", listId: string | undefined = playlist || undefined, chosen = selection.current, proposedPosition?: number,
-    torrent?: "open" | { requestId: string; fileIndex: number }) => {
-    if (typeof torrent !== "object") discardTorrent();
+    target?: "torrent" | "external" | { requestId: string; fileIndex: number }) => {
+    if (typeof target !== "object") discardTorrent();
     if (!viewActive.current || !canPlay) return;
     const replacesHandoff = handoff && handoffOutcome.current === "pending"
       && (listId !== handoff.target.playlistId || ep.id !== handoff.target.episodeId);
@@ -262,12 +262,12 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
           if (cached) { playbackTiming(cached.sessionId, 'prepared-hit', started); return cached; }
         } else prefetch.clear();
         if (n !== sequence.current) throw { code: 'CANCELLED' };
-        if (typeof torrent === "object") {
+        if (typeof target === "object") {
           pendingTorrent.current = null;
-          return request<PreparedMedia>("media.torrent.select", { fileIndex: torrent.fileIndex }, torrent.requestId);
+          return request<PreparedMedia>("media.torrent.select", { fileIndex: target.fileIndex }, target.requestId);
         }
         if (reason === 'refresh' && previousSession) return request<PreparedMedia>('media.refresh', { sessionId: previousSession.sessionId, version: previousSession.version });
-        return request<PreparedMedia>("media.prepare", { id: plugin.meta.id, ...options, allowTorrent: torrent === "open", args: { mediaId, episodeId: ep.id, playlistId: listId, serverId, reason: reason === "refresh" ? "refresh" : "play" } });
+        return request<PreparedMedia>("media.prepare", { id: plugin.meta.id, ...options, allowTorrent: target === "torrent", allowExternal: target === "external", args: { mediaId, episodeId: ep.id, playlistId: listId, serverId, reason: reason === "refresh" ? "refresh" : "play" } });
       };
       const [preparedResult, savedResult] = await Promise.allSettled([
         prepared(),
@@ -283,7 +283,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       }
       if (preparedResult.status === 'rejected') {
         const options = preparedResult.reason?.playbackChoices;
-        if (!options?.resolverRoute && !options?.external && !options?.source?.streams?.some((stream: { kind?: string }) => stream.kind === "torrent")) throw preparedResult.reason;
+        if (!options?.resolverRoute && !options?.external && !options?.source?.streams?.some((stream: { kind?: string }) => stream.kind === "torrent" || stream.kind === "external")) throw preparedResult.reason;
       }
       if (reason === 'play') {
         if (remoteAutoNext.current === false && (current.current?.ep.id !== ep.id || current.current?.playlistId !== listId)) remoteAutoNext.current = undefined;
@@ -313,7 +313,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
         setChoices(available);
         pendingTorrent.current = available.torrentFiles?.requestId ?? null;
       }
-      if (available?.external || (reason === "play" && available && (available.resolverRoute || available.source.streams.some(stream => stream.kind === "torrent")))) {
+      if (reason === "play" && available && (available.resolverRoute || available.source.streams.some(stream => stream.kind === "torrent" || stream.kind === "external"))) {
         if (session.current) releaseMedia(session.current.sessionId);
         session.current = null; setMedia(null); setEpisode(ep);
         current.current = { ep, playlistId: listId };
@@ -389,9 +389,10 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     })().catch(e=>{if(live)setError(pluginError(e));});
     return()=>{live=false;};
   }, [!!detail, start, active, canPlay, playbackRequested]);
-  const selectPlayback = (update: Partial<PlaybackSelection>, allowTorrent = false) => {
+  const selectPlayback = (update: Partial<PlaybackSelection>, kind?: string) => {
     const c = current.current;
-    if (c) void play(c.ep, "switch", c.playlistId, { ...selection.current, ...update }, undefined, allowTorrent ? "open" : undefined);
+    const target = kind === "torrent" || kind === "external" ? kind : undefined;
+    if (c) void play(c.ep, "switch", c.playlistId, { ...selection.current, ...update }, undefined, target);
   };
   const chooseTorrent = (fileIndex: number) => {
     const requestId = pendingTorrent.current;
@@ -407,9 +408,9 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       const key = (s: PlaybackSelection) => JSON.stringify([s.serverId, s.streamIndex, s.resolverId, s.resolverStreamIndex]);
       attempted.current.add(key(selection.current));
       const alternatives: PlaybackSelection[] = [];
-      if (choices?.resolver) for (const stream of choices.resolver.streams.filter(stream => stream.kind !== "torrent")) alternatives.push({ ...selection.current, resolverStreamIndex: stream.index });
+      if (choices?.resolver) for (const stream of choices.resolver.streams.filter(stream => stream.kind !== "torrent" && stream.kind !== "external")) alternatives.push({ ...selection.current, resolverStreamIndex: stream.index });
       if (choices) for (const stream of choices.source.streams) {
-        if (stream.kind !== "torrent" && stream.index !== selection.current.streamIndex) alternatives.push({ ...selection.current, streamIndex: stream.index, resolverStreamIndex: 0 });
+        if (stream.kind !== "torrent" && stream.kind !== "external" && stream.index !== selection.current.streamIndex) alternatives.push({ ...selection.current, streamIndex: stream.index, resolverStreamIndex: 0 });
       }
       const next = host.prefs.playbackFallback && alternatives.find(s => !attempted.current.has(key(s)));
       if (next) { attempted.current.add(key(next)); void play(c.ep, "fallback", c.playlistId, next); }
@@ -576,8 +577,8 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     {!displayList?.episodes.length && <p className="hg-episode-empty">{detail ? "暂无分集，可尝试其他播放列表" : "正在读取分集…"}</p>}
     {currentList?.next && plugin.methods.includes("media.listEpisodes") && <button className="hg-load-episodes" disabled={busy} onClick={()=>void more()}>加载更多分集</button>}</div>;
   const playbackPanel=<><Notice error={error}/><div className="hpp-playback-options" aria-label="播放选择">{choices && <>
-    <PlaybackOptions stage="源" choices={choices.source} disabled={busy} onServer={serverId=>selectPlayback({serverId:serverId||undefined,streamIndex:0,resolverStreamIndex:0})} onStream={streamIndex=>selectPlayback({streamIndex,resolverStreamIndex:0}, choices.source.streams[streamIndex]?.kind === "torrent")}/>
-    {choices.resolver && <PlaybackOptions stage="解析器" choices={choices.resolver} disabled={busy} onServer={serverId=>selectPlayback({resolverServers:{...selection.current.resolverServers,[choices.resolver!.pluginId]:serverId},resolverStreamIndex:0})} onStream={resolverStreamIndex=>selectPlayback({resolverStreamIndex}, choices.resolver?.streams[resolverStreamIndex]?.kind === "torrent")}/>}</>}
+    <PlaybackOptions stage="源" choices={choices.source} disabled={busy} onServer={serverId=>selectPlayback({serverId:serverId||undefined,streamIndex:0,resolverStreamIndex:0})} onStream={streamIndex=>selectPlayback({streamIndex,resolverStreamIndex:0}, choices.source.streams[streamIndex]?.kind)}/>
+    {choices.resolver && <PlaybackOptions stage="解析器" choices={choices.resolver} disabled={busy} onServer={serverId=>selectPlayback({resolverServers:{...selection.current.resolverServers,[choices.resolver!.pluginId]:serverId},resolverStreamIndex:0})} onStream={resolverStreamIndex=>selectPlayback({resolverStreamIndex}, choices.resolver?.streams[resolverStreamIndex]?.kind)}/>}</>}
     <button disabled={busy||!active} onClick={refresh}>刷新播放</button><button disabled={busy||!active} onClick={()=>selectPlayback({serverId:undefined,resolverId:undefined,streamIndex:0,resolverStreamIndex:0,resolverServers:{}})}>使用默认播放选择</button>
     <button disabled={busy||!detail} onClick={()=>setSwitching(true)}>换源</button>
     {choices?.resolverRoute && <ResolverChooser key={choices.resolverRoute.host} route={choices.resolverRoute} busy={busy||!active} select={(resolverId,resolverHost)=>{const c=current.current;return c?play(c.ep,"switch",c.playlistId,{...selection.current,resolverId,resolverHost,resolverStreamIndex:0}):Promise.resolve(undefined);}}/>}</div></>;
@@ -596,13 +597,15 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     return "已加入本地收藏。";
   };
   return <div className={`legacy-media-page ${fullPlayback ? "hg-watching" : previewing ? "hg-discovering" : "hg-detail-entry"}`}>
-    {active && fullPlayback && !media && !busy && choices && !choices.torrentFiles && (() => {
-      const source = choices.source.streams.find(stream => stream.kind === "torrent");
-      const resolver = choices.resolver?.streams.find(stream => stream.kind === "torrent");
-      const torrent = resolver || source;
-      return torrent && <div className="absolute inset-x-4 top-4 z-50 hpp-playback-options">
+    {active && fullPlayback && !media && !busy && choices && !choices.torrentFiles && !choices.external && (() => {
+      const requiresSelection = (stream: { kind?: string }) => stream.kind === "torrent" || stream.kind === "external";
+      const resolver = choices.resolver?.streams.find(requiresSelection);
+      const stream = resolver || choices.source.streams.find(requiresSelection);
+      return stream && <div className="absolute inset-x-4 top-4 z-50 hpp-playback-options">
         <button type="button" onClick={() => selectPlayback(resolver
-          ? { resolverStreamIndex: torrent.index } : { streamIndex: torrent.index, resolverStreamIndex: 0 }, true)}>播放 BT</button>
+          ? { resolverStreamIndex: stream.index } : { streamIndex: stream.index, resolverStreamIndex: 0 }, stream.kind)}>
+          {stream.kind === "torrent" ? "播放 BT" : "打开外部线路"}
+        </button>
       </div>;
     })()}
     {active && choices?.torrentFiles && <div className="absolute inset-x-4 top-4 z-50">
@@ -612,7 +615,16 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
         setError("");
       }}/>
     </div>}
-    {active && !busy && choices?.external && <div className="absolute inset-x-4 top-4 z-50"><ExternalPlayback key={choices.external.url} target={choices.external}/></div>}
+    {active && !busy && choices?.external && <div className="absolute inset-x-4 top-4 z-50">
+      <ExternalPlayback key={choices.external.url} target={choices.external} onCancel={() => {
+        setChoices(session.current?.choices ?? { ...choices, external: undefined });
+        setError("");
+      }} onOpened={() => {
+        if (session.current) releaseMedia(session.current.sessionId);
+        session.current = null;
+        setMedia(null);
+      }}/>
+    </div>}
     {playbackRequested &&
     <PluginPlayer {...presentation} handoffEpisode={app.platform === "android" && !app.isTv && fullPlayback
       && !previewing && active && !busy && media && current.current?.playlistId ? {

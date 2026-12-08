@@ -221,7 +221,7 @@ interface Stream {
 | `media` | 可直接播放的媒体地址 | 交给播放器 |
 | `page` | 只有播放页，需要解析 | 交给已安装的解析器插件（[06 §3](06-capabilities.md)）；没有可用解析器时提示用户 |
 | `torrent` | 磁力链或 HTTP(S) 种子文件 | 用户选择后由宿主取流，可进一步选择视频文件 |
-| `external` | 交给其他程序的地址 | 当前宿主暂不支持，播放选择时过滤；后续可实现确认后外部打开 |
+| `external` | RTSP、RTMP 与 eD2k 地址 | 用户选择线路并确认后，由系统打开 |
 
 `external.url` 是外部打开地址，允许 HTTP(S)、`magnet:`、`ed2k:`、`rtsp:`、`rtmp:`；
 当前宿主保留该协议类型但不会打开外部流；若过滤后没有可播放流，返回 `UNSUPPORTED`。

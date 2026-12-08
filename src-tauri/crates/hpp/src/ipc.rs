@@ -348,6 +348,7 @@ pub async fn dispatch(
                         },
                         resolver_stream_index: stream_index(p, "resolverStreamIndex")?,
                         allow_torrent: p["allowTorrent"] == true,
+                        allow_external: p["allowExternal"] == true,
                     },
                     text(p, "requestId")?.into()
                 )
