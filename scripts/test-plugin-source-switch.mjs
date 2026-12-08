@@ -125,4 +125,136 @@ export async function testPluginSourceSwitch({ page, dispatch, root, base, outpu
   assert((await associations()).length >= 2, "Uninstall retains local source associations");
   await page.reload();
   report.passed.push("Cross-source search ranks exact compatible titles, isolates failures, requires explicit confirmation, persists associations without moving favorites/tracking/progress, uses target progress first, carries seconds only when checked, prompts for ambiguous/index-only identities and resolves manually selected paged episodes");
+  await testLinkedSourceResume({ page, dispatch, base, report });
+}
+
+async function testLinkedSourceResume({ page, dispatch, base, report }) {
+  const oldId = "fixture.resume-a", newId = "fixture.resume-b";
+  const title = "关联片源续播夹具";
+  const cases = ["paged", "ambiguous", "zero", "cancel"];
+  const operation = async (action, params) => {
+    const result = await dispatch({ action, params });
+    assert(result.ok, JSON.stringify(result));
+    return result.value;
+  };
+  for (const id of [oldId, newId]) {
+    const fromOld = id === oldId;
+    const code = `
+      export const meta={id:${JSON.stringify(id)},name:${JSON.stringify(fromOld ? title : "关联候选源")},version:"1.0.0",protocol:1,allowInsecureHttp:true,defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
+      const item=id=>({id,title:${JSON.stringify(title)}+id});
+      const ep=(id,episodeNumber)=>({id,index:episodeNumber,season:2,episodeNumber,label:id});
+      export default hg=>({
+        home:{getSections(){return {items:[{id:"resume",layout:"row",items:${JSON.stringify(cases)}.map(item)}]};}},
+        media:{
+          getDetail({id}){return {...item(id),playlists:[{id:"main",episodes:${fromOld}
+            ? [ep("old:4",4),ep("old:5",5)]
+            : id==="ambiguous" ? [ep("new:a",4),ep("new:b",4)] : [],...(!${fromOld} && id!=="ambiguous" ? {next:"opaque"} : {})}]};},
+          listEpisodes(){return {items:[ep("new:4",4)],next:null};},
+          resolvePlayback(args){
+            if(${fromOld} && args.reason==="refresh")throw new hg.PluginError("UPSTREAM_CHANGED","原地址已失效");
+            return {streams:[{url:${JSON.stringify(base + "/clip.mp4")},format:"progressive"}]};
+          }
+        }
+      });
+    `;
+    assert.equal((await operation("import", { code })).status, "ready");
+  }
+  for (const id of cases) {
+    const item = { id, title: title + id };
+    await operation("library.sources.link", { from: { pluginId: oldId, item }, to: { pluginId: newId, item } });
+  }
+  await operation("library.progress.set", {
+    pluginId: newId, mediaId:"zero", playlistId:"main", episodeId:"new:4", positionSec:12,
+  });
+
+  const requests = [];
+  page.on("request", request => {
+    if (!request.url().endsWith("/__hpp_test_ipc")) return;
+    requests.push(request.postDataJSON());
+  });
+  const start = async id => {
+    await page.reload();
+    await openRecommendations(page, title);
+    await page.getByRole("button", { name:title + id, exact:false }).first().click();
+    await chooseEpisode(page, "old:4");
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0);
+    await page.locator("video").evaluate(video => video.pause());
+  };
+  const fail = async time => {
+    await page.locator("video").evaluate((video, time) => {
+      video.currentTime = time;
+      video.dispatchEvent(new Event("timeupdate"));
+    }, time);
+    await page.waitForFunction(() => !document.querySelector("video")?.seeking);
+    await page.locator("video").evaluate(video => video.dispatchEvent(new Event("error")));
+  };
+  const targetPrepared = mediaId => requests.some(r => r.action === "media.prepare" && r.params.id === newId &&
+    r.params.args.mediaId === mediaId && r.params.args.episodeId === "new:4");
+
+  await start("paged");
+  const original = await page.locator("video").evaluate(video => video.currentSrc);
+  await fail(23);
+  await page.waitForFunction(old => {
+    const video = document.querySelector("video");
+    return video?.currentSrc !== old && video?.currentTime >= 23 && !video.paused;
+  }, original, { timeout: 5000 });
+  assert(targetPrepared("paged"), "linked_source_resumes_paginated_episode");
+  assert(requests.some(req => req.action === "call" && req.params.method === "media.listEpisodes" &&
+    req.params.id === newId && req.params.args.cursor === "opaque"));
+  await page.getByRole("button", { name:"返回", exact:true }).click();
+
+  await start("ambiguous");
+  await fail(5);
+  const choice = page.getByRole("dialog", { name:/换源/ });
+  await choice.getByLabel("新来源分集", { exact:true }).waitFor({ timeout:5000 });
+  assert.equal(await choice.getByLabel("新来源分集", { exact:true }).inputValue(), "");
+  assert(!requests.some(r => r.action === "media.prepare" && r.params.id === newId && r.params.args.mediaId === "ambiguous"),
+    "ambiguous_linked_source_asks_for_episode");
+  await choice.getByRole("button", { name:"取消换源", exact:true }).click();
+  await page.getByRole("button", { name:"返回", exact:true }).click();
+
+  await start("zero");
+  const oldZero = await page.locator("video").evaluate(video => video.currentSrc);
+  await fail(0);
+  await page.waitForFunction(old => {
+    const video = document.querySelector("video");
+    return video?.currentSrc && video.currentSrc !== old && video.currentTime > 0 && video.currentTime < 2;
+  }, oldZero, { timeout:5000 });
+  assert(targetPrepared("zero"), "a current zero position takes precedence over an old destination position");
+  await page.getByRole("button", { name:"返回", exact:true }).click();
+
+  await start("cancel");
+  let finishDetail, intercepted;
+  const blocked = new Promise(resolve => { intercepted = resolve; });
+  const release = new Promise(resolve => { finishDetail = resolve; });
+  const delay = async route => {
+    const request = route.request().postDataJSON();
+    if (request.action === "call" && request.params.id === newId && request.params.method === "media.getDetail" &&
+        request.params.args.id === "cancel") {
+      intercepted();
+      await release;
+    }
+    await route.fallback();
+  };
+  await page.route("**/__hpp_test_ipc", delay);
+  try {
+    await fail(4);
+    await Promise.race([blocked, new Promise((_, reject) => setTimeout(() => reject(new Error("missing linked candidate read")), 5000))]);
+    await chooseEpisode(page, "old:5");
+    const oldFifthPlayed = requests.some(r => r.action === "media.prepare" && r.params.id === oldId && r.params.args.episodeId === "old:5");
+    assert(oldFifthPlayed);
+    const finishedRequest = page.waitForResponse(response => {
+      const request = response.request();
+      if (!request.url().endsWith("/__hpp_test_ipc")) return false;
+      const r = request.postDataJSON();
+      return r.action === "call" && r.params.id === newId && r.params.method === "media.getDetail";
+    });
+    finishDetail();
+    await finishedRequest;
+    assert(!targetPrepared("cancel"), "a late linked reply cannot override a new selection");
+  } finally {
+    finishDetail();
+    await page.unroute("**/__hpp_test_ipc", delay);
+  }
+  report.passed.push("已关联分页来源续播至原位置、歧义需选集、当前零秒优先和切集取消");
 }

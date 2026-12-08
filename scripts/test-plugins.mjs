@@ -49,7 +49,8 @@ try {
   page = await browser.newPage({ viewport: { width: 1180, height: 820 } });
   // Generate original H.264 media locally; no downloaded content or FFmpeg needed.
   await page.goto("about:blank");
-  const clipDuration = process.argv.some(arg => ["--ass-subtitles", "--external-audio"].includes(arg)) ? 11000 : 6000;
+  const clipDuration = process.argv.includes("--switch") ? 27000
+    : process.argv.some(arg => ["--ass-subtitles", "--external-audio"].includes(arg)) ? 11000 : 6000;
   const audioFixture = process.argv.includes("--external-audio") ? toneWav(12) : null;
   const recording = await page.evaluate(async duration => {
     const mime = ["video/mp4;codecs=avc1.42001E", "video/mp4;codecs=avc1.42E01E", "video/mp4"].find(x => MediaRecorder.isTypeSupported(x));

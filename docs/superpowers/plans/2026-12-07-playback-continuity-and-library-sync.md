@@ -41,11 +41,11 @@ React、TypeScript、Rust HPP 片库、现有 WebDAV 客户端和本地加密备
 
 **接口。** `findLinkedResumeCandidates(input: { current: Episode; linked: LibraryEntry[]; positionSec: number; signal: AbortSignal }): Promise<LinkedResumeResult>` 返回可确认的 `SourceStart`、需选择的候选或无候选。实际请求沿用 `library.sources.get`、已有源详情和选集分页。源内刷新和播放线路失败后才进入该动作。
 
-- [ ] 在 `--switch` 构造第 2 季第 4 集从 23 秒播放后地址失效，第二个已关联来源的对应分集在下一页。断言 `linked_source_resumes_paginated_episode` 只打开同季同集，第一个有效解码帧后进度从 23 秒继续。加入两个相同季集的匹配，`ambiguous_linked_source_asks_for_episode` 断言没有开始新会话。再覆盖当前保存位置为零和切集后取消旧回退。
-- [ ] 跑 `pnpm test:plugins --switch`，确认自动回退或需选择结果尚未发生。
-- [ ] 复用 `matchedSourceEpisode` 的季集判断，在分页完整或已证明唯一时产生目标。逐个尝试已关联来源，每个候选至多一次。对登录、锁定和无法对应的结果使用已有提示与换源控件。切换前保存旧进度，新会话收到本次续播位置，成功后更新相应来源记录。
-- [ ] 重跑 `pnpm test:plugins --switch`、`node scripts/test-playback-state.mjs`、`pnpm build`。按 06、08、09 章核对实际故障与取消行为，更新受影响公开资料并检查文档。
-- [ ] 提交 `feat(playback): resume from an associated source after failure`。
+- [x] 在 `--switch` 构造第 2 季第 4 集从 23 秒播放后地址失效，第二个已关联来源的对应分集在下一页。断言 `linked_source_resumes_paginated_episode` 只打开同季同集，第一个有效解码帧后进度从 23 秒继续。加入两个相同季集的匹配，`ambiguous_linked_source_asks_for_episode` 断言没有开始新会话。再覆盖当前保存位置为零和切集后取消旧回退。
+- [x] 跑 `pnpm test:plugins --switch`，确认自动回退或需选择结果尚未发生。
+- [x] 复用 `matchedSourceEpisode` 的季集判断，在分页完整或已证明唯一时产生目标。逐个尝试已关联来源，每个候选至多一次。对登录、锁定和无法对应的结果使用已有提示与换源控件。切换前保存旧进度，新会话收到本次续播位置，成功后更新相应来源记录。
+- [x] 重跑 `pnpm test:plugins --switch`、`node scripts/test-playback-state.mjs`、`pnpm build`。按 06、08、09 章核对实际故障与取消行为，更新受影响公开资料并检查文档。
+- [x] 提交 `feat(playback): resume from an associated source after failure`。
 
 ## Task 2 · WebDAV 同步续播进度
 

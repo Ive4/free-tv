@@ -6,10 +6,11 @@ import { pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import type { Episode, MediaDetail, MediaItem, Page } from "./protocol";
 import { Notice } from "./BrowsePages";
-import { matchedSourceEpisode, metadataCompatible, sourceEpisodes, sourceScore, type SourceCandidate, type SourceStart } from "./sourceMatching";
+import { matchedSourceEpisode, metadataCompatible, sourceEpisodes, sourceScore, type LinkedSourceChoice, type SourceCandidate, type SourceStart } from "./sourceMatching";
 
-export default function SourceSwitcher({ plugin, detail, previousEpisode, getPosition, beforeSwitch, onConfirm, onClose }: {
+export default function SourceSwitcher({ plugin, detail, previousEpisode, initialChoice, getPosition, beforeSwitch, onConfirm, onClose }: {
   plugin: InstalledPlugin; detail: MediaDetail; previousEpisode?: Episode;
+  initialChoice?: LinkedSourceChoice;
   getPosition: () => number; beforeSwitch: () => Promise<void>;
   onConfirm: (pluginId: string, mediaId: string, start?: SourceStart) => void; onClose: () => void;
 }) {
@@ -41,11 +42,12 @@ export default function SourceSwitcher({ plugin, detail, previousEpisode, getPos
   };
   useEffect(() => {
     const n = ++searchEpoch.current; let live = true;
-    setHits([]); setPages({}); setErrors({}); setLoading({}); setChosen(null); setTarget(null); setBusy(false);
+    setHits(initialChoice ? [initialChoice.candidate] : []); setPages({}); setErrors({}); setLoading({});
+    setChosen(initialChoice?.candidate ?? null); setTarget(initialChoice?.detail ?? null); setBusy(false);
     void request<LibraryEntry[]>("library.sources.get", { pluginId: plugin.meta.id, mediaId: detail.id }).then(result => { if (live) setLinked(result); }).catch(e => { if (live) setError(pluginError(e)); });
-    for (const source of searchable) void search(source, n);
+    if (!initialChoice) for (const source of searchable) void search(source, n);
     return () => { live = false; searchEpoch.current++; targetEpoch.current++; request.cancelAll(); };
-  }, [availableIds, plugin.meta.id, detail.id]);
+  }, [availableIds, plugin.meta.id, detail.id, initialChoice]);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     dialog.current?.focus();

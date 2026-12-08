@@ -74,5 +74,5 @@ export default function FeedPage({ plugin, onBack, active, openMedia }: {
 
 export function FeedEntry({plugin,item,active,onEnded,openMedia,immersive=false}:{plugin:InstalledPlugin;item:MediaItem;active:boolean;onEnded:()=>void;openMedia:(id:string)=>void;immersive?:boolean}) {
  const app=useStore();
- return <PluginMediaDetail plugin={plugin} mediaId={item.id} entryEpisodeId={item.entryEpisodeId} entryItem={item} active={active} manage={()=>app.push({kind:"plugins",focusId:plugin.meta.id})} onSwitch={(id,mediaId)=>app.push({kind:"media",pluginId:id,mediaId})} presentation={{mode:"feed",title:item.title,onNext:onEnded}}/>;
+ return <PluginMediaDetail plugin={plugin} mediaId={item.id} entryEpisodeId={item.entryEpisodeId} entryItem={item} active={active} manage={()=>app.push({kind:"plugins",focusId:plugin.meta.id})} onSwitch={(id,mediaId,start)=>app.push({kind:"media",pluginId:id,mediaId,start})} presentation={{mode:"feed",title:item.title,onNext:onEnded}}/>;
 }
