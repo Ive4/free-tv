@@ -50,8 +50,7 @@ try {
   page = await browser.newPage({ viewport: { width: 1180, height: 820 } });
   // Generate original H.264 media locally; no downloaded content or FFmpeg needed.
   await page.goto("about:blank");
-  const clipDuration = process.argv.includes("--switch") ? 27000
-    : process.argv.some(arg => ["--ass-subtitles", "--external-audio"].includes(arg)) ? 11000 : 6000;
+  const clipDuration = process.argv.some(arg => ["--ass-subtitles", "--external-audio"].includes(arg)) ? 11000 : 6000;
   const audioFixture = process.argv.some(arg => ["--external-audio", "--downloads"].includes(arg)) ? toneWav(12) : null;
   const recording = await page.evaluate(async duration => {
     const mime = ["video/mp4;codecs=avc1.42001E", "video/mp4;codecs=avc1.42E01E", "video/mp4"].find(x => MediaRecorder.isTypeSupported(x));
@@ -871,11 +870,14 @@ export default class extends Extension {
   assert.equal(selectedServers[JSON.stringify(["source","fixture.local"])], "source-backup");
   assert.equal(selectedServers[JSON.stringify(["resolver","fixture.selection-resolver"])], "resolver-backup");
   await page.screenshot({path:join(output,"resolver-playback-options.png")});
-  await chooseEpisode(page, '备用流测试');
-  await page.getByRole("alert").filter({hasText:"当前播放器尚不支持该媒体格式"}).waitFor();
-  await page.getByLabel("源播放流",{exact:true}).selectOption("1");
-  await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
-  report.passed.push("An unsupported first candidate keeps the host-owned stream selector available so another candidate can be played");
+  const fallbackRequestStart = upstream.length;
+  await chooseEpisode(page, "备用流测试");
+  await page.waitForFunction(() => {
+    const streams = document.querySelector('[aria-label="源播放流"]');
+    return streams?.value === "1" && !streams.disabled && document.querySelector("video")?.currentTime > 0.5;
+  });
+  assert(upstream.slice(fallbackRequestStart).some(request => request.url === "/unavailable.mpd"));
+  report.passed.push("An unavailable DASH manifest falls back to MP4 while keeping the source stream selector available");
   report.passed.push("Source and resolver server controls use separate IDs, resolver candidate streams play, and refresh retains both stages' selections");
   await page.getByRole("button",{name:"关闭面板"}).click();
   await page.getByRole("button", { name: "返回", exact: true }).click();

@@ -164,7 +164,7 @@ async function testLinkedSourceResume({ page, dispatch, base, report }) {
     await operation("library.sources.link", { from: { pluginId: oldId, item }, to: { pluginId: newId, item } });
   }
   await operation("library.progress.set", {
-    pluginId: newId, mediaId:"zero", playlistId:"main", episodeId:"new:4", positionSec:12,
+    pluginId: newId, mediaId:"zero", playlistId:"main", episodeId:"new:4", positionSec:4,
   });
 
   const requests = [];
@@ -193,11 +193,12 @@ async function testLinkedSourceResume({ page, dispatch, base, report }) {
 
   await start("paged");
   const original = await page.locator("video").evaluate(video => video.currentSrc);
-  await fail(23);
-  await page.waitForFunction(old => {
+  const resumeAt = 3;
+  await fail(resumeAt);
+  await page.waitForFunction(({ original, resumeAt }) => {
     const video = document.querySelector("video");
-    return video?.currentSrc !== old && video?.currentTime >= 23 && !video.paused;
-  }, original, { timeout: 5000 });
+    return video?.currentSrc !== original && video?.currentTime >= resumeAt && !video.paused;
+  }, { original, resumeAt }, { timeout: 5000 });
   assert(targetPrepared("paged"), "linked_source_resumes_paginated_episode");
   assert(requests.some(req => req.action === "call" && req.params.method === "media.listEpisodes" &&
     req.params.id === newId && req.params.args.cursor === "opaque"));
