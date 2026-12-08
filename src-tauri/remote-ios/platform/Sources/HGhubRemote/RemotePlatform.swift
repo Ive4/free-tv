@@ -12,6 +12,7 @@ final class RemotePlatform: Plugin {
     private var discovery: TVDiscovery?
     private var scan: RemoteScanner?
     private let speech = RemoteSpeech()
+    private let background = BackgroundPlayback()
     private let identityLock = NSLock()
 
     private func dataDirectory() throws -> URL {
@@ -32,6 +33,25 @@ final class RemotePlatform: Plugin {
 
     @objc func deviceName(_ invoke: Invoke) {
         DispatchQueue.main.async { invoke.resolve(["name": UIDevice.current.name]) }
+    }
+
+    @objc func stageBackgroundPlayback(_ invoke: Invoke) {
+        do {
+            let args = try invoke.parseArgs(BackgroundPlaybackInput.self)
+            DispatchQueue.main.async {
+                self.background.stage(args)
+                invoke.resolve(nil as String?)
+            }
+        } catch { invoke.reject("后台播放参数无效") }
+    }
+
+    @objc func finishBackgroundPlayback(_ invoke: Invoke) {
+        do {
+            let key = try invoke.parseArgs(BackgroundPlaybackKey.self)
+            DispatchQueue.main.async {
+                invoke.resolve(self.background.finish(key))
+            }
+        } catch { invoke.reject("后台播放会话无效") }
     }
 
     @objc func discover(_ invoke: Invoke) {

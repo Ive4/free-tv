@@ -61,6 +61,7 @@ fn detached(session: &Session, cancel: CancellationToken) -> Arc<Session> {
         refresh_input: None,
         prepared: Mutex::new(None),
         playback: AtomicBool::new(true),
+        background: AtomicU64::new(0),
         providers: session.providers.clone(),
         cancel,
         resources: Mutex::new(session.resources.lock().unwrap().clone()),

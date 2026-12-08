@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
-    sync::{atomic::AtomicBool, Arc, Mutex},
+    sync::{atomic::{AtomicBool, AtomicU64}, Arc, Mutex},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -325,6 +325,7 @@ impl PluginManager {
             refresh_input: None,
             prepared: Mutex::new(Some(prepared.clone())),
             playback: AtomicBool::new(true),
+            background: AtomicU64::new(0),
             providers: [(
                 provider.clone(),
                 (self.distribution_network.clone(), String::new()),

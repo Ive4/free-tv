@@ -3,7 +3,9 @@ import type { PlaybackHandoffTarget } from "../remote/playbackHandoff";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setMobileOrientation } from "../orientation";
-import { isMobile } from "../environment";
+import { isAndroidTv, isMobile, platform } from "../environment";
+import { isTauri } from "@tauri-apps/api/core";
+import { useHost } from "../plugins/HostContext";
 import { fmtTime } from "../format";
 import { playbackRates } from "../playbackRates";
 import { useStore } from "../store";
@@ -69,6 +71,7 @@ function PlaybackLoading({ buffering = false }: { buffering?: boolean }) {
 export default function Feed({media, position, initialHandoff, handoffEpisode, autoPlay=true, active=true, live=false, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
  title="", author="", sourceName, onBeginPlayback, onChooseSource, poster:posterUrl, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
  playIntent=0, mode="full", onOpenDetail, panels={}, social, onPanelChange, onRemoteSources, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
+  const { prefs } = useHost();
   const store=useStore(), {muted,setMuted,volume,setVolume,isTv,desktopTvMode}=store;
   const activeRef = useRef(active); activeRef.current = active;
   const isDesktop=!isMobile, preview=mode!=="full";
@@ -798,6 +801,10 @@ const isTouch = isMobile && !isTv;
                       media={media!} position={position} initialHandoff={initialHandoff}
                       subtitle={subtitles?.[subtitle] ?? null} onSubtitleError={() => toast("ASS 字幕载入失败")}
                       audioTrack={audioTrack} onAudioState={onAudioState}
+                      backgroundPlayback={prefs.backgroundPlayback && isTauri() && !isAndroidTv &&
+                        (platform === "android" || platform === "ios" && media!.format !== "dash")}
+                      backgroundTitle={title}
+                      onBackgroundError={() => toast("设备无法继续后台播放")}
                       poster={fs ? undefined : posterUrl}
                       autoPlay={autoPlay}
                       active={active}

@@ -19,12 +19,12 @@ export interface LibraryEntry {
   trackingPlaylistId?: string;
   trackingUpdate?: { label: string; at: number };
 }
-export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; playbackFallback: boolean; autoNext: boolean; homeAutoPlay: boolean; sourceCheckConcurrency: number; sourceCheckTimeoutSec: number }
+export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; playbackFallback: boolean; backgroundPlayback: boolean; autoNext: boolean; homeAutoPlay: boolean; sourceCheckConcurrency: number; sourceCheckTimeoutSec: number }
 export type PluginListState =
   | { kind: "loading" }
   | { kind: "ready"; refreshError: string }
   | { kind: "failed"; error: string };
-const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], mature: false, playbackFallback: true, autoNext: true, homeAutoPlay: true, sourceCheckConcurrency: DEFAULT_SOURCE_CHECK_CONCURRENCY, sourceCheckTimeoutSec: DEFAULT_SOURCE_CHECK_TIMEOUT };
+const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], mature: false, playbackFallback: true, backgroundPlayback: false, autoNext: true, homeAutoPlay: true, sourceCheckConcurrency: DEFAULT_SOURCE_CHECK_CONCURRENCY, sourceCheckTimeoutSec: DEFAULT_SOURCE_CHECK_TIMEOUT };
 function readPreferences(): Preferences {
   try {
     const raw = JSON.parse(localStorage.getItem("hpp.preferences") || "{}"), p = { ...defaults };
@@ -35,7 +35,7 @@ function readPreferences(): Preferences {
       p.sourceCheckConcurrency = raw.sourceCheckConcurrency;
     if (Number.isInteger(raw.sourceCheckTimeoutSec) && raw.sourceCheckTimeoutSec >= 1 && raw.sourceCheckTimeoutSec <= MAX_SOURCE_CHECK_TIMEOUT)
       p.sourceCheckTimeoutSec = raw.sourceCheckTimeoutSec;
-    p.mature = raw.mature === true; p.playbackFallback = raw.playbackFallback !== false; p.autoNext = raw.autoNext !== false; p.homeAutoPlay = raw.homeAutoPlay !== false; return p;
+    p.mature = raw.mature === true; p.playbackFallback = raw.playbackFallback !== false; p.backgroundPlayback = raw.backgroundPlayback === true; p.autoNext = raw.autoNext !== false; p.homeAutoPlay = raw.homeAutoPlay !== false; return p;
   } catch { return defaults; }
 }
 const Ctx = createContext<{

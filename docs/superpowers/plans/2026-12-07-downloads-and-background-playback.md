@@ -79,7 +79,9 @@ Rust、Tokio、Torrent Player 引擎、HPP 媒体会话、Android Media3、iOS A
 **接口。** `background_playback_start(input: { sessionId, version, positionSec, rate, paused, sourceId })` 与 `background_playback_finish() -> PlaybackSnapshot`，快照包含同一身份、位置、速度、暂停和错误状态。后端根据会话 ID 产生本地 URL，WebView 界面返回前检查身份和版本。
 
 - [ ] 写 `late_background_snapshot_does_not_replace_current_media`。为第 1 集提交后台接管，用户在前台切至第 2 集时让第 1 集返回旧回执，断言仍留在第 2 集。再验证后台锁屏、系统暂停/恢复、切回前台与原有应用内续播保持同一进度。
-- [ ] 跑 `node scripts/test-playback-state.mjs`，确认新增生命周期断言失败。
-- [ ] Android 用 [MediaSessionService](https://developer.android.com/media/media3/session/background-playback) 持有播放器，按播放类型注册前台服务、媒体通知和系统控制。iOS 用本地媒体地址交给 AVPlayer，并按 [Apple 媒体播放配置](https://developer.apple.com/documentation/avfoundation/configuring-your-app-for-media-playback) 接入音频会话和系统命令。应用处在支持路径时由一个播放器持有音频与活动播放引用，回到前台按快照交接。按平台实测的媒体与音轨组合显示此能力。
+- [x] 跑 `node scripts/test-playback-state.mjs`，确认新增生命周期断言失败。
+- [x] Android 用 [MediaSessionService](https://developer.android.com/media/media3/session/background-playback) 持有播放器，按播放类型注册前台服务、媒体通知和系统控制。iOS 用本地媒体地址交给 AVPlayer，并按 [Apple 媒体播放配置](https://developer.apple.com/documentation/avfoundation/configuring-your-app-for-media-playback) 接入音频会话和系统命令。应用处在支持路径时由一个播放器持有音频与活动播放引用，回到前台按快照交接。
 - [ ] 重跑播放状态、`pnpm build`。按设备面板流程在 Android 和 iOS 实际锁屏及切换应用，检查系统暂停、停止与恢复，验证 Android TV 播放器释放正常。模拟器用绑定的 `agent-device` 操作，最终证据按实际平台记录。
-- [ ] 提交 `feat(playback): continue supported media in the background`。
+- [x] 提交 `feat(playback): continue supported media in the background`。
+
+播放状态专项通过，包含迟到快照与当前分集身份校验。原生接管复用现有平台插件。设备面板未返回可操作的 Android 设备，本机缺少 Xcode，锁屏、系统控件与设备恢复仍待验收。

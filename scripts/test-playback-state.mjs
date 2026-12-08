@@ -165,3 +165,25 @@ async function external_audio_resyncs_after_seek_and_stall() {
 }
 await external_audio_resyncs_after_seek_and_stall();
 console.log('external_audio_resyncs_after_seek_and_stall passed');
+
+const backgroundBundle = await build({
+  entryPoints: ['src/plugins/backgroundPlayback.ts'], bundle: true, write: false, format: 'esm', platform: 'node',
+});
+const { matchingBackgroundSnapshot } = await import(
+  'data:text/javascript;base64,' + Buffer.from(backgroundBundle.outputFiles[0].text).toString('base64')
+);
+async function late_background_snapshot_does_not_replace_current_media() {
+  const first = { sessionId:"first-episode",version:0 };
+  const second = { sessionId:"second-episode",version:0 };
+  const saved = { ...first,positionSec:42,paused:true,rate:1.5 };
+  const waiting = deferred();
+  let current = first;
+  const response = matchingBackgroundSnapshot(waiting.promise, first, () => current);
+  current = second;
+  waiting.resolve(saved);
+  assert.equal(await response, null);
+  assert.equal(await matchingBackgroundSnapshot(Promise.resolve(saved), {...first,version:1}, () => first), null);
+  assert.equal(await matchingBackgroundSnapshot(Promise.resolve(saved), first, () => first), saved);
+}
+await late_background_snapshot_does_not_replace_current_media();
+console.log('late_background_snapshot_does_not_replace_current_media passed');

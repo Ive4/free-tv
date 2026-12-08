@@ -50,6 +50,16 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  override fun onResume() {
+    super.onResume()
+    BackgroundPlayback.enterForeground()
+  }
+
+  override fun onPause() {
+    if (!television) BackgroundPlayback.leaveForeground(this)
+    super.onPause()
+  }
+
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     if (television && currentFocus is WebView && event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
       // Treat the remote's select button like Enter for HTML controls.

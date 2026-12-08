@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, Weak,
     },
     time::Duration,
@@ -71,6 +71,8 @@ struct Session {
     refresh_input: Option<refresh::Input>,
     prepared: Mutex<Option<PreparedMedia>>,
     playback: AtomicBool,
+    // The low bit records playback activity. Higher bits order asynchronous transfers.
+    background: AtomicU64,
     providers: BTreeMap<String, (Arc<Network>, String)>,
     cancel: CancellationToken,
     resources: Mutex<Vec<Resource>>,
@@ -163,7 +165,22 @@ impl MediaSessions {
             .lock()
             .unwrap()
             .values()
-            .any(|s| !s.cancel.is_cancelled() && s.playback.load(Ordering::Acquire))
+            .any(|s| !s.cancel.is_cancelled() &&
+                (s.playback.load(Ordering::Acquire) || s.background.load(Ordering::Acquire) & 1 == 1))
+    }
+    pub fn background_source(&self, id: &str, version: u64) -> Result<PreparedMedia> {
+        let all = self.sessions.lock().unwrap();
+        let session = all.get(id).filter(|session| {
+            session.version == version && !session.cancel.is_cancelled()
+        }).ok_or_else(|| PluginError::cancelled())?;
+        let prepared = session.prepared.lock().unwrap().clone()
+            .ok_or_else(|| PluginError::invalid("会话没有可播放媒体"))?;
+        Ok(prepared)
+    }
+    pub fn background_activity(&self, id: &str, version: u64, stamp: u64, playing: bool) {
+        if let Some(session) = self.sessions.lock().unwrap().get(id).filter(|session| session.version == version) {
+            session.background.fetch_max((stamp << 1) | u64::from(playing), Ordering::AcqRel);
+        }
     }
     pub fn activity(&self, id: &str, playing: bool, version: Option<u64>) -> Result<()> {
         let all = self.sessions.lock().unwrap();
@@ -397,6 +414,7 @@ impl PluginManager {
             refresh_input: None,
             prepared: Mutex::new(None),
             playback: AtomicBool::new(true),
+            background: AtomicU64::new(0),
             providers,
             cancel: CancellationToken::new(),
             resources: Mutex::new(Vec::new()),
@@ -533,6 +551,7 @@ impl PluginManager {
                 refresh_input: None,
                 prepared: Mutex::new(None),
                 playback: AtomicBool::new(false),
+                background: AtomicU64::new(0),
                 providers: BTreeMap::from([(plugin_id.into(), (network, revision))]),
                 cancel: CancellationToken::new(),
                 resources: Mutex::new(vec![]),
@@ -899,6 +918,7 @@ impl PluginManager {
             refresh_input: Some(refresh_input),
             prepared: Mutex::new(None),
             playback: AtomicBool::new(params["reason"] != "preload"),
+            background: AtomicU64::new(0),
             providers,
             cancel: CancellationToken::new(),
             resources: Mutex::new(vec![]),

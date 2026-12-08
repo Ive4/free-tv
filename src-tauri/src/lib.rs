@@ -8,6 +8,7 @@ mod plugins;
 mod remote_platform;
 mod tv_remote_http;
 mod webdav_credentials;
+mod background_playback;
 #[cfg(desktop)]
 mod window_state;
 #[cfg(target_os = "windows")]
@@ -103,6 +104,8 @@ pub fn run() {
             plugins::hpp_manage,
             plugins::pick_plugin_files,
             plugins::media_open_file,
+            background_playback::background_playback_start,
+            background_playback::background_playback_finish,
             plugins::pick_proxy_yaml,
             plugins::pick_plugin_directory,
             commands::app_boot,

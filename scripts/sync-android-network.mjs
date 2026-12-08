@@ -17,7 +17,7 @@ if (existsSync(manifest)) {
   mkdirSync(java, { recursive: true });
   copyFileSync(join(root, "src-tauri/android/OrientationPlugin.kt"), join(java, "OrientationPlugin.kt"));
   copyFileSync(join(root, "src-tauri/android/LoginWebViewProfile.kt"), join(java, "LoginWebViewProfile.kt"));
-  for (const name of ["MainActivity.kt", "LoginWebViewPlugin.kt", "LoginWebViewActivity.kt", "PluginDocumentsPlugin.kt", "PluginDocumentPaths.kt", "RemotePlatformPlugin.kt", "RemoteSpeech.kt"]) {
+  for (const name of ["MainActivity.kt", "LoginWebViewPlugin.kt", "LoginWebViewActivity.kt", "PluginDocumentsPlugin.kt", "PluginDocumentPaths.kt", "RemotePlatformPlugin.kt", "RemoteSpeech.kt", "BackgroundPlaybackService.kt"]) {
     copyFileSync(join(root, "src-tauri/android", name), join(java, name));
   }
   const test = join(main, "../androidTest");
@@ -39,7 +39,7 @@ if (existsSync(manifest)) {
   mkdirSync(join(main, "res/drawable-xhdpi"), { recursive: true });
   copyFileSync(join(root, "src-tauri/android/tv_banner.png"), join(main, "res/drawable-xhdpi/tv_banner.png"));
   let xml = readFileSync(manifest, "utf8");
-  for (const permission of ["ACCESS_NETWORK_STATE", "ACCESS_WIFI_STATE", "CHANGE_WIFI_MULTICAST_STATE", "RECORD_AUDIO"]) {
+  for (const permission of ["ACCESS_NETWORK_STATE", "ACCESS_WIFI_STATE", "CHANGE_WIFI_MULTICAST_STATE", "RECORD_AUDIO", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK", "WAKE_LOCK"]) {
     const entry = `android:name="android.permission.${permission}"`;
     if (!xml.includes(entry)) xml = xml.replace(/<application\b/, `<uses-permission ${entry} />\n    <application`);
   }
@@ -49,7 +49,9 @@ if (existsSync(manifest)) {
   const gradle = readFileSync(gradlePath, "utf8");
   const scanner = 'implementation("com.journeyapps:zxing-android-embedded:4.3.0")';
   const speech = 'implementation(files("libs/sherpa-onnx.aar"))';
-  const dependencies = [scanner, speech].filter(dependency => !gradle.includes(dependency));
+  const media3 = ["exoplayer", "exoplayer-hls", "exoplayer-dash", "session"]
+    .map(module => `implementation("androidx.media3:media3-${module}:1.11.1")`);
+  const dependencies = [scanner, speech, ...media3].filter(dependency => !gradle.includes(dependency));
   if (dependencies.length) {
     writeFileSync(gradlePath, gradle.replace(/\bdependencies\s*\{/, `dependencies {\n    ${dependencies.join("\n    ")}`));
   }
@@ -84,6 +86,12 @@ if (existsSync(manifest)) {
   }
   if (!xml.includes('android:name=".LoginWebViewActivity"')) {
     xml = xml.replace("</application>", '    <activity android:name=".LoginWebViewActivity" android:exported="false" android:process=":hpp_login" android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode" android:theme="@android:style/Theme.Material.Light.NoActionBar" />\n    </application>');
+  }
+  if (!xml.includes('android:name=".BackgroundPlaybackService"')) {
+    xml = xml.replace("</application>", `    <service android:name=".BackgroundPlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback">
+            <intent-filter><action android:name="androidx.media3.session.MediaSessionService" /></intent-filter>
+        </service>
+    </application>`);
   }
   writeFileSync(manifest, xml);
   console.log("[android] 已同步 FreeTV 原生源码、电视启动资源和媒体回环网络配置");

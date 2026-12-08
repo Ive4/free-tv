@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import Hls from "hls.js";
 import workerPath from 'hls.js/dist/hls.worker.js?url';
 import { hlsPlaybackPath } from '../plugins/mediaCapabilities';
@@ -6,6 +7,7 @@ import { playbackTiming } from '../plugins/playbackTiming';
 import { pluginCommand, type PreparedMedia } from "../plugins/client";
 import { synchronizeExternalAudio, type ExternalAudioState } from "../plugins/externalAudio";
 import type { AudioTrack, SubtitleTrack } from "../plugins/protocol";
+import { backgroundStamp, matchingBackgroundSnapshot, type BackgroundPlaybackSnapshot } from "../plugins/backgroundPlayback";
 
 export interface VideoHandle {
   el: () => HTMLVideoElement | null;
@@ -23,6 +25,9 @@ interface Props {
   onSubtitleError: () => void;
   audioTrack: AudioTrack | null;
   onAudioState: (state: ExternalAudioState) => void;
+  backgroundPlayback?: boolean;
+  backgroundTitle?: string;
+  onBackgroundError?: () => void;
   media: PreparedMedia; position: number; active: boolean; autoPlay?: boolean;
   poster?: string; muted: boolean; volume: number; rate: number; fit: "contain" | "cover";
   scale: number; panX: number; panY: number; isGesturing: boolean;
@@ -37,6 +42,7 @@ interface Props {
 export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwarded) {
   const ref=useRef<HTMLVideoElement>(null), latest=useRef(props), hls=useRef<Hls|null>(null);
   const externalAudio = useRef<{ element: HTMLAudioElement; setMuted: (muted: boolean) => void } | null>(null);
+  const restageBackground = useRef<(() => void) | null>(null);
   const waitingForHandoffSeek = useRef(!!props.initialHandoff);
   const playAttempt=useRef(0), wantsPlay=useRef(props.autoPlay!==false);
   latest.current=props;
@@ -74,16 +80,49 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
     playAttempt.current++;wantsPlay.current=latest.current.autoPlay!==false;
     const started=performance.now(); let firstFrame: number | undefined;
     const p=latest.current;
+    const identity = { sessionId: p.media.sessionId, version: p.media.version };
+    let armed = false, lastStage = 0;
+    const enabled = () => latest.current.backgroundPlayback && !latest.current.audioTrack && latest.current.active;
+    const nativeFinish = () => invoke<BackgroundPlaybackSnapshot | null>("background_playback_finish", {
+      ...identity, stamp: backgroundStamp(),
+    });
+    const stopNative = () => {
+      if (!armed) return;
+      armed = false;
+      void nativeFinish().catch(() => {});
+    };
+    const stageNative = (activate: boolean) => {
+      if (!enabled() || v.readyState < 1 || waitingForHandoffSeek.current) return;
+      armed = true;
+      const current = latest.current;
+      void invoke("background_playback_start", {
+        input: {
+          ...identity, sourceId: p.media.providerId, positionSec: v.currentTime, rate: v.playbackRate,
+          paused: v.paused, volume: v.muted ? 0 : v.volume, activate, title: current.backgroundTitle,
+          stamp: backgroundStamp(),
+        },
+      }).catch(() => { if (!disposed && activate) current.onBackgroundError?.(); });
+    };
+    const restage = () => {
+      if (!enabled()) stopNative();
+      else if (!document.hidden && (!v.paused || armed)) stageNative(false);
+    };
+    restageBackground.current = restage;
     let ended=false, previousTime=v.currentTime;
-    const finish=()=>{if(!disposed&&!ended){ended=true;latest.current.onEnded?.();}};
+    const finish=()=>{if(!disposed&&!ended){ended=true;stopNative();latest.current.onEnded?.();}};
     const timeUpdate=()=>{
       const time=v.currentTime, advanced=time>previousTime+.01;
       if(time<previousTime-.5)ended=false;
       previousTime=time;
+      const stamp = performance.now();
+      if (!ended && !document.hidden && !v.paused && stamp - lastStage >= 700) {
+        lastStage = stamp;
+        stageNative(false);
+      }
       if(advanced&&wantsPlay.current&&latest.current.active&&!document.hidden&&!v.seeking&&Number.isFinite(v.duration)&&v.duration>0&&time>=v.duration-.3)finish();
     };
     const activity=(playing:boolean)=>void pluginCommand("media.activity",{sessionId:p.media.sessionId,version:p.media.version,playing}).then(()=>{if(!playing)window.dispatchEvent(new Event("hpp.playback.idle"));}).catch(()=>{});
-    const fail=()=>{if(!disposed&&!failed){failed=true;latest.current.onError();}};
+    const fail=()=>{if(!disposed&&!failed){failed=true;stopNative();latest.current.onError();}};
     const handoff = p.initialHandoff;
     let seekStarted = false, handoffReported = false;
     waitingForHandoffSeek.current = !!handoff;
@@ -140,10 +179,57 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
         handoff.onResult("playing");
       }
       activity(true);
+      if (!document.hidden) stageNative(false);
       latest.current.onPlaying();
     };
-    const paused=()=>{if(!disposed&&v.paused){activity(false);latest.current.onTime(v.currentTime);if(!v.ended){if(wantsPlay.current&&latest.current.active&&v.readyState<3)latest.current.onWaiting();else latest.current.onPause();}}};
-    const visibility=()=>{if(document.hidden){resume=!v.paused;v.pause();hls.current?.stopLoad();}else if(resume){resume=false;if(latest.current.active){hls.current?.startLoad(v.currentTime);play();}}};
+    const paused=()=>{
+      if (!disposed && v.paused) {
+        activity(false);
+        if (armed && !document.hidden) stageNative(false);
+        latest.current.onTime(v.currentTime);
+        if (!v.ended) {
+          if(wantsPlay.current&&latest.current.active&&v.readyState<3) latest.current.onWaiting();
+          else latest.current.onPause();
+        }
+      }
+    };
+    const visibility = async () => {
+      if (document.hidden) {
+        resume = !v.paused;
+        if (resume) stageNative(true);
+        v.pause();
+        hls.current?.stopLoad();
+        return;
+      }
+      let shouldPlay = resume;
+      resume = false;
+      if (armed) {
+        armed = false;
+        try {
+          const snapshot = await matchingBackgroundSnapshot(nativeFinish(), identity, () => {
+            if (disposed || document.hidden || !latest.current.active) return null;
+            return latest.current.media;
+          });
+          if (snapshot) {
+            if (Number.isFinite(snapshot.positionSec) && snapshot.positionSec >= 0) {
+              v.currentTime = Number.isFinite(v.duration)
+                ? Math.min(snapshot.positionSec, Math.max(0, v.duration - 0.15))
+                : snapshot.positionSec;
+              latest.current.onTime(v.currentTime);
+            }
+            v.playbackRate = snapshot.rate;
+            shouldPlay = !snapshot.paused && !snapshot.stopped && !snapshot.error;
+            if (snapshot.error) latest.current.onBackgroundError?.();
+          }
+        } catch {
+          if (!disposed) latest.current.onBackgroundError?.();
+        }
+      }
+      if (!disposed && !document.hidden && latest.current.active && shouldPlay) {
+        hls.current?.startLoad(v.currentTime);
+        play();
+      }
+    };
     v.muted=p.muted;v.volume=p.volume;v.playbackRate=p.rate;
     v.addEventListener("loadedmetadata",metadata);v.addEventListener("canplay",locateHandoff);v.addEventListener("progress",locateHandoff);v.addEventListener("error",fail);v.addEventListener("playing",playing);v.addEventListener("pause",paused);v.addEventListener("ended",finish);v.addEventListener("timeupdate",timeUpdate);v.addEventListener("seeked",seeked);document.addEventListener("visibilitychange",visibility);
     let destroyDash: (() => void) | undefined;
@@ -160,7 +246,7 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
     if(v.requestVideoFrameCallback)firstFrame=v.requestVideoFrameCallback(()=>{if(!disposed){playbackTiming(p.media.sessionId,'first-frame',started);if(p.media.requestedAt!==undefined)playbackTiming(p.media.sessionId,'intent-to-first-frame',p.media.requestedAt);}});
     const expiry=p.media.playback.expiresAt;
     const timer=expiry?window.setTimeout(fail,Math.max(1000,Math.min(2_147_483_647,expiry-Date.now()-5000))):undefined;
-    return()=>{disposed=true;playAttempt.current++;if(firstFrame!==undefined)v.cancelVideoFrameCallback(firstFrame);clearTimeout(timer);activity(false);document.removeEventListener("visibilitychange",visibility);v.removeEventListener("loadedmetadata",metadata);v.removeEventListener("canplay",locateHandoff);v.removeEventListener("progress",locateHandoff);v.removeEventListener("error",fail);v.removeEventListener("playing",playing);v.removeEventListener("pause",paused);v.removeEventListener("ended",finish);v.removeEventListener("timeupdate",timeUpdate);v.removeEventListener("seeked",seeked);hls.current?.destroy();hls.current=null;destroyDash?.();v.pause();v.removeAttribute("src");v.load();};
+    return()=>{disposed=true;stopNative();restageBackground.current=null;playAttempt.current++;if(firstFrame!==undefined)v.cancelVideoFrameCallback(firstFrame);clearTimeout(timer);activity(false);document.removeEventListener("visibilitychange",visibility);v.removeEventListener("loadedmetadata",metadata);v.removeEventListener("canplay",locateHandoff);v.removeEventListener("progress",locateHandoff);v.removeEventListener("error",fail);v.removeEventListener("playing",playing);v.removeEventListener("pause",paused);v.removeEventListener("ended",finish);v.removeEventListener("timeupdate",timeUpdate);v.removeEventListener("seeked",seeked);hls.current?.destroy();hls.current=null;destroyDash?.();v.pause();v.removeAttribute("src");v.load();};
   },[props.media.sessionId,props.media.version]);
   useEffect(()=>{
     mute(props.muted);
@@ -168,6 +254,7 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
     if (ref.current) ref.current.playbackRate = props.rate;
   },[props.muted,props.volume,props.rate]);
   useEffect(()=>{if(!props.active||document.hidden){ref.current?.pause();hls.current?.stopLoad();}else if(hls.current)hls.current.startLoad(ref.current?.currentTime||props.position);},[props.active,props.media.sessionId,props.media.version]);
+  useEffect(() => { restageBackground.current?.(); }, [props.backgroundPlayback, props.audioTrack?.url, props.active, props.rate, props.muted, props.volume]);
   useLayoutEffect(() => {
     const video = ref.current!;
     for (const element of video.querySelectorAll("track")) {
