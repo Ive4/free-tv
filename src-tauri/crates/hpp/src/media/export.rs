@@ -234,11 +234,19 @@ impl DownloadMedia {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DownloadTrackSelection {
+    subtitle: Option<String>,
+    audio: Option<String>,
+}
+
 impl PluginManager {
     pub(crate) fn download_media(
         &self,
         id: &str,
         version: u64,
+        track_selection: Option<&DownloadTrackSelection>,
         cancel: CancellationToken,
     ) -> Result<DownloadMedia> {
         let session = self
@@ -326,11 +334,18 @@ impl PluginManager {
         let export_id = uuid::Uuid::new_v4().simple().to_string();
         let base = self.sessions.base.get().unwrap();
         let mut tracks = json!({});
-        for field in ["subtitles", "audioTracks"] {
-            if let Some(track) = prepared.playback[field]
-                .as_array()
-                .and_then(|tracks| tracks.iter().find(|track| track["default"] == true))
-            {
+        for (field, selection) in [
+            ("subtitles", track_selection.map(|tracks| tracks.subtitle.as_deref())),
+            ("audioTracks", track_selection.map(|tracks| tracks.audio.as_deref())),
+        ] {
+            let available = prepared.playback[field].as_array().into_iter().flatten();
+            let chosen = match selection {
+                None => available.into_iter().find(|track| track["default"] == true),
+                Some(None) => None,
+                Some(Some(id)) => Some(available.into_iter().find(|track| track["id"].as_str() == Some(id))
+                    .ok_or_else(|| PluginError::new("UPSTREAM_CHANGED", "所选音轨或字幕已变化，请重新选择后保存"))?),
+            };
+            if let Some(track) = chosen {
                 let mut track = track.clone();
                 let prefix = format!("{base}/hpp/{id}/");
                 let slot = track["url"]
@@ -342,6 +357,7 @@ impl PluginManager {
                     .next()
                     .unwrap();
                 track["url"] = json!(format!("{base}/hpp/{export_id}/{slot}?v=0"));
+                track["default"] = json!(true);
                 tracks[field] = json!([track]);
             }
         }
@@ -360,6 +376,7 @@ impl PluginManager {
         self: &Arc<Self>,
         source: &DownloadSource,
         torrent_metadata: &Path,
+        track_selection: Option<&DownloadTrackSelection>,
         cancel: CancellationToken,
     ) -> Result<DownloadMedia> {
         let request_id = uuid::Uuid::new_v4().to_string();
@@ -442,7 +459,7 @@ impl PluginManager {
             }
             result = opening => result?,
         };
-        let captured = self.download_media(&prepared.session_id, prepared.version, cancel);
+        let captured = self.download_media(&prepared.session_id, prepared.version, track_selection, cancel);
         self.sessions.release(&prepared.session_id);
         let captured = captured?;
         if let DownloadSource::File { identity, .. } = source {
@@ -459,7 +476,7 @@ impl PluginManager {
 
     pub(crate) async fn open_download_file(
         self: &Arc<Self>,
-        id: &str,
+        playback_id: &str,
         title: &str,
         name: &str,
         file: File,
@@ -467,7 +484,7 @@ impl PluginManager {
     ) -> Result<PreparedMedia> {
         self.register_local_media(
             torrent::LocalMedia::File(input::FileMedia::saved(file, name.to_owned(), length)),
-            TorrentContext::local(json!({"local":{"id":format!("download:{id}"),"title":title}})),
+            TorrentContext::local(json!({"local":{"id":playback_id,"title":title}})),
         )
         .await
     }

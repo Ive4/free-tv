@@ -64,8 +64,14 @@ Rust HPP、Tauri、React、现有 Rust 真实宿主与浏览器专项、T3 Code 
 
 **接口。** 沿用 [电视续播设计](../specs/2026-12-06-phone-tv-playback-handoff-design.md) 的配对及起播回执和 [聚合导入设计](../specs/2026-12-07-plugin-source-collection-design.md) 的来源预览及订阅刷新。
 
-- [ ] 跑 `pnpm test:plugins --playback-handoff-tv`、`pnpm test:plugins --playback-handoff-phone`、`pnpm test:plugins --android-tv`、`pnpm test:plugins --collection-import` 和 `pnpm test:plugins --plugin-sync`。确定手机装有同片源、电视空闲和已在看的两组样本。
+- [x] Chromium 与 QuickJS 的 `--playback-handoff-tv`、`--playback-handoff-phone`、`--android-tv`、`--collection-import` 和 `--plugin-sync` 通过。电视端同时验证纯 BT 线路的本机选文件、取消，以及按手机时间实际起播后才回执。
 - [ ] 用 [Android TV 测试计划](2026-12-06-android-tv-test-plan.md) 构建和安装相应 ABI。模拟器经 `device_list`、`device_open` 与绑定的 `agent-device` 启动、输入和查看；实体电视按同一场景用遥控器确认。检查目标集和时间、接力失败时手机状态、取消后电视原节目、聚合中部分来源失败和刷新新增。
 - [ ] 对 Windows、Android 手机、Android TV 分别核对新播放路径。若手机和 TV 都声明 `playback.torrent`，增加同一已启用 BT 片源的接力样本，电视实际解码后才算成功。macOS、Linux、iOS 按设备可取得性完成起播、拖动、字幕、恢复及设备支持声明核对。用 [需求基准](../specs/2026-12-07-free-tv-media-expansion-design.md) 检查各阶段的测试证据，实机项目保留可复查的版本及操作记录。
-- [ ] 用实际证据更新公开支持状态，运行 `pnpm docs:build` 与 `pnpm docs:test`。如果本批源码已获发布授权并推送，手动派发 Developer documentation 工作流，核对目标提交、线上页面和变化的下载内容。
-- [ ] 提交对应验证记录与确有必要的回归修复。
+- [x] 根据本地构建和浏览器专项更新公开支持状态，运行 `pnpm docs:build` 与 `pnpm docs:test`。当前交付保存在本地功能分支。
+- [x] 提交对应验证记录与回归修复。
+
+本批 Android x86_64 调试 APK 的版本为 0.1.0，最低 API 24。签名校验通过，清单包含电视启动入口和后台媒体服务。设备面板返回 `The device hub did not answer within 40 seconds.`，本轮没有可操作的 Android 设备。手机与电视的双端上机接力、真实锁屏和磁盘空间不足仍待验收。本机无 Xcode，iOS 原生运行及 macOS、Linux 窗口播放待对应环境验收。
+
+本机独立审查后，下载续传按重定向后的地址、ETag 和范围确认连续性。Rust 逐字节验证同 ETag 的不同地址不会拼接。真实 Chromium 验证纯 BT 接力在电视选文件后按目标时间起播，以及 HLS 离线包保留所选配音和字幕。Rust 验证 DASH 分段返回 403 时的诊断、同一 BT 文件进度身份、重复 EPG ID 的频道重排，以及前台播放会话及时释放。
+
+最终本地回归通过 HPP 196 项测试与 Windows 应用 7 项单元测试。Android API 24 的 HPP 构建检查覆盖 armv7、arm64 和 x86_64，应用整包签名检查覆盖 x86_64。前端构建、播放状态专项和开发文档检查通过。

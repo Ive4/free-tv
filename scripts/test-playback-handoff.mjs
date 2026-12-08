@@ -6,13 +6,22 @@ const androidAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/
 const target = { pluginId: "fixture.local", mediaId: "one", playlistId: "main",
   episodeId: "progressive", positionSec: 2 };
 
-export async function testTvPlaybackHandoff({ browser, connectPage, dispatch, base, ui, root, report }) {
+export async function testTvPlaybackHandoff({ browser, connectPage, dispatch, base, ui, root, report, torrentReads }) {
   const pagedTarget = { ...target, episodeId: "paged-actual" };
   const code = (await readFile(join(root, "tests/fixtures/plugin-local.js"), "utf8"))
     .replaceAll("__FIXTURE_BASE__", base)
     .replace('    media:{', '    media:{listEpisodes(){return {items:[{id:"paged-actual",index:5},{id:"locked",index:6,locked:true}],next:"next"}} ,')
     .replace('label:"备用流测试"}]}]};},', 'label:"备用流测试"}],next:"next"}]};},');
   assert((await dispatch({ action: "import", params: { code } })).ok);
+  const torrentSource = `
+    export const meta = {id:"fixture.handoff-bt",name:"BT 接力源",version:"1.0.0",protocol:1,allowInsecureHttp:true};
+    export default () => ({media:{
+      getDetail() { return {id:"one",title:"BT 接力夹具",playlists:[{id:"main",episodes:[{id:"bt",index:1}]}]}; },
+      resolvePlayback() { return {streams:[{kind:"torrent",url:${JSON.stringify(base + "/distribution/handoff.torrent")}}]}; },
+    }});
+  `;
+  assert((await dispatch({ action: "import", params: { code: torrentSource } })).ok);
+  assert((await dispatch({ action: "proxy.plugin.set", params: { id: "fixture.handoff-bt", mode: "direct" } })).ok);
   await dispatch({ action: "library.put", params: { pluginId: target.pluginId, item: {id:"one", title:"本地虚构影院"} } });
   await dispatch({ action: "library.progress.set", params: { ...pagedTarget, positionSec: 4 } });
   const tv = await browser.newPage({ userAgent: androidAgent + " HGhubTV", viewport: { width: 1280, height: 720 } });
@@ -166,8 +175,33 @@ export async function testTvPlaybackHandoff({ browser, connectPage, dispatch, ba
     const { value } = await dispatch({ action:"library.get", params:{ pluginId:target.pluginId, mediaId:target.mediaId } });
     assert.equal(value.lastProgress.episodeId, episodeId);
   }
+  const torrentTarget = { ...target, pluginId: "fixture.handoff-bt", episodeId: "bt" };
+  const beginTorrent = async () => {
+    const requestId = await tv.evaluate(target => window.handoffFixture.send(target), torrentTarget);
+    await prompt.getByRole("button", { name: "继续播放", exact: true }).click();
+    await tv.waitForFunction(() => {
+      return window.handoffFixture.last?.event.kind === "fail" ||
+        [...document.querySelectorAll("button")].some(button => button.textContent === "播放 BT");
+    });
+    const last = await tv.evaluate(() => window.handoffFixture.last);
+    assert.equal(last.event.kind, "start", "TV must keep the receipt pending until a local BT selection");
+    assert.equal(torrentReads(), 0, "TV should wait for the selected torrent file before fetching bytes");
+    await tv.getByRole("button", { name: "播放 BT", exact: true }).click();
+    return requestId;
+  };
+  await beginTorrent();
+  const files = tv.getByRole("region", { name: "选择种子文件", exact: true });
+  await files.getByRole("button", { name: "取消选文件", exact: true }).click();
+  await tv.waitForFunction(() => window.handoffFixture.last?.event.kind === "cancel");
+  const torrentRequest = await beginTorrent();
+  await files.getByRole("button", { name: /second\.mp4/ }).click();
+  await tv.waitForFunction(requestId => window.handoffFixture.last?.requestId === requestId
+    && window.handoffFixture.last.event.kind === "playing", torrentRequest);
+  assert(torrentReads() > 0, "The TV decoded from the actual torrent transfer");
+  assert(Math.abs(await tv.evaluate(() => window.handoffFixture.playingPosition) - torrentTarget.positionSec) < 0.15);
   await tv.close();
   report.passed.push("Android TV resumes the exact episode and position for MP4 (including zero) and HLS; active viewing needs local approval");
+  report.passed.push("TV only acknowledges BT handoff after local file selection and decoding at the phone position");
 }
 
 export async function testPhonePlaybackHandoff({ browser, connectPage, dispatch, base, ui, root, report }) {

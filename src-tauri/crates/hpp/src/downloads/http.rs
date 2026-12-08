@@ -37,6 +37,7 @@ async fn reset(downloads: &Downloads, job: &Job, file: &mut File) -> Result<Job>
         job.item.bytes = 0;
         job.item.total_bytes = None;
         job.etag = None;
+        job.checkpoint_uri = None;
     })
 }
 
@@ -103,7 +104,7 @@ pub(super) async fn transfer(
         .open(path)
         .await?;
     let length = file.metadata().await?.len();
-    if length < job.item.bytes || (job.item.bytes > 0 && job.etag.is_none()) {
+    if length < job.item.bytes || (job.item.bytes > 0 && (job.etag.is_none() || job.checkpoint_uri.is_none())) {
         job = reset(downloads, &job, &mut file).await?;
     } else {
         file.set_len(job.item.bytes).await?;
@@ -140,7 +141,12 @@ pub(super) async fn transfer(
             .filter(|(offset, last, _)| *offset == start && *last <= end)
             .ok_or_else(|| PluginError::new("NETWORK", "下载服务器返回了无效的字节范围"))?;
         let etag = strong_etag(response.headers()).map(str::to_owned);
-        if start > 0 && (etag != job.etag || Some(total) != job.item.total_bytes) {
+        let checkpoint_uri = response.extensions().get::<url::Url>()
+            .map(|uri| crate::disk_cache::digest(uri.as_str()))
+            .ok_or_else(|| PluginError::internal("媒体响应缺少资源地址"))?;
+        if start > 0 && (etag != job.etag || Some(total) != job.item.total_bytes
+            || job.checkpoint_uri.as_deref() != Some(checkpoint_uri.as_str()))
+        {
             if restarted {
                 return Err(PluginError::new("NETWORK", "下载期间媒体内容持续变化"));
             }
@@ -167,6 +173,7 @@ pub(super) async fn transfer(
             job.item.bytes = last + 1;
             job.item.total_bytes = Some(total);
             job.etag = etag;
+            job.checkpoint_uri = Some(checkpoint_uri);
         })?;
     }
     Ok(())

@@ -45,7 +45,7 @@ mod torrent_open;
 mod input;
 mod dash;
 use torrent_open::TorrentContext;
-pub(crate) use export::{ArchiveFile, DownloadMedia, DownloadSource};
+pub(crate) use export::{ArchiveFile, DownloadMedia, DownloadSource, DownloadTrackSelection};
 pub(crate) use preload::content_range;
 pub(crate) use dash::offline_mpd;
 pub(crate) use playlists::parse as parse_hls;
@@ -464,6 +464,7 @@ impl PluginManager {
             subtitle_providers.retain(|(_, track)| track["format"] != "ass");
         }
         let mut subtitles = vec![];
+        let mut identities = HashMap::new();
         let default_track = subtitle_providers
             .iter()
             .position(|(owner, track)| {
@@ -475,6 +476,11 @@ impl PluginManager {
                     .position(|(_, track)| track["default"] == true)
             });
         for (track_index, (owner, mut track)) in subtitle_providers.into_iter().enumerate() {
+            let address = url::Url::parse(track["url"].as_str().unwrap()).unwrap();
+            let identity = json!([owner, address.path(), track["format"], track["language"], track["label"]]).to_string();
+            let occurrence = identities.entry(identity.clone()).or_insert(0);
+            track["id"] = json!(crate::disk_cache::digest(&format!("{identity}:{occurrence}")));
+            *occurrence += 1;
             let mut subtitle = resource(
                 &owner,
                 &track,
@@ -1167,8 +1173,10 @@ async fn serve_resource(
             }
             let (parts, body) = response.into_parts();
             let mut received = false;
+            let cancel = session.cancel.clone();
+            let manager = Arc::downgrade(&manager);
             let stream = body.into_data_stream().map(move |chunk| {
-                if !session.cancel.is_cancelled() {
+                if let Some(manager) = manager.upgrade().filter(|_| !cancel.is_cancelled()) {
                     match &chunk {
                         Ok(bytes) if !received && !bytes.is_empty() => {
                             received = true;
@@ -1310,7 +1318,7 @@ async fn proxy_upstream(
             .unwrap());
     }
     if !buffered {
-        let mut response = Response::builder().status(status);
+        let mut response = Response::builder().status(status).extension(final_url);
         for k in [
             "content-type",
             "content-length",

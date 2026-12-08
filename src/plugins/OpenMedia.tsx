@@ -4,7 +4,7 @@ import { BrowseFrame, Notice } from "./BrowsePages";
 import { cancelTorrentSelection, pluginCommand, pluginError, releaseMedia, type PreparedMedia, type TorrentFileSelection } from "./client";
 import PluginPlayer from "./PluginPlayer";
 import TorrentFiles from "./TorrentFiles";
-import { SaveOffline } from "./DownloadsPage";
+import SaveOffline from "./SaveOffline";
 
 export default function OpenMedia({ active, onBack }: { active: boolean; onBack: () => void }) {
   const [address, setAddress] = useState("");

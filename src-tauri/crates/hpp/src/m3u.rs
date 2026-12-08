@@ -2,7 +2,7 @@ use crate::{model, PluginError, Result};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, sync::LazyLock};
+use std::{collections::{HashMap, HashSet}, sync::LazyLock};
 use url::Url;
 
 pub(crate) const KIND: &str = "m3u";
@@ -29,6 +29,18 @@ pub(crate) struct Playlist {
 
 fn trim(text: &str) -> &str {
     text.trim_start_matches(|ch: char| ch == '\u{feff}' || ch.is_whitespace())
+}
+
+#[cfg(test)]
+#[test]
+fn duplicate_epg_ids_keep_distinct_channel_identities_when_reordered() {
+    let first = "#EXTINF:-1 tvg-id=\"shared\" group-title=\"News\",One\nhttps://example.com/one.m3u8";
+    let second = "#EXTINF:-1 tvg-id=\"shared\" group-title=\"Sports\",Two\nhttps://example.com/two.m3u8";
+    let one = parse(&format!("#EXTM3U\n{first}\n{second}"), "").unwrap();
+    let two = parse(&format!("#EXTM3U\n{second}\n{first}"), "").unwrap();
+    assert_ne!(one.channels[0].id, one.channels[1].id);
+    assert_eq!(one.channels[0].id, two.channels[1].id);
+    assert_eq!(one.channels[1].id, two.channels[0].id);
 }
 
 pub(crate) fn is_playlist(text: &str) -> bool {
@@ -79,7 +91,7 @@ pub(crate) fn parse(text: &str, base: &str) -> Result<Playlist> {
     }
     let base = Url::parse(base).ok().filter(|url| matches!(url.scheme(), "https" | "http"));
     let mut channels = Vec::new();
-    let mut used_ids = HashSet::new();
+    let mut epg_ids = HashMap::new();
     let mut pending = None;
     let mut skipped = 0;
     let mut records = 0;
@@ -106,27 +118,35 @@ pub(crate) fn parse(text: &str, base: &str) -> Result<Playlist> {
                 continue;
             };
             let group = attribute(attrs, "group-title").unwrap_or("其他");
-            let id = attribute(attrs, "tvg-id")
-                .filter(|id| id.len() <= 256 && !id.chars().any(char::is_control))
-                .map(str::to_owned)
-                .unwrap_or_else(|| identity(&format!("{group}\0{title}")));
-            if !used_ids.insert(id.clone()) {
-                return Err(PluginError::invalid(format!("M3U 列表包含重复的频道 ID：{id}")));
+            let epg_id = attribute(attrs, "tvg-id")
+                .filter(|id| id.len() <= 256 && !id.chars().any(char::is_control));
+            if let Some(id) = epg_id {
+                *epg_ids.entry(id).or_insert(0) += 1;
             }
-            channels.push(Channel {
-                id,
+            channels.push((epg_id, Channel {
+                id: identity(&format!("{group}\0{title}")),
                 group_id: identity(group),
                 group_name: group.chars().take(200).collect(),
                 name: title.chars().take(200).collect(),
                 format: if url.path().to_ascii_lowercase().ends_with(".m3u8") { "hls" } else { "progressive" },
                 url: url.into(),
                 logo: attribute(attrs, "tvg-logo").and_then(|raw| address(base.as_ref(), raw)).map(String::from),
-            });
+            }));
         }
     }
     if channels.is_empty() {
         return Err(PluginError::invalid("M3U 中没有可用的 HTTP(S) 频道"));
     }
+    let mut used_ids = HashSet::new();
+    let channels = channels.into_iter().map(|(epg_id, mut channel)| {
+        if let Some(id) = epg_id.filter(|id| epg_ids[id] == 1) {
+            channel.id = id.to_owned();
+        }
+        if !used_ids.insert(channel.id.clone()) {
+            return Err(PluginError::invalid(format!("M3U 列表包含重复的频道：{}", channel.name)));
+        }
+        Ok(channel)
+    }).collect::<Result<Vec<_>>>()?;
     Ok(Playlist { channels, skipped: skipped + usize::from(pending.is_some()) })
 }
 

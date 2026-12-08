@@ -26,4 +26,3 @@ export function backgroundStamp(): number {
   latestStamp = Math.max(latestStamp + 1, Math.round((performance.timeOrigin + performance.now()) * 1000));
   return latestStamp;
 }
-

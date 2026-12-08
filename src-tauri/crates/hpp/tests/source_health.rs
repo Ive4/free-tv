@@ -117,6 +117,26 @@ async fn diagnosis_reports_first_failing_stage() {
 }
 
 #[tokio::test]
+async fn dash_diagnosis_checks_media_after_the_manifest() {
+    let (base, server) = serve(Router::new()
+        .route("/manifest.mpd", get(|| async {
+            r#"<MPD type="static" mediaPresentationDuration="PT4S"><Period><AdaptationSet mimeType="video/mp4"><Representation id="one" bandwidth="1"><SegmentList><Initialization sourceURL="init.mp4"/><SegmentURL media="missing.m4s"/></SegmentList></Representation></AdaptationSet></Period></MPD>"#
+        }))
+        .route("/init.mp4", get(mp4_prefix))
+        .route("/missing.m4s", get(|| async {StatusCode::FORBIDDEN}))).await;
+    let directory = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(directory.path().into(), Some(false)).unwrap());
+    let code = source("dash-diagnosis", r#"return {items:[{id:"one",title:"影片",type:"movie"}]};"#)
+        .replace("https://media.example/item.mp4", &format!("{base}/manifest.mpd"))
+        .replace(r#"format:"progressive""#, r#"format:"dash""#);
+    manager.import_code(code, None, false).await.unwrap();
+    let result = check(&manager, "dash-diagnosis").await;
+    assert_eq!(result["check"]["state"], "review");
+    assert_eq!(result["check"]["diagnosis"]["steps"][2], json!({"stage":"media","status":"failed","message":"请求返回 HTTP 403"}));
+    server.abort();
+}
+
+#[tokio::test]
 async fn source_detection_timeout_is_configurable_and_requests_review() {
     let (origin, server) = serve(Router::new().route("/clip.mp4", get(mp4_prefix))).await;
     let directory = tempfile::tempdir().unwrap();

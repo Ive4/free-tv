@@ -123,6 +123,7 @@ async fn torrent_download_survives_player_release() {
     download_state(&after, id, |item| item["state"] == "complete").await;
     full.close();
     let offline = download_op(&after, "download.open", json!({"id":id})).await;
+    assert_eq!(offline["playback"]["local"]["id"], media.playback["local"]["id"]);
     let played = reqwest::Client::builder()
         .no_proxy()
         .build()

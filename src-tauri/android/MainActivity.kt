@@ -50,14 +50,14 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  override fun onResume() {
-    super.onResume()
-    BackgroundPlayback.enterForeground()
+  override fun onStart() {
+    super.onStart()
+    if (!television) BackgroundPlayback.enterForeground(this)
   }
 
-  override fun onPause() {
+  override fun onStop() {
     if (!television) BackgroundPlayback.leaveForeground(this)
-    super.onPause()
+    super.onStop()
   }
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {

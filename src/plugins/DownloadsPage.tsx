@@ -24,27 +24,6 @@ function formatSize(bytes: number) {
   return bytes >= 1024 * 1024 ? (bytes / (1024 * 1024)).toFixed(1) + " MB" : Math.round(bytes / 1024) + " KB";
 }
 
-export function SaveOffline({ media, title }: { media: PreparedMedia; title?: string }) {
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  async function save() {
-    setBusy(true);
-    setMessage("");
-    try {
-      const item = await pluginCommand<DownloadItem>("download.add", { sessionId: media.sessionId, version: media.version, title });
-      setMessage(item.state === "complete" ? "已保存，可在离线下载中观看。" : "已加入离线下载。");
-    } catch (cause) {
-      setMessage(pluginError(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <div>
-    <button disabled={busy} onClick={() => void save()}>保存离线</button>
-    {message && <p role="status">{message}</p>}
-  </div>;
-}
-
 export default function DownloadsPage({ active, onBack }: { active: boolean; onBack: () => void }) {
   const request = usePluginRequests();
   const [items, setItems] = useState<DownloadItem[]>([]);
@@ -82,7 +61,8 @@ export default function DownloadsPage({ active, onBack }: { active: boolean; onB
         const media = await request<PreparedMedia>("download.open", { id: item.id });
         if (current.current) releaseMedia(current.current.sessionId);
         current.current = media;
-        const saved = Number(localStorage.getItem("freetv.media.progress.download:" + item.id));
+        const saved = Number(localStorage.getItem("freetv.media.progress." + media.playback.local!.id)
+          ?? localStorage.getItem("freetv.media.progress.download:" + item.id));
         lastSave.current = 0;
         setPlaying({ media, position: Number.isFinite(saved) && saved > 0 ? saved : 0 });
       } else {

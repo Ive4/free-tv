@@ -9,7 +9,6 @@ import TorrentFiles from "./TorrentFiles";
 import { initialPlaybackSelection, rememberPlaybackSelection, type PlaybackSelection } from "./playbackSelection";
 import { usePluginRequests } from "./usePluginRequests";
 import PluginPlayer from "./PluginPlayer";
-import { SaveOffline } from "./DownloadsPage";
 import type { FeedPresentation } from "../components/Feed";
 import { useAssetUrls } from "./MediaCards";
 import type { Episode, MediaDetail, MediaItem, Page } from "./protocol";
@@ -338,12 +337,16 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     } catch (e) {
       if (n !== sequence.current) return;
       const code = typeof e === "object" && e && "code" in e ? e.code : null;
-      const choice = (e as { playbackChoices?: PreparedMedia["choices"] })?.playbackChoices;
-      failHandoff(code === "AUTH_REQUIRED" || code === "AUTH_EXPIRED" ? "loginRequired"
-        : choice?.resolverRoute ? "resolverRequired" : "playbackFailed");
+      const available = (e as { playbackChoices?: PreparedMedia["choices"] } | null)?.playbackChoices;
+      const selected = available?.resolver ?? available?.source;
+      const waitingForTorrent = code === "INTERACTION_REQUIRED" && (available?.torrentFiles
+        || selected?.streams[selected.streamIndex]?.kind === "torrent");
+      if (!waitingForTorrent) {
+        failHandoff(code === "AUTH_REQUIRED" || code === "AUTH_EXPIRED" ? "loginRequired"
+          : available?.resolverRoute ? "resolverRequired" : "playbackFailed");
+      }
       setEpisode(current.current?.ep || ep); setError(pluginError(e));
       setDiagnosisId((e as { diagnosisId?: string } | null)?.diagnosisId);
-      const available = (e as { playbackChoices?: PreparedMedia["choices"] })?.playbackChoices;
       if (available) {
         setChoices(available);
         pendingTorrent.current = available.torrentFiles?.requestId ?? null;
@@ -682,7 +685,6 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     {choices.resolver && <PlaybackOptions stage="解析器" choices={choices.resolver} disabled={busy} onServer={serverId=>selectPlayback({resolverServers:{...selection.current.resolverServers,[choices.resolver!.pluginId]:serverId},resolverStreamIndex:0})} onStream={resolverStreamIndex=>selectPlayback({resolverStreamIndex}, choices.resolver?.streams[resolverStreamIndex]?.kind)}/>}</>}
     <button disabled={busy||!active} onClick={refresh}>刷新播放</button><button disabled={busy||!active} onClick={()=>selectPlayback({serverId:undefined,resolverId:undefined,streamIndex:0,resolverStreamIndex:0,resolverServers:{}})}>使用默认播放选择</button>
     <button disabled={busy||!detail} onClick={openSourceSwitcher}>换源</button>
-    {media?.playback.downloadable && <SaveOffline key={media.sessionId} media={media} title={item?.title}/>}
     {current.current && <button disabled={busy || !active} onClick={() => {
       const playing = current.current!;
       void play(playing.ep, "play", playing.playlistId, selection.current, {
@@ -719,6 +721,10 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     {active && choices?.torrentFiles && <div className="absolute inset-x-4 top-4 z-50">
       <TorrentFiles files={choices.torrentFiles.files} busy={busy} onChoose={chooseTorrent} onCancel={() => {
         discardTorrent();
+        if (handoff && handoffOutcome.current === "pending") {
+          handoffOutcome.current = "failed";
+          reportHandoff?.(handoff.key, { kind: "cancel", reason: "cancelled" });
+        }
         setChoices({ ...choices, torrentFiles: undefined });
         setError("");
       }}/>

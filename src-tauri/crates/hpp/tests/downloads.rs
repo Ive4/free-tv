@@ -213,6 +213,15 @@ async fn download_queue_restarts_without_duplicate_jobs() {
 
 #[tokio::test]
 async fn download_restarts_after_entity_change() {
+    verify_entity_change("\"new\"").await;
+}
+
+#[tokio::test]
+async fn same_etag_cannot_join_bytes_from_different_urls() {
+    verify_entity_change("\"old\"").await;
+}
+
+async fn verify_entity_change(new_tag: &'static str) {
     const LENGTH: usize = 64 * 1024;
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -243,7 +252,7 @@ async fn download_restarts_after_entity_change() {
             )
             .route(
                 "/new.mp4",
-                get(|request: Request| async move {
+                get(move |request: Request| async move {
                     let range = request.headers()["range"]
                         .to_str()
                         .unwrap()
@@ -253,7 +262,7 @@ async fn download_restarts_after_entity_change() {
                     let content_range = format!("bytes {offset}-65535/65536");
                     (
                         StatusCode::PARTIAL_CONTENT,
-                        [("content-range", content_range), ("etag", "\"new\"".into())],
+                        [("content-range", content_range), ("etag", new_tag.to_owned())],
                         vec![2u8; LENGTH - offset],
                     )
                         .into_response()
@@ -326,6 +335,9 @@ async fn offline_package_requires_every_resource() {
                 }))
                 .route("/init.mp4", get(|| async { ([("content-type", "video/mp4")], vec![3u8; 128]) }))
                 .route("/caption.vtt", get(|| async { ([("content-type", "text/vtt")], "WEBVTT\n\n00:00.000 --> 00:01.000\nOffline\n") }))
+                .route("/selected.vtt", get(|| async { ([("content-type", "text/vtt")], "WEBVTT\n\n00:00.000 --> 00:01.000\nSelected\n") }))
+                .route("/selected.wav", get(|| async { ([("content-type", "audio/wav")], vec![5u8; 64]) }))
+                .route("/default.wav", get(|| async { ([("content-type", "audio/wav")], vec![6u8; 64]) }))
                 .route("/part.m4s", get(segment))
                 .route("/part-1.m4s", get(segment))
                 .with_state(ready);
@@ -338,7 +350,9 @@ async fn offline_package_requires_every_resource() {
         export default ()=>({media:{
           getDetail({id}){return {id,title:id,playlists:[{id:"main",episodes:[]}]};},
           resolvePlayback({episodeId}){return {streams:[{url:"__BASE__/single."+(episodeId==="hls"?"m3u8":"mpd"),format:episodeId}],
-            ...(episodeId==="hls" ? {subtitles:[{url:"__BASE__/caption.vtt",format:"vtt",default:true}]} : {})};}
+            subtitles:[{url:"__BASE__/caption.vtt",format:"vtt",default:true},{url:"__BASE__/selected.vtt",format:"vtt",label:"Selected"}],
+            audioTracks:[{id:"default",url:"__BASE__/default.wav",format:"progressive",default:true},
+                         {id:"selected",url:"__BASE__/selected.wav",format:"progressive",label:"Selected"}]};}
         }});
     "#.replace("__BASE__", &base);
     host.import_code(source, None, false).await.unwrap();
@@ -358,7 +372,9 @@ async fn offline_package_requires_every_resource() {
         let task = dispatch(
             &host,
             "download.add",
-            json!({"sessionId":media["sessionId"],"version":0}),
+            json!({"sessionId":media["sessionId"],"version":0,"trackSelection":{
+                "subtitle":media["playback"]["subtitles"][1]["id"],"audio":media["playback"]["audioTracks"][1]["id"]
+            }}),
         )
         .await
         .unwrap();
@@ -398,21 +414,16 @@ async fn offline_package_requires_every_resource() {
         assert!(!manifest.contains(&base));
         if format == "hls" {
             assert!(manifest.contains("#EXT-X-ENDLIST"));
-            let subtitle = saved["playback"]["subtitles"][0]["url"].as_str().unwrap();
-            assert!(client
-                .get(subtitle)
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .text()
-                .await
-                .unwrap()
-                .contains("Offline"));
         } else {
             assert!(manifest.contains("SegmentList"));
         }
+        let subtitle = &saved["playback"]["subtitles"][0];
+        let audio = &saved["playback"]["audioTracks"][0];
+        assert_eq!(subtitle["default"], true);
+        assert_eq!(audio["default"], true);
+        assert_eq!(audio["id"], "fixture.archived:selected");
+        assert!(client.get(subtitle["url"].as_str().unwrap()).send().await.unwrap().text().await.unwrap().contains("Selected"));
+        assert_eq!(client.get(audio["url"].as_str().unwrap()).send().await.unwrap().bytes().await.unwrap().as_ref(), &[5; 64]);
         for (slot, byte) in [(1, 3), (2, 4)] {
             let part = client
                 .get(root.join(&slot.to_string()).unwrap())

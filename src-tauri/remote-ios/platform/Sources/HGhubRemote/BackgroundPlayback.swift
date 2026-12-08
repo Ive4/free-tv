@@ -51,10 +51,10 @@ final class BackgroundPlayback {
 
     init() {
         let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: UIApplication.willResignActiveNotification,
-                                              object: nil, queue: .main) { [weak self] _ in self?.begin() })
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification,
                                               object: nil, queue: .main) { [weak self] _ in self?.begin() })
+        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                              object: nil, queue: .main) { [weak self] _ in self?.returnToForeground() })
     }
 
     deinit {
@@ -67,7 +67,7 @@ final class BackgroundPlayback {
         guard input.stamp >= latestStamp else { return }
         latestStamp = input.stamp
         pending = input
-        if input.activate && UIApplication.shared.applicationState != .active { begin() }
+        if input.activate && UIApplication.shared.applicationState == .background { begin() }
     }
 
     private func begin() {
@@ -164,6 +164,13 @@ final class BackgroundPlayback {
     private func failed(_ key: BackgroundPlaybackKey) {
         guard let current = active, current.matches(key) else { return }
         terminal = (current, result(current, stopped: false, error: "后台播放读取媒体失败"))
+        pending = nil
+        stopPlayer()
+    }
+
+    private func returnToForeground() {
+        guard let current = active else { return }
+        terminal = (current, result(current, stopped: false, error: nil))
         pending = nil
         stopPlayer()
     }

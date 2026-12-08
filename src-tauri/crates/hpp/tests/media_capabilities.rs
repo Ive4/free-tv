@@ -144,11 +144,15 @@ async fn media_snapshot_registration_reload_and_all_playback_calls_agree() {
 async fn media_capability_ipc_rejects_unknown_or_invalid_claims() {
     let dir = tempfile::tempdir().unwrap();
     let manager = Arc::new(PluginManager::open(dir.path().into()).unwrap());
+    assert_eq!(
+        configure(&manager, json!({"codecs":["h264"],"formats":["dash"]})).await["changed"],
+        true,
+    );
     for value in [
         json!(null),
         json!({"codecs":"h264","formats":[]}),
         json!({"codecs":["vp9"],"formats":["hls"]}),
-        json!({"codecs":["h264"],"formats":["dash"]}),
+        json!({"codecs":["h264"],"formats":["webm"]}),
         json!({"codecs":["h264","h264"],"formats":["hls"]}),
         json!({"codecs":[],"formats":["hls","hls"]}),
         json!({"codecs":["h264"],"formats":[]}),

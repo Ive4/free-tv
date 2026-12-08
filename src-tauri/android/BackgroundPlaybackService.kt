@@ -57,7 +57,14 @@ internal object BackgroundPlayback {
     if (args.activate && !foreground) activate(context)
   }
 
-  fun enterForeground() { foreground = true }
+  fun enterForeground(context: Context) {
+    foreground = true
+    service?.stopPlayback(false, null)
+    if (starting != null) {
+      starting = null
+      context.stopService(Intent(context, BackgroundPlaybackService::class.java))
+    }
+  }
 
   fun leaveForeground(context: Context) {
     foreground = false
@@ -66,7 +73,7 @@ internal object BackgroundPlayback {
 
   private fun activate(context: Context) {
     val args = prepared ?: return
-    if (args.paused || service?.matches(args.sessionId, args.version) == true ||
+    if (!args.activate || args.paused || service?.matches(args.sessionId, args.version) == true ||
       starting?.matches(args.sessionId, args.version) == true) return
     starting = args
     try {
@@ -81,7 +88,7 @@ internal object BackgroundPlayback {
     val input = starting
     starting = null
     val latest = prepared ?: return null
-    return input?.takeIf { !foreground && latest.matches(it.sessionId, it.version) && !latest.paused }
+    return input?.takeIf { !foreground && latest.activate && latest.matches(it.sessionId, it.version) && !latest.paused }
       ?.let { latest }
   }
 
@@ -186,7 +193,7 @@ class BackgroundPlaybackService : MediaSessionService() {
     return snapshot
   }
 
-  private fun stopPlayback(stopped: Boolean, error: String?) {
+  internal fun stopPlayback(stopped: Boolean, error: String?) {
     val args = playing ?: return
     BackgroundPlayback.remember(args, result(args, stopped, error))
     playing = null

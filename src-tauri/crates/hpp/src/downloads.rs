@@ -1,6 +1,6 @@
 //! Downloads own their resources independently of the player.
 use crate::{
-    media::{ArchiveFile, DownloadMedia, DownloadSource},
+    media::{ArchiveFile, DownloadMedia, DownloadSource, DownloadTrackSelection},
     store::atomic_write,
     PluginError, PluginManager, Result,
 };
@@ -47,6 +47,10 @@ struct Job {
     source: DownloadSource,
     name: String,
     etag: Option<String>,
+    #[serde(default)]
+    checkpoint_uri: Option<String>,
+    #[serde(default)]
+    track_selection: Option<DownloadTrackSelection>,
     #[serde(default)]
     archive: Option<Vec<ArchiveFile>>,
     #[serde(default)]
@@ -256,6 +260,7 @@ impl Downloads {
                     host.restore_download_media(
                         &job.source,
                         &downloads.torrent_metadata(id),
+                        job.track_selection.as_ref(),
                         cancel.clone(),
                     )
                     .await?
@@ -284,6 +289,7 @@ impl Downloads {
                         .restore_download_media(
                             &job.source,
                             &downloads.torrent_metadata(id),
+                            job.track_selection.as_ref(),
                             cancel.clone(),
                         )
                         .await?;
@@ -333,13 +339,19 @@ impl Downloads {
                 .as_u64()
                 .ok_or_else(|| PluginError::invalid("缺少媒体版本"))?;
             let cancel = CancellationToken::new();
-            let media = host.download_media(session, version, cancel.clone())?;
+            let track_selection: Option<DownloadTrackSelection> = serde_json::from_value(p["trackSelection"].clone())
+                .map_err(|_| PluginError::invalid("离线音轨选择无效"))?;
+            let media = host.download_media(session, version, track_selection.as_ref(), cancel.clone())?;
             let source_key = match &media.source {
                 DownloadSource::File { identity, .. }
                 | DownloadSource::Torrent { identity, .. } => identity.clone(),
                 source => serde_json::to_string(source).unwrap(),
             };
-            let id = crate::disk_cache::digest(&format!("{}:{source_key}", media.format));
+            let mut job_key = format!("{}:{source_key}", media.format);
+            if let Some(selection) = &track_selection {
+                job_key.push_str(&serde_json::to_string(selection).unwrap());
+            }
+            let id = crate::disk_cache::digest(&job_key);
             let mut tasks = downloads.tasks.lock().await;
             if matches!(&media.source, DownloadSource::File { .. })
                 && !downloads
@@ -376,6 +388,8 @@ impl Downloads {
                 source: media.source.clone(),
                 name: media.name.clone(),
                 etag: None,
+                checkpoint_uri: None,
+                track_selection,
                 archive: None,
                 tracks: Value::Null,
             };
@@ -451,8 +465,12 @@ impl Downloads {
                 if length != job.item.bytes {
                     return Err(PluginError::invalid("下载文件不完整"));
                 }
+                let playback_id = match &job.source {
+                    DownloadSource::Torrent { identity, .. } | DownloadSource::File { identity, .. } => identity.clone(),
+                    _ => format!("download:{id}"),
+                };
                 json!(
-                    host.open_download_file(id, &job.item.title, &job.name, file, length)
+                    host.open_download_file(&playback_id, &job.item.title, &job.name, file, length)
                         .await?
                 )
             }

@@ -22,6 +22,7 @@ import { registerRemotePlayback, type PlaybackHandler, type RemoteEpisode, type 
 import { useVerticalSwipe } from './useVerticalSwipe';
 import type { PreparedMedia } from "../plugins/client";
 import { PlaybackDiagnosisView } from "../plugins/PlaybackDiagnosisView";
+import SaveOffline from "../plugins/SaveOffline";
 import { IMore, IHeart, IHeartF, IPip, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
 
 export type PlayerPanel = "detail" | "episodes" | "comments" | "playback";
@@ -465,6 +466,9 @@ const isTouch = isMobile && !isTv;
       </select>
       {audioTrack && audioLoadingUrl === audioTrack.url && <span role="status">音轨加载中…</span>}
     </label>}
+    {panel === "playback" && media?.playback.downloadable && <SaveOffline key={playKey}
+      media={media} title={title} trackSelection={media.format === "progressive" || !(subtitles?.length || audioTracks?.length)
+        ? undefined : { subtitle: subtitles?.[subtitle]?.id ?? null, audio: audioTrack?.id ?? null }}/>}
   </div></>;
   /* —— 双指捏合缩放 & 平移（Pinch-to-Zoom & Pan） —— */
   const cancelSingleGesture = () => {

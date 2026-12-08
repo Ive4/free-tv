@@ -84,4 +84,4 @@ Rust、Tokio、Torrent Player 引擎、HPP 媒体会话、Android Media3、iOS A
 - [ ] 重跑播放状态、`pnpm build`。按设备面板流程在 Android 和 iOS 实际锁屏及切换应用，检查系统暂停、停止与恢复，验证 Android TV 播放器释放正常。模拟器用绑定的 `agent-device` 操作，最终证据按实际平台记录。
 - [x] 提交 `feat(playback): continue supported media in the background`。
 
-播放状态专项通过，包含迟到快照与当前分集身份校验。原生接管复用现有平台插件。设备面板未返回可操作的 Android 设备，本机缺少 Xcode，锁屏、系统控件与设备恢复仍待验收。
+播放状态专项通过，包含迟到快照与当前分集身份校验。原生接管复用现有平台插件。Android 以 Activity 停止可见且页面交接为条件，iOS 以实际进入后台为条件。原生播放器在回到前台时交出位置和状态。锁屏、系统控件与设备恢复仍待验收。
