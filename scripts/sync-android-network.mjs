@@ -46,6 +46,11 @@ if (existsSync(manifest)) {
   xml = xml.replace(/\s*<intent><action android:name="android\.speech\.RecognitionService" \/><\/intent>/, "");
   xml = xml.replace(/\s*<queries>\s*<\/queries>/, "");
   const gradlePath = join(main, "../../build.gradle.kts");
+  const rootGradlePath = join(main, "../../../build.gradle.kts");
+  const rootGradle = readFileSync(rootGradlePath, "utf8");
+  const kotlin = rootGradle.replace("org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.25",
+    "org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.10");
+  if (kotlin !== rootGradle) writeFileSync(rootGradlePath, kotlin);
   const gradle = readFileSync(gradlePath, "utf8");
   const scanner = 'implementation("com.journeyapps:zxing-android-embedded:4.3.0")';
   const speech = 'implementation(files("libs/sherpa-onnx.aar"))';
