@@ -17,6 +17,7 @@ import { testPluginExtraContent } from "./test-plugin-extra-content.mjs";
 import { testPluginFeed } from "./test-plugin-feed.mjs";
 import { testPluginSourceSwitch } from "./test-plugin-source-switch.mjs";
 import { testPluginBrowsing } from "./test-plugin-browsing.mjs";
+import { testPluginAggregateSearch } from "./test-plugin-aggregate-search.mjs";
 import { testResolverPreferences } from "./test-plugin-resolver-preferences.mjs";
 import { testWatchExperience } from "./test-watch-experience.mjs";
 import { testFrontend } from "./test-frontend.mjs";
@@ -34,6 +35,8 @@ const data = await mkdtemp(join(tmpdir(), "hghub-hpp-"));
 const report = { platform: process.platform, transport: "Windows Rust QuickJS host; Chromium browser; stdio replaces Tauri IPC only", passed: [], external: [] };
 let host, browser, page, vite, server;
 try {
+  // The host checks the cache migration marker before creating plugin state.
+  await mkdir(join(data, ".cache"));
   const pending = new Map(); let serial = 0;
   let readyResolve, readyReject;
   const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
@@ -805,6 +808,9 @@ export default class extends Extension {
     await testPluginSync({ page, dispatch, root, report });
   } else if (process.argv.includes("--browsing")) {
     await testPluginBrowsing({ page, dispatch, root, output, report, rail: page.getByRole("navigation", {name:"主导航"}) });
+  } else if (process.argv.includes("--aggregate-search")) {
+    await testPluginAggregateSearch({ browser, connectPage, dispatch, root, ui, base, report });
+    assert.deepEqual(errors, []);
   } else if (process.argv.some(arg => ['--social','--extra','--feed','--switch','--resolvers'].includes(arg))) {
     const suites = {'--social':testPluginSocial,'--extra':testPluginExtraContent,'--feed':testPluginFeed,'--switch':testPluginSourceSwitch,'--resolvers':testResolverPreferences};
     for (const [flag, suite] of Object.entries(suites)) if (process.argv.includes(flag)) await suite({page,dispatch,root,base,output,report,rail:page.getByRole('navigation',{name:'主导航'})});

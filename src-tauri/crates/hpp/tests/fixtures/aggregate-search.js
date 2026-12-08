@@ -1,0 +1,50 @@
+const index = "__SOURCE_INDEX__";
+const base = "__BASE_URL__";
+export const meta = {
+  id: "fixture.aggregate-" + index,
+  name: "聚合片源 " + index,
+  version: "1.0.0",
+  protocol: 1,
+  allowInsecureHttp: true,
+};
+
+function item(id) {
+  return { id, title: id, type: "movie" };
+}
+
+export default function (hg) {
+  return {
+    search: {
+      async search({ query, cursor }) {
+        if (query === "混合查询" && index === "00") {
+          await new Promise(resolve => setTimeout(resolve, 120));
+        }
+        if (query === "全空查询" || (query === "混合查询" && index === "02")) {
+          return { items: [], next: null };
+        }
+        if (query === "全失败查询" || (query === "混合查询" && index === "03")) {
+          if (index !== "03" || !await hg.storage.get("failed:" + query)) {
+            await hg.storage.set("failed:" + query, true);
+            throw new hg.PluginError("UPSTREAM_ERROR", "虚构聚合搜索失败");
+          }
+        }
+        const first = item(`${query} · ${index}`);
+        if (cursor === "opaque:next") {
+          return { items: [first, item(`${first.id} · 下一页`)], next: cursor };
+        }
+        return {
+          items: [first],
+          next: index === "01" && (query === "混合查询" || query === "分栏分页") ? "opaque:next" : null,
+        };
+      },
+    },
+    media: {
+      getDetail({ id }) {
+        return { ...item(id), playlists: [{ id: "main", episodes: [{ id: "movie", index: 1 }] }] };
+      },
+      resolvePlayback() {
+        return { streams: [{ url: base + "/clip.mp4", format: "progressive", headers: { "X-Fixture-Token": "local-fixture" } }] };
+      },
+    },
+  };
+}
