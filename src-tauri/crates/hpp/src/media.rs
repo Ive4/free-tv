@@ -64,6 +64,7 @@ struct Session {
     providers: BTreeMap<String, (Arc<Network>, String)>,
     cancel: CancellationToken,
     resources: Mutex<Vec<Resource>>,
+    torrent: Option<torrent::TorrentMedia>,
     expires_at: Option<u64>,
     cache: preload::Cache,
     egress: Mutex<BTreeMap<(String, String), network::Egress>>,
@@ -312,6 +313,41 @@ fn matches(pattern: &str, value: &str) -> bool {
     }
 }
 impl PluginManager {
+    pub async fn register_torrent_file(
+        self: &Arc<Self>,
+        transfer: torrent::TorrentTransfer,
+        file_index: u32,
+    ) -> Result<PreparedMedia> {
+        let file = transfer.files().into_iter().find(|file| file.index == file_index)
+            .ok_or_else(|| PluginError::new("NOT_FOUND", "所选文件不能在播放器打开"))?;
+        let base = MediaSessions::start(self).await?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let prepared = PreparedMedia {
+            version: 0,
+            session_id: id.clone(),
+            url: format!("{base}/hpp/{id}/0?v=0"),
+            format: "progressive".into(),
+            provider_id: "freetv.local".into(),
+            playback: json!({"streams": [{"format": "progressive"}]}),
+            choices: json!({}),
+        };
+        let session = Session {
+            version: 0,
+            refresh_input: None,
+            prepared: Mutex::new(Some(prepared.clone())),
+            playback: AtomicBool::new(true),
+            providers: BTreeMap::new(),
+            cancel: CancellationToken::new(),
+            resources: Mutex::new(Vec::new()),
+            torrent: Some(torrent::TorrentMedia { transfer, file }),
+            expires_at: None,
+            cache: preload::Cache::default(),
+            egress: Mutex::new(BTreeMap::new()),
+        };
+        self.sessions.sessions.lock().unwrap().insert(id, Arc::new(session));
+        Ok(prepared)
+    }
+
     pub async fn prepare_assets(
         self: &Arc<Self>,
         plugin_id: &str,
@@ -339,6 +375,7 @@ impl PluginManager {
                 providers: BTreeMap::from([(plugin_id.into(), (network, revision))]),
                 cancel: CancellationToken::new(),
                 resources: Mutex::new(vec![]),
+                torrent: None,
                 expires_at: None,
                 egress: Default::default(),
                 cache: Default::default(),
@@ -671,6 +708,7 @@ impl PluginManager {
             providers,
             cancel: CancellationToken::new(),
             resources: Mutex::new(vec![]),
+            torrent: None,
             expires_at: playback["expiresAt"].as_u64(),
             egress: Default::default(),
             cache: Default::default(),
@@ -825,6 +863,16 @@ async fn serve_resource(
                 "AUTH_EXPIRED",
                 "播放地址已过期，请刷新播放",
             ));
+        }
+        if let Some(media) = &session.torrent {
+            if index != 0 {
+                return Err(PluginError::new("NOT_FOUND", "媒体资源不存在"));
+            }
+            let permit = tokio::select! {
+                _ = session.cancel.cancelled() => return Err(PluginError::cancelled()),
+                value = MEDIA_TRANSFERS.clone().acquire_owned() => value.map_err(|_| PluginError::cancelled())?,
+            };
+            return Ok(media.response(method, &headers, session.cancel.clone(), permit));
         }
         let resource = session
             .resources

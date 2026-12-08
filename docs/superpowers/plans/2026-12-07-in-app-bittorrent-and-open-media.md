@@ -54,11 +54,11 @@ Torrent Player `engine-rs`、Rust、Tokio、Tauri 文件选择、React、HPP、�
 
 **接口。** `register_torrent_file(transfer: TorrentTransfer, file_index: u32) -> Result<PreparedMedia>` 注册提供方、所选文件和可取消能力。本地会话向播放器提供普通视频的数据响应。每个读取者独立取消，`TorrentTransfer` 的最后一个活跃消费者决定播放临时任务何时关闭。
 
-- [ ] 写 `torrent_file_serves_head_and_byte_ranges`、`seek_cancels_only_the_old_reader`。验证 HEAD 可在只有元数据时返回总大小；请求文件最后一个字节得到 206，超出文件得到 416。当首个读取卡在未下载分片时，取消它并请求尾部，同时保留另一个正常读取者。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test torrent_playback`，确认新增用例因尚无会话传输失败。
-- [ ] 将所选媒体字节放在 FreeTV 的回环会话中，用可取消的阻塞任务封装 `Reader`。只有已校验的字节进入响应。释放、拖动与已保存任务共享时按消费者引用关闭读请求。HEAD 不打开正文读取者。
-- [ ] 重跑 `torrent_playback` 和 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test transport`。完整文件读取、范围读取、取消和旧 HTTP 代理均须通过。
-- [ ] 提交 `feat(playback): stream verified torrent files through media sessions`。
+- [x] 写 `torrent_file_serves_head_and_byte_ranges`、`seek_cancels_only_the_old_reader`。验证 HEAD 可在只有元数据时返回总大小；请求文件最后一个字节得到 206，超出文件得到 416。当首个读取卡在未下载分片时，取消它并请求尾部，同时保留另一个正常读取者。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test torrent_playback`，确认新增用例因尚无会话传输失败。
+- [x] 将所选媒体字节放在 FreeTV 的回环会话中，用可取消的阻塞任务封装 `Reader`。只有已校验的字节进入响应。释放、拖动与已保存任务共享时按消费者引用关闭读请求。HEAD 不打开正文读取者。
+- [x] 重跑 `torrent_playback` 和 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test transport`。完整文件读取、范围读取、取消和旧 HTTP 代理均须通过。
+- [x] 提交 `feat(playback): stream verified torrent files through media sessions`。
 
 ## Task 3 · 接通 HPP、Miru 与点播选流
 

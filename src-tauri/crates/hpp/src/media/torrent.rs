@@ -509,3 +509,114 @@ fn webseed_client(strict: bool) -> Result<reqwest::Client> {
         .build()
         .map_err(|_| PluginError::internal("无法初始化 BT HTTP 客户端"))
 }
+
+pub(super) struct TorrentMedia {
+    pub transfer: TorrentTransfer,
+    pub file: TorrentFile,
+}
+
+impl TorrentMedia {
+    pub fn response(
+        &self,
+        method: axum::http::Method,
+        headers: &axum::http::HeaderMap,
+        cancel: CancellationToken,
+        permit: OwnedSemaphorePermit,
+    ) -> axum::http::Response<axum::body::Body> {
+        use axum::{
+            body::Body,
+            http::{Response, StatusCode},
+        };
+        let length = self.file.length;
+        let Some((start, end, partial)) = range(headers, length) else {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header("accept-ranges", "bytes")
+                .header("content-range", format!("bytes */{length}"))
+                .body(Body::empty())
+                .unwrap();
+        };
+        let mut response = Response::builder()
+            .status(if partial {
+                StatusCode::PARTIAL_CONTENT
+            } else {
+                StatusCode::OK
+            })
+            .header("accept-ranges", "bytes")
+            .header("content-length", end - start + 1)
+            .header("content-type", content_type(&self.file.name));
+        if partial {
+            response = response.header("content-range", format!("bytes {start}-{end}/{length}"));
+        }
+        let body = if method == axum::http::Method::HEAD {
+            Body::empty()
+        } else {
+            let file_index = self.file.index;
+            let reader = self.transfer.clone();
+            let chunks = futures_util::stream::try_unfold(
+                (start, reader, permit, cancel),
+                move |(offset, reader, permit, cancel)| async move {
+                    if offset > end {
+                        return Ok::<_, io::Error>(None);
+                    }
+                    let size = (end - offset + 1).min(256 * 1024) as usize;
+                    let bytes = reader
+                        .read_range(file_index, offset, size, cancel.clone())
+                        .await
+                        .map_err(|error| io::Error::other(error.message))?;
+                    Ok(Some((
+                        axum::body::Bytes::from(bytes),
+                        (offset + size as u64, reader, permit, cancel),
+                    )))
+                },
+            );
+            Body::from_stream(chunks)
+        };
+        response.body(body).unwrap()
+    }
+}
+
+fn range(headers: &axum::http::HeaderMap, length: u64) -> Option<(u64, u64, bool)> {
+    let end = length - 1;
+    let Some(value) = headers
+        .get("range")
+        .filter(|_| !headers.contains_key("if-range"))
+    else {
+        return Some((0, end, false));
+    };
+    let (first, last) = value
+        .to_str()
+        .ok()?
+        .strip_prefix("bytes=")?
+        .split_once('-')?;
+    if first.is_empty() {
+        let count = last.parse::<u64>().ok()?;
+        return (count > 0).then_some((length.saturating_sub(count), end, true));
+    }
+    let start = first.parse::<u64>().ok()?;
+    let stop = if last.is_empty() {
+        end
+    } else {
+        last.parse::<u64>().ok()?.min(end)
+    };
+    (start <= stop).then_some((start, stop, true))
+}
+
+fn content_type(name: &str) -> &'static str {
+    match name
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "mov" => "video/quicktime",
+        "ts" => "video/mp2t",
+        "avi" => "video/x-msvideo",
+        "mpeg" | "mpg" => "video/mpeg",
+        _ => "application/octet-stream",
+    }
+}

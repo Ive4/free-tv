@@ -292,3 +292,139 @@ async fn torrent_strict_filters_explicit_peer_and_trackers() {
     assert!(unexpected_connection.is_err(), "{unexpected_connection:?}");
     assert_eq!(opening.await.unwrap().err().unwrap().code, "CANCELLED");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn torrent_file_serves_head_and_byte_ranges() {
+    let cache = TempDir::new().unwrap();
+    let manager = Arc::new(hghub_hpp::PluginManager::open(cache.path().join("plugins")).unwrap());
+    let transfers = TorrentTransfers::new(cache.path().join("torrent"));
+    let data: Vec<u8> = (0..2 * PIECE).map(|i| (i % 251) as u8).collect();
+    let (meta, spec, magnet) = fixture(&data, Version::V1);
+    let cancel = CancellationToken::new();
+    let no_peers = transfers
+        .open(
+            TorrentInput::Metainfo(wt_meta::encode_metainfo(&meta).unwrap()),
+            LOCAL,
+            cancel.clone(),
+        )
+        .await
+        .unwrap();
+    let files = no_peers.files();
+    let prepared = manager
+        .register_torrent_file(no_peers, files[0].index)
+        .await
+        .unwrap();
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let head = http.head(&prepared.url).send().await.unwrap();
+    assert_eq!(head.status(), reqwest::StatusCode::OK);
+    assert_eq!(head.headers()["content-length"], data.len().to_string());
+    assert_eq!(head.headers()["accept-ranges"], "bytes");
+    let wrong = http
+        .get(&prepared.url)
+        .header("range", format!("bytes={}-", data.len()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), reqwest::StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        wrong.headers()["content-range"],
+        format!("bytes */{}", data.len())
+    );
+
+    let seed = seed(spec, &data, 0);
+    let mut magnet = url::Url::parse(&magnet).unwrap();
+    magnet
+        .query_pairs_mut()
+        .append_pair("x.pe", &format!("127.0.0.1:{}", seed.local_port()));
+    let transfer = transfers
+        .open(TorrentInput::Magnet(magnet.into()), LOCAL, cancel)
+        .await
+        .unwrap();
+    let prepared = manager
+        .register_torrent_file(transfer, files[0].index)
+        .await
+        .unwrap();
+    let tail = http
+        .get(&prepared.url)
+        .header("range", "bytes=-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tail.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        tail.headers()["content-range"],
+        format!("bytes {0}-{0}/{1}", data.len() - 1, data.len())
+    );
+    assert_eq!(
+        tail.bytes().await.unwrap().as_ref(),
+        &data[data.len() - 1..]
+    );
+    let full = http.get(&prepared.url).send().await.unwrap();
+    assert_eq!(full.status(), reqwest::StatusCode::OK);
+    assert_eq!(full.bytes().await.unwrap().as_ref(), data);
+    seed.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seek_cancels_only_the_old_reader() {
+    let data: Vec<u8> = (0..4 * PIECE).map(|i| (i % 251) as u8).collect();
+    let (_, spec, magnet) = fixture(&data, Version::V1);
+    let seed = seed(spec, &data, 2);
+    let mut magnet = url::Url::parse(&magnet).unwrap();
+    magnet
+        .query_pairs_mut()
+        .append_pair("x.pe", &format!("127.0.0.1:{}", seed.local_port()));
+    let cache = TempDir::new().unwrap();
+    let transfers = TorrentTransfers::new(cache.path().into());
+    let transfer = transfers
+        .open(
+            TorrentInput::Magnet(magnet.into()),
+            LOCAL,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let index = transfer.files()[0].index;
+    let seek = CancellationToken::new();
+    let old = tokio::spawn({
+        let transfer = transfer.clone();
+        let seek = seek.clone();
+        async move { transfer.read_range(index, 0, PIECE, seek).await }
+    });
+    sleep(Duration::from_millis(50)).await;
+    assert!(!old.is_finished(), "the first two pieces are unavailable");
+    let start = 3 * PIECE;
+    let tail = tokio::spawn({
+        let transfer = transfer.clone();
+        async move {
+            transfer
+                .read_range(index, start as u64, PIECE, CancellationToken::new())
+                .await
+        }
+    });
+    seek.cancel();
+    assert_eq!(
+        timeout(Duration::from_secs(1), old)
+            .await
+            .unwrap()
+            .unwrap()
+            .err()
+            .unwrap()
+            .code,
+        "CANCELLED"
+    );
+    assert_eq!(
+        timeout(Duration::from_secs(3), tail)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        data[start..]
+    );
+    assert_eq!(transfers.active(), 1);
+    seed.close();
+}
