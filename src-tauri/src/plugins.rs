@@ -104,7 +104,7 @@ pub struct PluginHost {
 impl PluginHost {
     pub(crate) fn release_torrents(&self) {
         if let Some(manager) = self.ready.get() {
-            manager.sessions.release_torrents();
+            manager.release_torrents();
         }
     }
 

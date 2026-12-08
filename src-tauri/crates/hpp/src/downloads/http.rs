@@ -200,7 +200,7 @@ pub(super) async fn copy_file(
     while job.item.bytes < total {
         let start = job.item.bytes;
         let size = (total - start).min(CHUNK) as usize;
-        let bytes = media.read_file(start, size).await?;
+        let bytes = media.read_file(host, start, size).await?;
         file.write_all(&bytes).await?;
         file.sync_data().await?;
         job = downloads.update(&job.item.id, |job| {

@@ -529,8 +529,17 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     await files.getByRole("button", { name: /second\.mp4/ }).click();
     await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
     assert(upstream.some(request => request.url.endsWith("/second.mp4")), JSON.stringify(upstream));
+    await playerPanel(page, "播放设置");
+    await page.getByRole("button", {name:"保存离线",exact:true}).click();
+    await page.getByRole("status").filter({hasText:"已加入离线下载"}).waitFor();
+    await page.getByRole("button",{name:"返回",exact:true}).click();
+    await page.getByRole("navigation",{name:"主导航"}).getByRole("button",{name:"我的",exact:true}).click();
+    await page.getByRole("button",{name:"离线下载",exact:true}).click();
+    await page.getByRole("button",{name:"离线观看",exact:true}).click();
+    await page.getByRole("region",{name:"离线播放器"}).waitFor();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.3);
     assert.deepEqual(errors, []);
-    report.passed.push("BT 点播线路、取消文件选择、选文件并通过宿主 Range 实际播放");
+    report.passed.push("BT 点播线路、取消文件选择、选文件、Range 实际播放和显式保存后的离线播放");
   } else if (process.argv.includes("--m3u-import")) {
     distributionFiles.set("/distribution/channels.m3u", [
       "#EXTM3U",

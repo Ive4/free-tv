@@ -69,6 +69,7 @@ pub(crate) struct Downloads {
     index: Mutex<Index>,
     tasks: tokio::sync::Mutex<HashMap<String, Task>>,
     selected_files: Mutex<HashMap<String, DownloadMedia>>,
+    torrent_tasks: Mutex<HashMap<String, CancellationToken>>,
     queue: Semaphore,
 }
 
@@ -107,6 +108,7 @@ impl Downloads {
             index: Mutex::new(index),
             tasks: Default::default(),
             selected_files: Default::default(),
+            torrent_tasks: Default::default(),
             queue: Semaphore::new(1),
         })
     }
@@ -149,6 +151,16 @@ impl Downloads {
         self.root.join(id).join("media")
     }
 
+    fn torrent_metadata(&self, id: &str) -> PathBuf {
+        self.root.join(id).join("torrent.meta")
+    }
+
+    pub(crate) fn cancel_torrents(&self) {
+        for token in self.torrent_tasks.lock().unwrap().values() {
+            token.cancel();
+        }
+    }
+
     async fn stop_task(&self, tasks: &mut HashMap<String, Task>, id: &str) -> Result<()> {
         if let Some(task) = tasks.remove(id) {
             task.cancel.cancel();
@@ -181,6 +193,13 @@ impl Downloads {
             job.item.state = State::Queued;
             job.item.error = None;
         })?;
+        if matches!(job.source, DownloadSource::Torrent { .. }) {
+            downloads
+                .torrent_tasks
+                .lock()
+                .unwrap()
+                .insert(id.into(), cancel.clone());
+        }
         let worker = tokio::spawn(Self::run(
             host.clone(),
             job.clone(),
@@ -208,8 +227,12 @@ impl Downloads {
             let mut media = match initial {
                 Some(media) => media,
                 None => {
-                    host.restore_download_media(&job.source, cancel.clone())
-                        .await?
+                    host.restore_download_media(
+                        &job.source,
+                        &downloads.torrent_metadata(id),
+                        cancel.clone(),
+                    )
+                    .await?
                 }
             };
             for retry in [false, true] {
@@ -232,7 +255,11 @@ impl Downloads {
                     && matches!(job.source, DownloadSource::Plugin { .. })
                 {
                     media = host
-                        .restore_download_media(&job.source, cancel.clone())
+                        .restore_download_media(
+                            &job.source,
+                            &downloads.torrent_metadata(id),
+                            cancel.clone(),
+                        )
                         .await?;
                 } else {
                     return result;
@@ -241,6 +268,7 @@ impl Downloads {
             unreachable!("a second download attempt returns its result")
         };
         let result = work.await;
+        downloads.torrent_tasks.lock().unwrap().remove(id);
         if result.is_ok() {
             downloads.selected_files.lock().unwrap().remove(id);
         }
@@ -281,7 +309,8 @@ impl Downloads {
             let cancel = CancellationToken::new();
             let media = host.download_media(session, version, cancel.clone())?;
             let source_key = match &media.source {
-                DownloadSource::File { identity, .. } => identity.clone(),
+                DownloadSource::File { identity, .. }
+                | DownloadSource::Torrent { identity, .. } => identity.clone(),
                 source => serde_json::to_string(source).unwrap(),
             };
             let id = crate::disk_cache::digest(&format!("{}:{source_key}", media.format));
@@ -299,6 +328,9 @@ impl Downloads {
             }
             if let Ok(job) = downloads.get(&id) {
                 return Ok(json!(job.item));
+            }
+            if let Some(metadata) = media.torrent_metadata() {
+                atomic_write(&downloads.torrent_metadata(&id), metadata)?;
             }
             let title = p["title"]
                 .as_str()

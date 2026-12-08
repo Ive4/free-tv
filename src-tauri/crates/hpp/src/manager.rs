@@ -1111,7 +1111,7 @@ impl PluginManager {
         let before = crate::proxy::get();
         let next = crate::proxy::save_options(options).await.map_err(PluginError::invalid)?;
         if next != before {
-            self.sessions.release_torrents();
+            self.release_torrents();
         }
         Ok(next)
     }
@@ -1123,10 +1123,15 @@ impl PluginManager {
         if entry.proxy_mode != mode {
             entry.proxy_mode = mode;
             self.commit_entries(BTreeMap::from([(id.to_owned(), entry)])).await?;
-            self.sessions.release_torrents();
+            self.release_torrents();
         }
         let plugin = plugin.lock().await;
         Ok(self.info(&plugin))
+    }
+
+    pub fn release_torrents(&self) {
+        self.sessions.release_torrents();
+        self.downloads.cancel_torrents();
     }
     pub async fn settings_set(&self, id: &str, key: String, value: Value) -> Result<PluginInfo> {
         let _mutation = self.mutation.lock().await;

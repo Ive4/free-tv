@@ -379,6 +379,7 @@ impl PluginManager {
         if context.provider == torrent_open::LOCAL_PROVIDER {
             context.playback["local"] = json!({"id":transfer.file_identity(file_index),"title":file.name});
         }
+        context.playback["downloadable"] = json!(true);
         self.register_local_media(torrent::LocalMedia::Torrent { transfer, file }, context).await
     }
 
@@ -1030,11 +1031,19 @@ async fn serve_resource(
             _ => None,
         };
         if let Some(media) = local {
+            manager.sessions.foreground.fetch_add(1, Ordering::AcqRel);
+            let foreground = Foreground(manager.sessions.foreground.clone());
             let permit = tokio::select! {
                 _ = session.cancel.cancelled() => return Err(PluginError::cancelled()),
                 value = MEDIA_TRANSFERS.clone().acquire_owned() => value.map_err(|_| PluginError::cancelled())?,
             };
-            return Ok(media.response(method, &headers, session.cancel.clone(), permit));
+            let response = media.response(method, &headers, session.cancel.clone(), permit);
+            let (parts, body) = response.into_parts();
+            let stream = body.into_data_stream().map(move |chunk| {
+                let _keep = &foreground;
+                chunk
+            });
+            return Ok(Response::from_parts(parts, Body::from_stream(stream)));
         }
         let mut resource = session
             .resources

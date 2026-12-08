@@ -65,11 +65,12 @@ Rust、Tokio、Torrent Player 引擎、HPP 媒体会话、Android Media3、iOS A
 
 **接口。** 存储条目持久化选定的种子元数据或其可恢复引用、内容身份和文件索引。保存任务从同一 `TorrentTransfer` 获取自身消费引用，暂停、恢复和删除按下载作业 ID 操作。
 
-- [ ] 写 `torrent_download_survives_player_release`。纯 v2 文件尚未下载完时显式保存，再关闭播放会话，独立消费者继续下载；暂停后重启恢复，从引擎保险的已校验集合继续。当全部下载消费者取消后，临时下载任务释放。重复加入混合种子的同一文件不重复占用保存文件。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads torrent`，确认独立引用或重启恢复尚未生效。
-- [ ] 用引擎持续校验选中文件，按选定存储标识写入应用离线目录，完成后事务提交并释放临时播控引用。用前台现有播放器打开完成的本地下载字节。
-- [ ] 重跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads --test torrent_playback`、`pnpm test:plugins --downloads` 及公开文档检查。记录关闭、锁屏、取消和磁盘空间不足下的队列状态。
-- [ ] 提交 `feat(downloads): preserve selected torrent files for offline viewing`。
+- [x] 写 `torrent_download_survives_player_release`。纯 v2 文件尚未下载完时显式保存，再关闭播放会话，独立消费者继续下载；暂停后重启恢复，从引擎保险的已校验集合继续。当全部下载消费者取消后，临时下载任务释放。重复加入混合种子的同一文件不重复占用保存文件。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads torrent`，确认独立引用或重启恢复尚未生效。
+- [x] 用引擎持续校验选中文件，按选定存储标识写入应用离线目录，完成后事务提交并释放临时播控引用。用前台现有播放器打开完成的本地下载字节。
+- [x] 重跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads --test torrent_playback`、`pnpm test:plugins --downloads` 及公开文档检查。实际验证关闭播放、取消、纯 v2 重启续传和混合种子去重。
+- [ ] 锁屏和磁盘空间不足下的队列状态待设备验收。
+- [x] 提交 `feat(downloads): preserve selected torrent files for offline viewing`。
 
 ## Task 4 · 从原生后台会话接续播放位置
 

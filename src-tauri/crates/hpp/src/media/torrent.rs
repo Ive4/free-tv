@@ -27,12 +27,13 @@ const METAINFO_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const TRACKER_LIMIT: usize = 32;
 
+#[derive(Clone)]
 pub enum TorrentInput {
     Magnet(String),
     Metainfo(Vec<u8>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TorrentRoute {
     Direct { strict: bool, dht: bool },
     ProxyRequired,
@@ -79,7 +80,7 @@ impl TorrentTransfers {
         let cache_dir = self.cache_dir.clone();
         let boot_cancel = cancel.clone();
         let boot = tokio::task::spawn_blocking(move || {
-            let (spec, peers) = torrent_spec(input, strict)?;
+            let (spec, peers) = torrent_spec(input.clone(), strict)?;
             if boot_cancel.is_cancelled() {
                 return Err(PluginError::cancelled());
             }
@@ -124,6 +125,8 @@ impl TorrentTransfers {
             torrent.add_peers(peers);
             Ok::<_, PluginError>(TorrentTransfer(Arc::new(Transfer {
                 torrent,
+                input,
+                route,
                 _engine: engine,
             })))
         });
@@ -194,6 +197,8 @@ impl Drop for Engine {
 
 struct Transfer {
     torrent: Torrent,
+    input: TorrentInput,
+    route: TorrentRoute,
     _engine: Engine,
 }
 
@@ -209,6 +214,13 @@ pub struct TorrentFile {
 }
 
 impl TorrentTransfer {
+    pub(crate) fn route(&self) -> TorrentRoute {
+        self.0.route
+    }
+    pub(crate) fn input(&self) -> &TorrentInput {
+        &self.0.input
+    }
+
     pub(super) fn file_identity(&self, index: u32) -> String {
         let torrent = &self.0.torrent;
         match torrent.info_hash_v2() {

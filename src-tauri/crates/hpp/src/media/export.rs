@@ -19,6 +19,12 @@ pub(crate) enum DownloadSource {
         path: Option<String>,
         name: String,
     },
+    Torrent {
+        identity: String,
+        provider: String,
+        index: u32,
+        magnet: Option<String>,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -85,22 +91,61 @@ impl DownloadMedia {
     pub(crate) fn file_length(&self) -> Option<u64> {
         match self.session.local_media.as_ref() {
             Some(torrent::LocalMedia::File(file)) => Some(file.length),
+            Some(torrent::LocalMedia::Torrent { file, .. }) => Some(file.length),
             _ => None,
         }
     }
 
-    pub(crate) async fn read_file(&self, offset: u64, size: usize) -> Result<Vec<u8>> {
-        let Some(torrent::LocalMedia::File(file)) = self.session.local_media.as_ref() else {
-            return Err(PluginError::invalid("离线复制缺少源文件"));
-        };
-        Ok(file.read(offset, size, self.session.cancel.clone()).await?)
+    pub(crate) async fn read_file(
+        &self,
+        host: &Arc<PluginManager>,
+        offset: u64,
+        size: usize,
+    ) -> Result<Vec<u8>> {
+        let cancel = self.session.cancel.clone();
+        match self.session.local_media.as_ref() {
+            Some(torrent::LocalMedia::File(file)) => Ok(file.read(offset, size, cancel).await?),
+            Some(torrent::LocalMedia::Torrent { file, transfer }) => {
+                self.wait_for_playback(host).await?;
+                let DownloadSource::Torrent { provider, .. } = &self.source else {
+                    unreachable!()
+                };
+                let network = self
+                    .session
+                    .providers
+                    .get(provider)
+                    .map_or(&host.distribution_network, |(network, _)| network);
+                if host.torrent_route(network) != transfer.route() {
+                    return Err(PluginError::new(
+                        "UNSUPPORTED",
+                        "BT 网络路线已变化，请重新继续下载",
+                    ));
+                }
+                transfer.read_range(file.index, offset, size, cancel).await
+            }
+            _ => Err(PluginError::invalid("离线复制缺少源文件")),
+        }
     }
 
     pub(crate) fn file_signature(&self) -> Result<String> {
-        let Some(torrent::LocalMedia::File(file)) = self.session.local_media.as_ref() else {
-            return Err(PluginError::invalid("离线复制缺少源文件"));
+        match self.session.local_media.as_ref() {
+            Some(torrent::LocalMedia::File(file)) => Ok(file.signature()?),
+            Some(torrent::LocalMedia::Torrent { file, transfer }) => {
+                Ok(transfer.file_identity(file.index))
+            }
+            _ => Err(PluginError::invalid("离线复制缺少源文件")),
+        }
+    }
+
+    pub(crate) fn torrent_metadata(&self) -> Option<&[u8]> {
+        let Some(torrent::LocalMedia::Torrent { transfer, .. }) = self.session.local_media.as_ref()
+        else {
+            return None;
         };
-        Ok(file.signature()?)
+        match transfer.input() {
+            torrent::TorrentInput::Metainfo(bytes) => Some(bytes),
+            torrent::TorrentInput::Magnet(_) => None,
+        }
     }
 
     pub(crate) async fn request(
@@ -111,12 +156,7 @@ impl DownloadMedia {
         self.request_resource(host, None, headers).await
     }
 
-    pub(crate) async fn request_resource(
-        &self,
-        host: &Arc<PluginManager>,
-        location: Option<&str>,
-        headers: HeaderMap,
-    ) -> Result<Response<Body>> {
+    async fn wait_for_playback(&self, host: &Arc<PluginManager>) -> Result<()> {
         for (owner, (_, revision)) in &self.session.providers {
             if !revision.is_empty() && host.revision(owner).await? != *revision {
                 return Err(PluginError::cancelled());
@@ -132,6 +172,17 @@ impl DownloadMedia {
                 _ = tokio::time::sleep(Duration::from_millis(50)) => (),
             }
         }
+        Ok(())
+    }
+
+    pub(crate) async fn request_resource(
+        &self,
+        host: &Arc<PluginManager>,
+        location: Option<&str>,
+        headers: HeaderMap,
+    ) -> Result<Response<Body>> {
+        self.wait_for_playback(host).await?;
+        let cancel = &self.session.cancel;
         let permit = tokio::select! {
             _ = cancel.cancelled() => return Err(PluginError::cancelled()),
             permit = MEDIA_TRANSFERS.clone().acquire_owned() => permit.map_err(|_| PluginError::cancelled())?,
@@ -215,17 +266,25 @@ impl PluginManager {
             .unwrap()
             .first()
             .map(|resource| resource.url.clone());
-        let source = if let Some(torrent::LocalMedia::File(file)) = session.local_media.as_ref() {
-            DownloadSource::File {
+        let source = match session.local_media.as_ref() {
+            Some(torrent::LocalMedia::File(file)) => DownloadSource::File {
                 identity: prepared.playback["local"]["id"]
                     .as_str()
                     .unwrap()
                     .to_owned(),
                 path: file.source_path.clone(),
                 name: file.name.clone(),
-            }
-        } else {
-            match session.refresh_input.clone() {
+            },
+            Some(torrent::LocalMedia::Torrent { file, transfer }) => DownloadSource::Torrent {
+                identity: transfer.file_identity(file.index),
+                provider: prepared.provider_id.clone(),
+                index: file.index,
+                magnet: match transfer.input() {
+                    torrent::TorrentInput::Magnet(magnet) => Some(magnet.clone()),
+                    torrent::TorrentInput::Metainfo(_) => None,
+                },
+            },
+            _ => match session.refresh_input.clone() {
                 Some(mut input) if input.method == "media.resolvePlayback" => {
                     input.params["reason"] = json!("refresh");
                     DownloadSource::Plugin { input }
@@ -234,11 +293,12 @@ impl PluginManager {
                 None => DownloadSource::Url {
                     url: address.clone().unwrap(),
                 },
-            }
+            },
         };
         let url = address.map(|address| url::Url::parse(&address).unwrap());
-        let candidate = match (&source, &url) {
-            (DownloadSource::File { name, .. }, _) => name.as_str(),
+        let candidate = match (session.local_media.as_ref(), &url) {
+            (Some(torrent::LocalMedia::File(file)), _) => file.name.as_str(),
+            (Some(torrent::LocalMedia::Torrent { file, .. }), _) => file.name.as_str(),
             (_, Some(url)) => url
                 .path_segments()
                 .and_then(Iterator::last)
@@ -298,6 +358,7 @@ impl PluginManager {
     pub(crate) async fn restore_download_media(
         self: &Arc<Self>,
         source: &DownloadSource,
+        torrent_metadata: &Path,
         cancel: CancellationToken,
     ) -> Result<DownloadMedia> {
         let request_id = uuid::Uuid::new_v4().to_string();
@@ -314,6 +375,43 @@ impl PluginManager {
                     .await
                 }
                 DownloadSource::Url { url } => self.open_media_input(url, &request_id).await,
+                DownloadSource::Torrent {
+                    identity,
+                    provider,
+                    index,
+                    magnet,
+                } => {
+                    let mut context = TorrentContext::local(json!({}));
+                    let network = if provider == torrent_open::LOCAL_PROVIDER {
+                        self.distribution_network.clone()
+                    } else {
+                        context.provider = provider.to_owned();
+                        let network = self.network(provider).await?;
+                        context.providers.insert(
+                            provider.to_owned(),
+                            (network.clone(), self.revision(provider).await?),
+                        );
+                        network
+                    };
+                    let input = if let Some(magnet) = magnet {
+                        torrent::TorrentInput::Magnet(magnet.clone())
+                    } else {
+                        let info = tokio::fs::metadata(torrent_metadata).await?;
+                        if info.len() > torrent::METAINFO_LIMIT as u64 {
+                            return Err(PluginError::invalid("离线种子文件大小无效"));
+                        }
+                        torrent::TorrentInput::Metainfo(tokio::fs::read(torrent_metadata).await?)
+                    };
+                    let transfer = self
+                        .torrent_transfers
+                        .open(input, self.torrent_route(&network), cancel.clone())
+                        .await?;
+                    if transfer.file_identity(*index) != *identity {
+                        return Err(PluginError::new("UPSTREAM_CHANGED", "种子身份已变化"));
+                    }
+                    self.register_torrent_context(transfer, *index, Some(context))
+                        .await
+                }
                 DownloadSource::File {
                     path: Some(path),
                     name,

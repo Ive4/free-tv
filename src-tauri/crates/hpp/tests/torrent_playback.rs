@@ -1,4 +1,5 @@
 use hghub_hpp::media::torrent::{TorrentInput, TorrentRoute, TorrentTransfers};
+use serde_json::{json, Value};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::{net::SocketAddr, sync::Arc};
@@ -9,11 +10,187 @@ use tokio_util::sync::CancellationToken;
 use wt_core::{Client, ClientConfig, ClientStorage, MemoryClientStorage, TorrentSpec};
 use wt_meta::{self, FileInfo, Info, MetaInfo};
 
+async fn download_op(host: &Arc<hghub_hpp::PluginManager>, action: &str, params: Value) -> Value {
+    hghub_hpp::ipc::dispatch(host, action.into(), params)
+        .await
+        .unwrap()
+}
+
+async fn download_state(
+    host: &Arc<hghub_hpp::PluginManager>,
+    id: &Value,
+    predicate: impl Fn(&Value) -> bool,
+) -> Value {
+    timeout(Duration::from_secs(12), async {
+        loop {
+            let jobs = download_op(host, "download.list", json!({})).await;
+            let item = jobs
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == *id)
+                .unwrap();
+            assert_ne!(item["state"], "failed", "{item}");
+            if predicate(item) {
+                return item.clone();
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("BT 下载未达到指定状态")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn torrent_download_survives_player_release() {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    let _proxy = PROXY_FIXTURE.lock().await;
+    let dir = TempDir::new().unwrap();
+    let data: Vec<u8> = (0..PIECE * 64)
+        .map(|i| ((i * 21 + i / 257) % 253) as u8)
+        .collect();
+    let (mut meta, spec, _) = fixture(&data, Version::V2);
+    let first = seed(spec.clone(), &data[..256 * 1024], 0);
+    let port = Arc::new(AtomicU16::new(first.local_port()));
+    let tracker_socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    meta.announce = format!("http://{}/announce", tracker_socket.local_addr().unwrap());
+    let tracker = tokio::spawn({
+        let port = port.clone();
+        async move {
+            let router = axum::Router::new().route(
+                "/announce",
+                axum::routing::get(move || {
+                    let peer = SocketAddr::from(([127, 0, 0, 1], port.load(Ordering::SeqCst)));
+                    async move { tcp_tracker_body(peer) }
+                }),
+            );
+            axum::serve(tracker_socket, router).await.unwrap();
+        }
+    });
+    let transfers = TorrentTransfers::new(dir.path().join("initial"));
+    let transfer = transfers
+        .open(
+            TorrentInput::Metainfo(wt_meta::encode_metainfo(&meta).unwrap()),
+            LOCAL,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let index = transfer.files()[0].index;
+    let before = Arc::new(
+        hghub_hpp::PluginManager::with_mode(dir.path().join("host"), Some(false)).unwrap(),
+    );
+    hghub_hpp::proxy::bind(dir.path());
+    let previous = hghub_hpp::proxy::get();
+    download_op(
+        &before,
+        "proxy.set",
+        json!({"source":"system","policy":"direct"}),
+    )
+    .await;
+    let media = before.register_torrent_file(transfer, index).await.unwrap();
+    let added = download_op(
+        &before,
+        "download.add",
+        json!({"sessionId":media.session_id,"version":0}),
+    )
+    .await;
+    let id = &added["id"];
+    before.sessions.release(&media.session_id);
+    let partial = download_state(&before, id, |item| item["bytes"].as_u64().unwrap_or(0) > 0).await;
+    assert_eq!(partial["bytes"], 256 * 1024);
+    assert_eq!(transfers.active(), 1);
+    let paused = download_op(&before, "download.pause", json!({"id":id})).await;
+    assert_eq!(paused["state"], "paused");
+    timeout(Duration::from_secs(3), async {
+        while transfers.active() != 0 {
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(before);
+    first.close();
+
+    let full = seed(spec, &data, 16);
+    port.store(full.local_port(), Ordering::SeqCst);
+    let after = Arc::new(
+        hghub_hpp::PluginManager::with_mode(dir.path().join("host"), Some(false)).unwrap(),
+    );
+    let jobs = download_op(&after, "download.list", json!({})).await;
+    assert_eq!(jobs[0]["bytes"], partial["bytes"]);
+    download_op(&after, "download.resume", json!({"id":id})).await;
+    download_state(&after, id, |item| item["state"] == "complete").await;
+    full.close();
+    let offline = download_op(&after, "download.open", json!({"id":id})).await;
+    let played = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(offline["url"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(played.as_ref(), data.as_slice());
+
+    let (mut hybrid_info, hybrid_spec, hybrid_magnet) = fixture(&data, Version::Hybrid);
+    hybrid_info.announce = meta.announce;
+    let hybrid_seed = seed(hybrid_spec, &data, 0);
+    port.store(hybrid_seed.local_port(), Ordering::SeqCst);
+    let via_file = transfers
+        .open(
+            TorrentInput::Metainfo(wt_meta::encode_metainfo(&hybrid_info).unwrap()),
+            LOCAL,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let mut magnet = url::Url::parse(&hybrid_magnet).unwrap();
+    magnet
+        .query_pairs_mut()
+        .append_pair("tr", &hybrid_info.announce);
+    let via_magnet = transfers
+        .open(
+            TorrentInput::Magnet(magnet.into()),
+            LOCAL,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let left = after.register_torrent_file(via_file, 0).await.unwrap();
+    let right = after.register_torrent_file(via_magnet, 0).await.unwrap();
+    let first_hybrid = download_op(
+        &after,
+        "download.add",
+        json!({"sessionId":left.session_id,"version":0}),
+    )
+    .await;
+    let second_hybrid = download_op(
+        &after,
+        "download.add",
+        json!({"sessionId":right.session_id,"version":0}),
+    )
+    .await;
+    assert_eq!(first_hybrid["id"], second_hybrid["id"]);
+    download_op(&after, "download.remove", json!({"id":first_hybrid["id"]})).await;
+    after.sessions.release(&left.session_id);
+    after.sessions.release(&right.session_id);
+    hybrid_seed.close();
+    tracker.abort();
+    download_op(&after, "proxy.set", previous).await;
+}
+
 const PIECE: usize = 16 * 1024;
 const LOCAL: TorrentRoute = TorrentRoute::Direct {
     strict: false,
     dht: false,
 };
+static PROXY_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Clone, Copy, Debug)]
 enum Version {
@@ -431,6 +608,7 @@ async fn seek_cancels_only_the_old_reader() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_magnet_opens_in_player() {
+    let _proxy = PROXY_FIXTURE.lock().await;
     let temp = TempDir::new().unwrap();
     let manager =
         Arc::new(hghub_hpp::PluginManager::with_mode(temp.path().into(), Some(false)).unwrap());
