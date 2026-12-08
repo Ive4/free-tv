@@ -24,6 +24,7 @@ import { testPreferences } from "./test-preferences.mjs";
 import { testSourceManagement } from "./test-source-management.mjs";
 import { testPluginCollection } from "./test-plugin-collection.mjs";
 import { testPluginSync } from "./test-plugin-sync.mjs";
+import { testLibrarySync } from "./test-library-sync.mjs";
 import { testAndroidTv, testDesktopRemoteNavigation, testPhoneRemote } from "./test-android-tv.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -162,6 +163,9 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}ç¬¬ä
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--phone-remote")) {
     await testPhoneRemote({ browser, connectPage, dispatch, ui, root, report });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes("--library-sync")) {
+    await testLibrarySync({ page, browser, connectPage, dispatch, root, ui, report });
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--preferences")) {
     await testPreferences({ page, browser, dispatch, base, ui, output, report });

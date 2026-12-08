@@ -28,7 +28,7 @@ Miru 专项运行 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --
 
 聚合导入专项运行 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test distribution collection` 与 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test plugin_sync collection`，覆盖子来源身份与重定向、失败隔离、选装与限制、取消、重复 ID、订阅和 WebDAV 保留。运行 `pnpm test:plugins --collection-import`，用本地 HTTP 夹具在 Chromium 及真实 Rust 宿主中验证具名分组、同 ID 互斥选择、保存一个聚合订阅和刷新后的默认选项。已有 `dev_host` 时也可运行 `node scripts/test-plugins.mjs --collection-import`。可通过 `BROWSER_EXECUTABLE` 指定 Chromium 浏览器路径。原生客户端上的导入入口和焦点操作需另做设备验收。
 
-片库同步专项运行 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test library_sync`。本地 WebDAV 夹具覆盖两个宿主同时写、零秒重新播放、编辑进行中的同步、远端缺少文件版本和历史删除。
+片库同步专项运行 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test library_sync`。本地 WebDAV 夹具覆盖同时写、零秒重新播放、编辑进行中的同步、远端缺少文件版本、历史删除和收藏追更的并发合并。浏览器专项 `pnpm test:plugins --library-sync` 使用两个真实 Rust 宿主，覆盖离线收藏修改、重连及同步后片库。
 
 日志/卸载专项：`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --lib native::logs` 检查 240 行/分钟、2000 行保留、单行含 details 的 2 KiB 限制与丢弃计数；`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test log_limits` 检查插件日志、校验告警和业务错误共用限额。`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --lib runtime::lifecycle_tests` 检查正常卸载通知、禁止 I/O、抛错/死循环/挂起 Promise 的停用耗时，以及中断运行时跳过通知。
 

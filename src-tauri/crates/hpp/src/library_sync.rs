@@ -1,5 +1,5 @@
 use crate::{
-    library::Library,
+    library::{Library, TrackedEpisodes},
     store::now,
     webdav::{decode_backup, encode_backup, is_encrypted_backup, Connection, WebDav},
     PluginError, Result,
@@ -27,6 +27,12 @@ impl Revision {
             ),
         }
     }
+
+    pub(crate) fn valid(&self) -> bool {
+        !self.device_id.is_empty()
+            && self.device_id.len() <= 100
+            && self.time_ms <= 9_007_199_254_740_991
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -35,6 +41,8 @@ pub(crate) struct LocalSyncState {
     device_id: String,
     clock: (u64, u64),
     pub(crate) history: BTreeMap<String, Revision>,
+    pub(crate) favorites: BTreeMap<String, Revision>,
+    pub(crate) following: BTreeMap<String, Revision>,
     pub(crate) last_success_at: Option<u64>,
 }
 
@@ -73,9 +81,40 @@ pub(crate) struct HistoryRecord {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct LibraryField<T> {
+    pub(crate) revision: Revision,
+    pub(crate) item: Value,
+    pub(crate) value: T,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Following {
+    pub(crate) enabled: bool,
+    pub(crate) baseline: Option<TrackedEpisodes>,
+}
+
+impl Following {
+    pub(crate) fn merge_baseline(&mut self, other: &Self) {
+        if self.enabled && other.enabled {
+            match (&mut self.baseline, &other.baseline) {
+                (Some(state), Some(other)) => state.merge(other),
+                (slot @ None, Some(baseline)) => *slot = Some(baseline.clone()),
+                _ => (),
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct LibrarySyncSnapshot {
     version: u8,
     pub(crate) history: BTreeMap<String, HistoryRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) favorites: BTreeMap<String, LibraryField<bool>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) following: BTreeMap<String, LibraryField<Following>>,
 }
 
 impl Default for LibrarySyncSnapshot {
@@ -83,11 +122,21 @@ impl Default for LibrarySyncSnapshot {
         Self {
             version: 1,
             history: BTreeMap::new(),
+            favorites: BTreeMap::new(),
+            following: BTreeMap::new(),
         }
     }
 }
 
 impl LibrarySyncSnapshot {
+    pub(crate) fn revisions(&self) -> impl Iterator<Item = &Revision> {
+        self.history
+            .values()
+            .map(|record| &record.revision)
+            .chain(self.favorites.values().map(|record| &record.revision))
+            .chain(self.following.values().map(|record| &record.revision))
+    }
+
     fn decode(bytes: &[u8], password: &str) -> Result<Self> {
         if !is_encrypted_backup(bytes) {
             return Err(PluginError::invalid("远端片库必须采用加密同步格式"));
@@ -98,14 +147,23 @@ impl LibrarySyncSnapshot {
         if snapshot.version != 1 {
             return Err(PluginError::new("UNSUPPORTED", "远端片库版本暂不支持"));
         }
+        if !snapshot.revisions().all(Revision::valid) {
+            return Err(PluginError::invalid("远端片库操作版本无效"));
+        }
         for (key, record) in &snapshot.history {
-            if record.revision.device_id.is_empty()
-                || record.revision.device_id.len() > 100
-                || record.revision.time_ms > 9_007_199_254_740_991
-            {
-                return Err(PluginError::invalid("远端片库操作版本无效"));
-            }
             crate::library::validate_synced_progress(key, record)?;
+        }
+        for (key, record) in &snapshot.favorites {
+            crate::library::validate_synced_entry(key, &record.item)?;
+        }
+        for (key, record) in &snapshot.following {
+            crate::library::validate_synced_entry(key, &record.item)?;
+            if let Some(baseline) = &record.value.baseline {
+                if !record.value.enabled {
+                    return Err(PluginError::invalid("已取消追更的条目不能包含追更列表"));
+                }
+                baseline.validate()?;
+            }
         }
         Ok(snapshot)
     }
@@ -118,6 +176,49 @@ impl LibrarySyncSnapshot {
                 .is_none_or(|local| incoming.revision >= local.revision)
             {
                 self.history.insert(key.clone(), incoming.clone());
+            }
+        }
+        for (key, incoming) in &remote.favorites {
+            if self
+                .favorites
+                .get(key)
+                .is_none_or(|local| incoming.revision >= local.revision)
+            {
+                self.favorites.insert(key.clone(), incoming.clone());
+            }
+        }
+        for (key, incoming) in &remote.following {
+            let mut merged = incoming.clone();
+            if let Some(local) = self.following.get(key) {
+                if local.revision > incoming.revision {
+                    continue;
+                }
+                if local.revision == incoming.revision {
+                    merged.value.merge_baseline(&local.value);
+                }
+            }
+            self.following.insert(key.clone(), merged);
+        }
+        for progress in self
+            .history
+            .values()
+            .filter_map(|record| record.progress.as_ref())
+        {
+            if progress["completed"] == true {
+                let owner = crate::library::key(&[
+                    progress["pluginId"].as_str().unwrap(),
+                    progress["mediaId"].as_str().unwrap(),
+                ]);
+                if let Some(baseline) = self
+                    .following
+                    .get_mut(&owner)
+                    .and_then(|record| record.value.baseline.as_mut())
+                {
+                    baseline.mark_seen(
+                        progress["playlistId"].as_str(),
+                        progress["episodeId"].as_str().unwrap(),
+                    );
+                }
             }
         }
         self

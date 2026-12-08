@@ -1,6 +1,6 @@
 //! Host-owned library, independent of plugin storage and installation lifetime.
 use crate::{
-    library_sync::{HistoryRecord, LibrarySyncSnapshot, LocalSyncState, Revision},
+    library_sync::{Following, HistoryRecord, LibraryField, LibrarySyncSnapshot, LocalSyncState, Revision},
     model,
     store::{atomic_write, now},
     PluginError, Result,
@@ -26,15 +26,15 @@ struct Data {
     sync: LocalSyncState,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TrackedEpisodes {
+pub(crate) struct TrackedEpisodes {
     playlist_id: Option<String>,
     known: BTreeSet<String>,
     pending: BTreeMap<String, EpisodeUpdate>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct EpisodeUpdate {
     index: u64,
     label: String,
@@ -42,6 +42,41 @@ struct EpisodeUpdate {
 }
 
 impl TrackedEpisodes {
+    pub(crate) fn mark_seen(&mut self, playlist_id: Option<&str>, episode_id: &str) -> bool {
+        self.playlist_id.as_deref() == playlist_id && self.pending.remove(episode_id).is_some()
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        let usable_id = |id: &String| !id.is_empty() && id.len() <= 256;
+        if !self.playlist_id.iter().chain(self.known.iter()).all(usable_id)
+            || self.pending.iter().any(|(id, update)| {
+                !self.known.contains(id) || update.index == 0 || update.label.is_empty()
+                    || update.label.chars().count() > 200
+            })
+        {
+            return Err(PluginError::invalid("远端片库追更分集无效"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn merge(&mut self, other: &Self) {
+        if self.playlist_id != other.playlist_id {
+            return;
+        }
+        for (id, update) in &other.pending {
+            let replace = if let Some(current) = self.pending.get(id) {
+                (update.at, update.index, &update.label) > (current.at, current.index, &current.label)
+            } else {
+                !self.known.contains(id)
+            };
+            if replace {
+                self.pending.insert(id.clone(), update.clone());
+            }
+        }
+        self.pending.retain(|id, _| !other.known.contains(id) || other.pending.contains_key(id));
+        self.known.extend(other.known.iter().cloned());
+    }
+
     fn write_badge(&self, entry: &mut Value) {
         if let Some(update) = self.pending.values().max_by_key(|update| (update.at, update.index)) {
             entry["trackingUpdate"] = json!({"label":update.label,"at":update.at});
@@ -59,7 +94,7 @@ pub(crate) struct LibrarySyncReport {
     pub(crate) last_success_at: u64,
     pub(crate) changed: usize,
 }
-fn key(parts: &[&str]) -> String {
+pub(crate) fn key(parts: &[&str]) -> String {
     serde_json::to_string(parts).unwrap()
 }
 fn ident<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
@@ -131,6 +166,24 @@ pub(crate) fn validate_synced_progress(key: &str, record: &HistoryRecord) -> Res
     }
 }
 
+pub(crate) fn validate_synced_entry(key: &str, item: &Value) -> Result<()> {
+    let identity: (String, String) = serde_json::from_str(key)
+        .map_err(|_| PluginError::invalid("远端片库条目标识无效"))?;
+    if [&identity.0, &identity.1].into_iter().any(|part| part.is_empty() || part.len() > 256)
+        || serde_json::to_string(&identity).unwrap() != key || ident(item, "id")? != identity.1
+        || !item["title"].as_str().is_some_and(|title| !title.is_empty())
+    {
+        return Err(PluginError::invalid("远端片库条目无效"));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum LibraryFlag {
+    Favorite,
+    Tracking,
+}
+
 impl Data {
     fn history_revision(&self, key: &str) -> Option<Revision> {
         self.sync.history.get(key).cloned()
@@ -143,6 +196,48 @@ impl Data {
         }
         let revision = self.sync.next_revision();
         self.sync.history.insert(key, revision);
+    }
+
+    fn flag_revision(&self, key: &str, flag: LibraryFlag) -> Option<Revision> {
+        let (field, versions) = match flag {
+            LibraryFlag::Favorite => ("favorite", &self.sync.favorites),
+            LibraryFlag::Tracking => ("tracking", &self.sync.following),
+        };
+        versions.get(key).cloned().or_else(|| {
+            let entry = self.entries.get(key)?;
+            (entry[field] == true).then(|| Revision::legacy(&json!({"at":entry["updatedAt"],"value":true})))
+        })
+    }
+
+    fn edit_flag(&mut self, key: &str, flag: LibraryFlag) {
+        if let Some(previous) = self.flag_revision(key, flag) {
+            self.sync.observe(&previous);
+        }
+        let revision = self.sync.next_revision();
+        match flag {
+            LibraryFlag::Favorite => self.sync.favorites.insert(key.to_owned(), revision),
+            LibraryFlag::Tracking => self.sync.following.insert(key.to_owned(), revision),
+        };
+    }
+
+    fn synced_entry(&mut self, key: &str, item: &Value) -> &mut Value {
+        self.entries.entry(key.to_owned()).or_insert_with(|| {
+            let (plugin, media): (String, String) = serde_json::from_str(key).unwrap();
+            json!({"pluginId":plugin,"mediaId":media,"item":sync_item(item),"favorite":false,"tracking":false,"updatedAt":now()})
+        })
+    }
+
+    fn following(&self, key: &str) -> Following {
+        Following {
+            enabled: self.entries.get(key).is_some_and(|entry| entry["tracking"] == true),
+            baseline: self.tracking.get(key).cloned(),
+        }
+    }
+
+    fn clear_tracking(entry: &mut Value) {
+        let entry = entry.as_object_mut().unwrap();
+        entry.remove("trackingPlaylistId");
+        entry.remove("trackingUpdate");
     }
 }
 
@@ -163,8 +258,8 @@ impl Library {
 
     pub(crate) fn sync_snapshot(&self, remote: &LibrarySyncSnapshot) -> Result<LibrarySyncSnapshot> {
         let mut data = self.data.lock().map_err(|_| PluginError::internal("片库锁不可用"))?;
-        for record in remote.history.values() {
-            data.sync.observe(&record.revision);
+        for revision in remote.revisions() {
+            data.sync.observe(revision);
         }
         let mut snapshot = LibrarySyncSnapshot::default();
         for (key, revision) in &data.sync.history {
@@ -182,6 +277,18 @@ impl Library {
                 progress: Some(progress.clone()), item: Some(item),
             });
         }
+        for (owner, entry) in &data.entries {
+            if let Some(revision) = data.flag_revision(owner, LibraryFlag::Favorite) {
+                snapshot.favorites.insert(owner.clone(), LibraryField {
+                    revision, item: sync_item(&entry["item"]), value: entry["favorite"] == true,
+                });
+            }
+            if let Some(revision) = data.flag_revision(owner, LibraryFlag::Tracking) {
+                snapshot.following.insert(owner.clone(), LibraryField {
+                    revision, item: sync_item(&entry["item"]), value: data.following(owner),
+                });
+            }
+        }
         Ok(snapshot)
     }
 
@@ -190,8 +297,10 @@ impl Library {
         let mut data = lock.clone();
         let mut affected = BTreeSet::new();
         let mut changed = 0;
+        for revision in snapshot.revisions() {
+            data.sync.observe(revision);
+        }
         for (progress_id, incoming) in &snapshot.history {
-            data.sync.observe(&incoming.revision);
             if data.history_revision(progress_id).is_some_and(|current| current >= incoming.revision) {
                 continue;
             }
@@ -212,6 +321,42 @@ impl Library {
             }
             data.sync.history.insert(progress_id.clone(), incoming.revision.clone());
             affected.insert(owner);
+            changed += 1;
+        }
+        for (owner, incoming) in &snapshot.favorites {
+            if data.flag_revision(owner, LibraryFlag::Favorite).is_some_and(|local| local >= incoming.revision) {
+                continue;
+            }
+            data.synced_entry(owner, &incoming.item)["favorite"] = json!(incoming.value);
+            data.sync.favorites.insert(owner.clone(), incoming.revision.clone());
+            changed += 1;
+        }
+        for (owner, incoming) in &snapshot.following {
+            let revision = data.flag_revision(owner, LibraryFlag::Tracking);
+            if revision.as_ref().is_some_and(|local| *local > incoming.revision) {
+                continue;
+            }
+            let mut following = incoming.value.clone();
+            if revision.as_ref() == Some(&incoming.revision) {
+                let existing = data.following(owner);
+                following.merge_baseline(&existing);
+                if following == existing {
+                    continue;
+                }
+            }
+            let entry = data.synced_entry(owner, &incoming.item);
+            entry["tracking"] = json!(following.enabled);
+            Data::clear_tracking(entry);
+            if let Some(baseline) = following.baseline {
+                if let Some(playlist) = &baseline.playlist_id {
+                    entry["trackingPlaylistId"] = json!(playlist);
+                }
+                baseline.write_badge(entry);
+                data.tracking.insert(owner.clone(), baseline);
+            } else {
+                data.tracking.remove(owner);
+            }
+            data.sync.following.insert(owner.clone(), incoming.revision.clone());
             changed += 1;
         }
         if !affected.is_empty() {
@@ -307,15 +452,15 @@ impl Library {
                 let mut entry=data.entries.get(&k).cloned().unwrap_or_else(||json!({"pluginId":plugin,"mediaId":id,"favorite":false,"tracking":false,"updatedAt":now()}));
                 entry["item"] = item;
                 entry["updatedAt"] = json!(now());
-                for f in ["favorite", "tracking"] {
+                for (f, kind) in [("favorite", LibraryFlag::Favorite), ("tracking", LibraryFlag::Tracking)] {
                     if let Some(value) = flag(p, f)? {
+                        data.edit_flag(&k, kind);
                         entry[f] = json!(value);
                     }
                 }
                 if !entry["tracking"].as_bool().unwrap_or(false) {
                     data.tracking.remove(&k);
-                    entry.as_object_mut().unwrap().remove("trackingPlaylistId");
-                    entry.as_object_mut().unwrap().remove("trackingUpdate");
+                    Data::clear_tracking(&mut entry);
                 }
                 if let Some(v) = p.get("latestLabel") {
                     entry["latestLabel"] = json!(v
@@ -341,6 +486,11 @@ impl Library {
                 let k = key(&[plugin, media]);
                 if !enable && !data.entries.get(&k).is_some_and(|entry| entry["tracking"] == true) {
                     return Ok(json!(0));
+                }
+                if data.tracking.get(&k).is_none_or(|state| state.playlist_id.as_deref() != playlist_id)
+                    || !data.entries.get(&k).is_some_and(|entry| entry["tracking"] == true)
+                {
+                    data.edit_flag(&k, LibraryFlag::Tracking);
                 }
                 let entry = data.entries.entry(k.clone()).or_insert_with(|| json!({
                     "pluginId":plugin,"mediaId":media,"favorite":false,"updatedAt":now()
@@ -415,10 +565,8 @@ impl Library {
                 if let Some(e) = data.entries.get_mut(&k) {
                     e["lastProgress"] = progress.clone();
                     e["updatedAt"] = json!(now());
-                    if let Some(state) = data.tracking.get_mut(&k)
-                        .filter(|state| completed && state.playlist_id.as_deref() == playlist)
-                    {
-                        if state.pending.remove(episode).is_some() { state.write_badge(e); }
+                    if let Some(state) = data.tracking.get_mut(&k) {
+                        if completed && state.mark_seen(playlist, episode) { state.write_badge(e); }
                     }
                 } else {
                     return Err(PluginError::invalid("请先保存片库条目"));

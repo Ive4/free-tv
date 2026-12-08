@@ -66,8 +66,8 @@ React、TypeScript、Rust HPP 片库、现有 WebDAV 客户端和本地加密备
 
 **接口。** 在 `LibrarySyncSnapshot` 加入按现有条目身份及字段分别建版本的收藏和追更操作。追更已读集或待跟踪基线随其各自现有标识合并。删历史、取消收藏和取消追更有独立删除标记。
 
-- [ ] 写 `independent_flags_and_deletions_converge`。A 取消收藏、B 开启追更、C 以滞后快照重新上线，合并后期望 `favorite=false`、`tracking=true`，另一设备新进度原样保存。断言取消追更不删除收藏或观看记录，缺少新增字段的旧同步快照可继续同步进度。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test library_sync`，确认新增操作未被同步。
-- [ ] 复用任务 2 的版本合并，每个字段独立消解并发，保留跨设备传播删除所需记录。追更角标按当前数据和已读状态重新计算。把冲突、失败和成功输出接到现有片库状态。
-- [ ] 增加 `pnpm test:plugins --library-sync`，用两个真实宿主和同一 WebDAV 夹具触发离线、重连、同步后看片库页面。重跑任务 2 的 Rust 专项，执行新增浏览器专项及公开文档检查。
-- [ ] 提交 `feat(library): synchronize favorites and tracking through WebDAV`。
+- [x] 写 `independent_flags_and_deletions_converge`。A 取消收藏、B 开启追更、C 以滞后快照重新上线，合并后期望 `favorite=false`、`tracking=true`，另一设备新进度原样保存。断言取消追更不删除收藏或观看记录，缺少新增字段的旧同步快照可继续同步进度。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test library_sync`，确认新增操作未被同步。
+- [x] 复用任务 2 的版本合并，每个字段独立消解并发，保留跨设备传播删除所需记录。追更角标按当前数据和已读状态重新计算。把冲突、失败和成功输出接到现有片库状态。
+- [x] 增加 `pnpm test:plugins --library-sync`，用两个真实宿主和同一 WebDAV 夹具触发离线、重连、同步后看片库页面。重跑任务 2 的 Rust 专项，执行新增浏览器专项及公开文档检查。
+- [x] 提交 `feat(library): synchronize favorites and tracking through WebDAV`。

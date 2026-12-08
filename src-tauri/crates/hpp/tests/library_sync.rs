@@ -228,3 +228,112 @@ async fn write_back_preserves_local_change_during_sync() {
     assert_eq!((position(&phone).await, position(&tv).await), (None, None));
     task.abort();
 }
+
+#[tokio::test]
+async fn independent_flags_and_deletions_converge() {
+    let (url, _, task) = server().await;
+    let (_phone_dir, phone) = host().await;
+    let (_tv_dir, tv) = host().await;
+    let (_third_dir, third) = host().await;
+    let password = "library fixture";
+    let item = json!({"id":"show","title":"测试作品"});
+    dispatch(
+        &phone,
+        "library.put",
+        json!({"pluginId":"fixture.library","item":item,"favorite":true}),
+    )
+    .await
+    .unwrap();
+    progress(&phone, 40.0).await;
+    run(&phone, &url, password).await.unwrap();
+    run(&tv, &url, password).await.unwrap();
+    run(&third, &url, password).await.unwrap();
+
+    dispatch(
+        &phone,
+        "library.put",
+        json!({"pluginId":"fixture.library","item":item,"favorite":false}),
+    )
+    .await
+    .unwrap();
+    progress(&phone, 95.0).await;
+    let track = |episodes: Value, enable| {
+        json!({
+            "pluginId":"fixture.library","item":item,"playlistId":"main","enable":enable,"episodes":episodes
+        })
+    };
+    dispatch(
+        &tv,
+        "library.tracking.sync",
+        track(json!([{"id":"ep","index":1,"label":"第一集"}]), true),
+    )
+    .await
+    .unwrap();
+    run(&phone, &url, password).await.unwrap();
+    run(&tv, &url, password).await.unwrap();
+    run(&third, &url, password).await.unwrap();
+    for device in [&phone, &tv, &third] {
+        run(device, &url, password).await.unwrap();
+        let state = dispatch(
+            device,
+            "library.get",
+            json!({"pluginId":"fixture.library","mediaId":"show"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(state["favorite"], false);
+        assert_eq!(state["tracking"], true);
+        assert_eq!(state["lastProgress"]["positionSec"], 95.0);
+    }
+
+    let episodes =
+        json!([{"id":"ep","index":1,"label":"第一集"}, {"id":"second","index":2,"label":"第二集"}]);
+    dispatch(&tv, "library.tracking.sync", track(episodes, false))
+        .await
+        .unwrap();
+    run(&tv, &url, password).await.unwrap();
+    run(&phone, &url, password).await.unwrap();
+    let key = json!({"pluginId":"fixture.library","mediaId":"show"});
+    let updated = dispatch(&phone, "library.get", key.clone()).await.unwrap();
+    assert_eq!(updated["trackingUpdate"]["label"], "第二集");
+    dispatch(
+        &third,
+        "library.progress.set",
+        json!({
+            "pluginId":"fixture.library","mediaId":"show","playlistId":"main","episodeId":"second",
+            "positionSec":100.0,"completed":true,
+        }),
+    )
+    .await
+    .unwrap();
+    run(&third, &url, password).await.unwrap();
+    run(&tv, &url, password).await.unwrap();
+    let read = dispatch(&tv, "library.get", key.clone()).await.unwrap();
+    assert!(read["trackingUpdate"].is_null());
+
+    dispatch(
+        &tv,
+        "library.put",
+        json!({"pluginId":"fixture.library","item":item,"tracking":false}),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &phone,
+        "library.put",
+        json!({"pluginId":"fixture.library","item":item,"favorite":true}),
+    )
+    .await
+    .unwrap();
+    run(&phone, &url, password).await.unwrap();
+    run(&tv, &url, password).await.unwrap();
+    run(&third, &url, password).await.unwrap();
+    for device in [&phone, &tv, &third] {
+        run(device, &url, password).await.unwrap();
+        let state = dispatch(device, "library.get", key.clone()).await.unwrap();
+        assert_eq!(state["favorite"], true);
+        assert_eq!(state["tracking"], false);
+        assert_eq!(state["lastProgress"]["positionSec"], 100.0);
+    }
+    task.abort();
+}
