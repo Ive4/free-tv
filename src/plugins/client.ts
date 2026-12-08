@@ -41,7 +41,7 @@ export interface PreparedMedia {
   version: number;
   requestedAt?: number;
   sessionId: string; url: string; format: "hls" | "progressive" | "dash"; providerId: string;
-  playback: Omit<PlaybackInfo, "streams"> & { local?: { id: string; title: string } };
+  playback: Omit<PlaybackInfo, "streams"> & { local?: { id: string; title: string }; downloadable?: boolean };
   choices: { source: PlaybackChoices; resolver?: PlaybackChoices; resolverRoute?: ResolverRoute; external?: ExternalMedia; torrentFiles?: TorrentFileSelection };
 }
 export interface TorrentFileChoice { index: number; name: string; length: number }

@@ -41,11 +41,11 @@ Rust、Tokio、Torrent Player 引擎、HPP 媒体会话、Android Media3、iOS A
 
 **接口。** `download.add({ sessionId, version }) -> DownloadItem`、`download.list`、`download.pause/resume/remove({ id })`、`download.open({ id }) -> PreparedMedia`。队列身份来自已选逻辑内容及实际线路或 BT 文件，`DownloadItem.state` 为 `queued | running | paused | failed | complete`。
 
-- [ ] 写 `download_queue_restarts_without_duplicate_jobs`。同一会话点两次保存，预期 `items.length == 1`；下载读到一半时退出，重开后完整文件尚不可播放，恢复从已提交的边界进行。删除正在执行的条目时先取消其任务，再清掉该条目专属的临时文件。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads`，确认队列和重启入口缺失。
-- [ ] 用既有原子落盘机制保存版本化队列，单项状态变更和资源引用一致提交。调度让位于现有播放优先级，暂停或删除后终止待执行的上游读取。界面显示队列进度与真实失败原因，复用已有播放器打开已完成项。
-- [ ] 加入 `scripts/test-plugins.mjs --downloads`，覆盖重复保存、暂停、删除、列表与离线打开按钮。执行 Rust 专项、`pnpm test:plugins --downloads` 和 `pnpm build`。
-- [ ] 提交 `feat(downloads): persist and manage offline downloads`。
+- [x] 写 `download_queue_restarts_without_duplicate_jobs`。同一会话点两次保存，预期 `items.length == 1`；下载读到一半时退出，重开后完整文件尚不可播放，恢复从已提交的边界进行。删除正在执行的条目时先取消其任务，再清掉该条目专属的临时文件。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test downloads`，确认队列和重启入口缺失。
+- [x] 用既有原子落盘机制保存版本化队列，单项状态变更和资源引用一致提交。调度让位于现有播放优先级，暂停或删除后终止待执行的上游读取。界面显示队列进度与真实失败原因，复用已有播放器打开已完成项。
+- [x] 加入 `scripts/test-plugins.mjs --downloads`，覆盖重复保存、暂停、删除、列表与离线打开按钮。执行 Rust 专项、`pnpm test:plugins --downloads` 和 `pnpm build`。
+- [x] 提交 `feat(downloads): persist and manage offline downloads`。
 
 ## Task 2 · 下载 HTTP、HLS、DASH 和本地媒体
 

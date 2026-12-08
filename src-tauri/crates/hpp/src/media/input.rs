@@ -27,6 +27,10 @@ pub(super) struct FileMedia {
 }
 
 impl FileMedia {
+    pub(super) fn saved(file: File, name: String, length: u64) -> Self {
+        Self { file: Arc::new(Mutex::new(file)), name, length }
+    }
+
     pub async fn read(
         &self,
         offset: u64,
@@ -281,7 +285,7 @@ impl PluginManager {
             .and_then(Iterator::last)
             .filter(|name| !name.is_empty())
             .unwrap_or("网络视频");
-        let playback = json!({"local":{"id":format!("url:{:x}", Sha256::digest(target.as_str().as_bytes())), "title":name}});
+        let playback = json!({"local":{"id":format!("url:{:x}", Sha256::digest(target.as_str().as_bytes())), "title":name}, "downloadable":format == "progressive"});
         let base = MediaSessions::start(self).await?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let prepared = PreparedMedia {

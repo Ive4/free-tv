@@ -131,6 +131,7 @@ pub struct PluginManager {
     pub sessions: crate::media::MediaSessions,
     pub(crate) torrent_transfers: crate::media::torrent::TorrentTransfers,
     pub(crate) disk_cache: Arc<crate::disk_cache::DiskCache>,
+    pub(crate) downloads: crate::downloads::Downloads,
     pub library: crate::library::Library,
 }
 impl PluginManager {
@@ -198,6 +199,7 @@ impl PluginManager {
         let distribution_network = Arc::new(Self::new_distribution_network(&root, strict, cooldown.clone())?);
         Ok(Self {
             media_capabilities: Default::default(),
+            downloads: crate::downloads::Downloads::open(root.join("downloads"))?,
             root,
             document_reader: None,
             web_login: None,

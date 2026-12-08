@@ -15,7 +15,7 @@ use axum::{
 };
 use base64::Engine;
 use futures_util::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -34,6 +34,7 @@ static IMAGE_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
     once_cell::sync::Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
 mod preload;
 mod disk;
+mod export;
 mod playlists;
 mod probe;
 mod refresh;
@@ -43,6 +44,8 @@ mod torrent_open;
 mod input;
 mod dash;
 use torrent_open::TorrentContext;
+pub(crate) use export::{DownloadMedia, DownloadSource};
+pub(crate) use preload::content_range;
 #[derive(Default)]
 pub struct MediaSessions {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
@@ -100,7 +103,7 @@ pub struct PreparedMedia {
     /// Display-only choices; never expose provider URLs, headers or transform keys.
     pub choices: Value,
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct PlaybackSelection {
     pub stream_index: usize,
     pub resolver_id: Option<String>,
@@ -901,6 +904,7 @@ impl PluginManager {
             .map_or_else(|| uuid::Uuid::new_v4().to_string(), |(id, _)| id.clone());
         self.register_subtitles(&session, &base, &id, &provider, &mut playback, subtitle_providers).await?;
         self.register_audio_tracks(&session, &base, &id, &provider, &mut playback, audio_tracks).await?;
+        playback["downloadable"] = json!(method == "media.resolvePlayback" && format == "progressive" && selected["live"] != true);
         playback.as_object_mut().unwrap().remove("streams");
         let mut all = self.sessions.sessions.lock().unwrap();
         if replacement.is_none() && all.len() >= 64 {

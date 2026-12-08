@@ -7,7 +7,7 @@ import type { SourceStart } from "./plugins/sourceMatching";
 import type { RemoteImport } from "./plugins/PluginDistribution";
 export type Tab = "home" | "category" | "search" | "profile";
 export type Theme = "dark" | "light";
-export type PageInput = { kind: "plugins"; focusId?: string; importResultId?: string; remoteImport?: RemoteImport } | { kind: "settings" } | { kind: "cacheSettings" } | { kind: "openMedia" } | { kind: "remoteSmart" } | { kind: "remoteSearch"; query: string } | { kind: "media"; pluginId: string; mediaId: string; start?: SourceStart | HandoffStart } | { kind: "section"; pluginId: string; sectionId: string; title?: string } | { kind: "live"; pluginId: string } | { kind: "articles"; pluginId: string } | { kind: "article"; pluginId: string; articleId: string } | { kind: "feed"; pluginId: string } | { kind: "recommendations"; pluginId: string };
+export type PageInput = { kind: "plugins"; focusId?: string; importResultId?: string; remoteImport?: RemoteImport } | { kind: "settings" } | { kind: "cacheSettings" } | { kind: "openMedia" } | { kind: "downloads" } | { kind: "remoteSmart" } | { kind: "remoteSearch"; query: string } | { kind: "media"; pluginId: string; mediaId: string; start?: SourceStart | HandoffStart } | { kind: "section"; pluginId: string; sectionId: string; title?: string } | { kind: "live"; pluginId: string } | { kind: "articles"; pluginId: string } | { kind: "article"; pluginId: string; articleId: string } | { kind: "feed"; pluginId: string } | { kind: "recommendations"; pluginId: string };
 export type Page = PageInput & { key: string };
 function read<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; } catch { return fallback; } }
 function useApplication() {

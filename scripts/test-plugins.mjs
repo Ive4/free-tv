@@ -71,7 +71,9 @@ try {
   const upstream = [], distributionRequests = [];
   const distributionFiles = new Map();
   const delayedDownloads = new Map();
-  server = createServer((req, res) => {
+  let unblockDownload, downloadOffline = false;
+  const downloadDelay = new Promise(resolve => { unblockDownload = resolve; });
+  server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
     if (url.pathname.startsWith("/distribution/")) {
       distributionRequests.push({ path: url.pathname, headers: req.headers });
@@ -94,6 +96,14 @@ try {
     if (url.pathname === "/search") { type = "application/json"; body = Buffer.from(JSON.stringify({ items: [{ id: "one", title: "合成影像 · FreeTV", type: "short", cover: `${base}/cover.svg`, episodeCount: 3 }], next: null })); }
     else if (url.pathname === "/cover.svg") { type = "image/svg+xml"; body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#173b50"/><circle cx="220" cy="160" r="120" fill="#245e78"/><text x="35" y="340" fill="#b9e8ff" font-size="42">FreeTV</text><text x="35" y="380" fill="#7babbf" font-size="17">LOCAL FIXTURE</text></svg>'); }
     else if (mediaPath === "/clip.mp4" || torrentFixture) { body = clip; type = "video/mp4"; }
+    else if (url.pathname === "/download-clip.mp4") {
+      if (downloadOffline) { res.writeHead(503); return res.end(); }
+      if (req.headers.range === "bytes=0-262143") await downloadDelay;
+      if (res.destroyed) return;
+      body = clip;
+      type = "video/mp4";
+      res.setHeader("ETag", '"download-fixture"');
+    }
     else if (audioFixture && url.pathname === "/external-audio.wav") {
       if (req.headers["x-audio-fixture"] !== "audio-owner") {
         res.writeHead(403);
@@ -164,6 +174,59 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
   } else if (process.argv.includes("--phone-remote")) {
     await testPhoneRemote({ browser, connectPage, dispatch, ui, root, report });
     assert.deepEqual(errors, []);
+  } else if (process.argv.includes("--downloads")) {
+    const source = `
+      export const meta={id:"fixture.download-ui",name:"离线下载测试源",version:"1.0.0",protocol:1,allowInsecureHttp:true,defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
+      const item={id:"movie",title:"离线下载测试影片"};
+      export default ()=>({
+        search:{search(){return {items:[item],next:null};}},
+        media:{
+          getDetail(){return {...item,playlists:[{id:"main",episodes:[{id:"ep",index:1}]}]};},
+          resolvePlayback(){return {streams:[{url:${JSON.stringify(base + "/download-clip.mp4")},format:"progressive"}]};}
+        }
+      });
+    `;
+    assert.equal((await dispatch({action:"import",params:{code:source}})).value?.status, "ready");
+    try {
+      await page.reload();
+      const navigation = page.getByRole("navigation", { name:"主导航" });
+      await navigation.getByRole("button", { name:"搜索",exact:true }).click();
+      const search = page.getByRole("textbox",{name:"搜索所有插件"});
+      await search.fill("离线下载测试影片");
+      await search.press("Enter");
+      await page.getByRole("button", { name:/离线下载测试影片/ }).click();
+      await page.getByRole("button", { name:"立即播放",exact:true }).click();
+      await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.1);
+      await playerPanel(page, "播放设置");
+      const save = page.getByRole("button", {name:"保存离线",exact:true});
+      await save.click();
+      await page.getByRole("status").filter({hasText:"已加入离线下载"}).waitFor();
+      await save.click();
+      await page.getByRole("status").filter({hasText:"已加入离线下载"}).waitFor();
+      assert.equal((await dispatch({action:"download.list",params:{}})).value.length, 1);
+      await page.getByRole("button",{name:"返回",exact:true}).click();
+      await navigation.getByRole("button",{name:"我的",exact:true}).click();
+      await page.getByRole("button",{name:"离线下载",exact:true}).click();
+      await page.getByRole("button",{name:"暂停下载",exact:true}).click();
+      await page.getByRole("button",{name:"继续下载",exact:true}).waitFor();
+      unblockDownload();
+      await page.getByRole("button",{name:"继续下载",exact:true}).click();
+      const watch = page.getByRole("button",{name:"离线观看",exact:true});
+      await watch.waitFor();
+      const count = upstream.filter(request => request.url === "/download-clip.mp4").length;
+      downloadOffline = true;
+      await watch.click();
+      await page.getByRole("region",{name:"离线播放器"}).waitFor();
+      await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.2);
+      assert.equal(upstream.filter(request => request.url === "/download-clip.mp4").length, count);
+      page.once("dialog", dialog => void dialog.accept());
+      await page.getByRole("button",{name:"删除下载",exact:true}).click();
+      await page.getByText("还没有离线下载。", {exact:true}).waitFor();
+      assert.deepEqual(errors, []);
+      report.passed.push("离线下载任务去重、暂停、继续、上游失效后实际解码和删除");
+    } finally {
+      unblockDownload();
+    }
   } else if (process.argv.includes("--library-sync")) {
     await testLibrarySync({ page, browser, connectPage, dispatch, root, ui, report });
     assert.deepEqual(errors, []);

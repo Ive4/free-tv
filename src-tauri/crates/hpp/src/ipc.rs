@@ -25,6 +25,9 @@ pub async fn dispatch(
     params: Value,
 ) -> Result<Value> {
     let p = &params;
+    if let Some(action) = action.strip_prefix("download.") {
+        return crate::downloads::Downloads::operation(manager, action, p).await;
+    }
     if action == "library.sync.run" {
         return crate::library_sync::synchronize(&manager.library, p).await;
     }

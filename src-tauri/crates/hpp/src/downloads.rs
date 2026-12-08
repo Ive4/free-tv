@@ -1,0 +1,326 @@
+//! Downloads own their resources independently of the player.
+use crate::{
+    media::{DownloadMedia, DownloadSource},
+    store::atomic_write,
+    PluginError, PluginManager, Result,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::{sync::Semaphore, task::JoinHandle};
+use tokio_util::sync::CancellationToken;
+
+mod http;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum State {
+    Queued,
+    Running,
+    Paused,
+    Failed,
+    Complete,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadItem {
+    id: String,
+    title: String,
+    state: State,
+    bytes: u64,
+    total_bytes: Option<u64>,
+    error: Option<String>,
+    format: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Job {
+    #[serde(flatten)]
+    item: DownloadItem,
+    source: DownloadSource,
+    name: String,
+    etag: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Index {
+    version: u8,
+    items: BTreeMap<String, Job>,
+}
+
+struct Task {
+    cancel: CancellationToken,
+    worker: JoinHandle<Result<()>>,
+}
+
+pub(crate) struct Downloads {
+    root: PathBuf,
+    index: Mutex<Index>,
+    tasks: tokio::sync::Mutex<HashMap<String, Task>>,
+    queue: Semaphore,
+}
+
+fn id(value: &Value) -> Result<&str> {
+    value["id"]
+        .as_str()
+        .filter(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(|| PluginError::invalid("下载任务标识无效"))
+}
+
+fn missing() -> PluginError {
+    PluginError::new("NOT_FOUND", "下载任务不存在")
+}
+
+impl Downloads {
+    pub(crate) fn open(root: PathBuf) -> Result<Self> {
+        let mut index = match fs::read(root.join("index.json")) {
+            Ok(bytes) => serde_json::from_slice::<Index>(&bytes)
+                .map_err(|_| PluginError::internal("下载队列损坏，原文件已保留"))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Index {
+                version: 1,
+                items: BTreeMap::new(),
+            },
+            Err(error) => return Err(error.into()),
+        };
+        if index.version != 1 {
+            return Err(PluginError::new("UNSUPPORTED", "下载队列版本暂不支持"));
+        }
+        for job in index.items.values_mut() {
+            if matches!(job.item.state, State::Running | State::Queued) {
+                job.item.state = State::Paused;
+            }
+        }
+        Ok(Self {
+            root,
+            index: Mutex::new(index),
+            tasks: Default::default(),
+            queue: Semaphore::new(1),
+        })
+    }
+
+    fn get(&self, id: &str) -> Result<Job> {
+        self.index
+            .lock()
+            .unwrap()
+            .items
+            .get(id)
+            .cloned()
+            .ok_or_else(missing)
+    }
+
+    fn commit<T>(&self, mutate: impl FnOnce(&mut BTreeMap<String, Job>) -> Result<T>) -> Result<T> {
+        let mut actual = self.index.lock().unwrap();
+        let mut next = actual.clone();
+        let result = mutate(&mut next.items)?;
+        atomic_write(
+            &self.root.join("index.json"),
+            &serde_json::to_vec(&next).unwrap(),
+        )?;
+        *actual = next;
+        Ok(result)
+    }
+
+    fn update(&self, id: &str, mutate: impl FnOnce(&mut Job)) -> Result<Job> {
+        self.commit(|items| {
+            let job = items.get_mut(id).ok_or_else(missing)?;
+            mutate(job);
+            Ok(job.clone())
+        })
+    }
+
+    fn payload(&self, id: &str) -> PathBuf {
+        self.root.join(id).join("payload")
+    }
+
+    async fn stop_task(&self, tasks: &mut HashMap<String, Task>, id: &str) -> Result<()> {
+        if let Some(task) = tasks.remove(id) {
+            task.cancel.cancel();
+            task.worker
+                .await
+                .map_err(|_| PluginError::internal("下载任务已中断"))??;
+        }
+        Ok(())
+    }
+
+    async fn spawn(
+        host: &Arc<PluginManager>,
+        id: &str,
+        initial: Option<DownloadMedia>,
+        cancel: CancellationToken,
+        tasks: &mut HashMap<String, Task>,
+    ) -> Result<DownloadItem> {
+        let downloads = &host.downloads;
+        if let Some(task) = tasks.get(id).filter(|task| !task.worker.is_finished()) {
+            if !task.cancel.is_cancelled() {
+                return Ok(downloads.get(id)?.item);
+            }
+        }
+        downloads.stop_task(tasks, id).await?;
+        let job = downloads.get(id)?;
+        if job.item.state == State::Complete {
+            return Ok(job.item);
+        }
+        let job = downloads.update(id, |job| {
+            job.item.state = State::Queued;
+            job.item.error = None;
+        })?;
+        let worker = tokio::spawn(Self::run(
+            host.clone(),
+            job.clone(),
+            initial,
+            cancel.clone(),
+        ));
+        tasks.insert(id.into(), Task { cancel, worker });
+        Ok(job.item)
+    }
+
+    async fn run(
+        host: Arc<PluginManager>,
+        job: Job,
+        initial: Option<DownloadMedia>,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        let downloads = &host.downloads;
+        let id = &job.item.id;
+        let work = async {
+            let _slot = tokio::select! {
+                _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                permit = downloads.queue.acquire() => permit.map_err(|_| PluginError::cancelled())?,
+            };
+            downloads.update(id, |job| job.item.state = State::Running)?;
+            let media = match initial {
+                Some(media) => media,
+                None => {
+                    host.restore_download_media(&job.source, cancel.clone())
+                        .await?
+                }
+            };
+            http::transfer(&host, job.clone(), media, &cancel).await
+        };
+        let result = work.await;
+        downloads.update(id, |job| match result {
+            Ok(()) => job.item.state = State::Complete,
+            Err(_) if cancel.is_cancelled() => job.item.state = State::Paused,
+            Err(error) => {
+                job.item.state = State::Failed;
+                job.item.error = Some(error.message);
+            }
+        })?;
+        Ok(())
+    }
+
+    pub(crate) async fn operation(
+        host: &Arc<PluginManager>,
+        action: &str,
+        p: &Value,
+    ) -> Result<Value> {
+        let downloads = &host.downloads;
+        if action == "list" {
+            return Ok(json!(downloads
+                .index
+                .lock()
+                .unwrap()
+                .items
+                .values()
+                .map(|job| &job.item)
+                .collect::<Vec<_>>()));
+        }
+        if action == "add" {
+            let session = p["sessionId"]
+                .as_str()
+                .ok_or_else(|| PluginError::invalid("缺少播放会话"))?;
+            let version = p["version"]
+                .as_u64()
+                .ok_or_else(|| PluginError::invalid("缺少媒体版本"))?;
+            let cancel = CancellationToken::new();
+            let media = host.download_media(session, version, cancel.clone())?;
+            let id = crate::disk_cache::digest(&serde_json::to_string(&media.source).unwrap());
+            let mut tasks = downloads.tasks.lock().await;
+            if let Ok(job) = downloads.get(&id) {
+                return Ok(json!(job.item));
+            }
+            let title = p["title"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty())
+                .map(|title| title.chars().take(200).collect())
+                .unwrap_or_else(|| media.title.clone());
+            let job = Job {
+                item: DownloadItem {
+                    id: id.clone(),
+                    title,
+                    state: State::Queued,
+                    bytes: 0,
+                    total_bytes: None,
+                    error: None,
+                    format: media.format.clone(),
+                },
+                source: media.source.clone(),
+                name: media.name.clone(),
+                etag: None,
+            };
+            downloads.commit(|items| {
+                items.insert(id.clone(), job);
+                Ok(())
+            })?;
+            return Ok(json!(
+                Self::spawn(host, &id, Some(media), cancel, &mut tasks).await?
+            ));
+        }
+        let id = id(p)?;
+        let mut tasks = downloads.tasks.lock().await;
+        let item = match action {
+            "pause" => {
+                downloads.stop_task(&mut tasks, id).await?;
+                let job = downloads.update(id, |job| {
+                    if job.item.state != State::Complete {
+                        job.item.state = State::Paused;
+                    }
+                })?;
+                json!(job.item)
+            }
+            "resume" => {
+                json!(Self::spawn(host, id, None, CancellationToken::new(), &mut tasks).await?)
+            }
+            "remove" => {
+                downloads.get(id)?;
+                downloads.stop_task(&mut tasks, id).await?;
+                match fs::remove_dir_all(downloads.root.join(id)) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error.into()),
+                }
+                downloads.commit(|items| {
+                    items.remove(id);
+                    Ok(())
+                })?;
+                Value::Null
+            }
+            "open" => {
+                let job = downloads.get(id)?;
+                if job.item.state != State::Complete {
+                    return Err(PluginError::new(
+                        "INTERACTION_REQUIRED",
+                        "下载完成后才能离线观看",
+                    ));
+                }
+                let file = fs::File::open(downloads.payload(id))?;
+                let length = file.metadata()?.len();
+                if length != job.item.bytes {
+                    return Err(PluginError::invalid("下载文件不完整"));
+                }
+                json!(
+                    host.open_download_file(id, &job.item.title, &job.name, file, length)
+                        .await?
+                )
+            }
+            _ => return Err(PluginError::new("UNSUPPORTED", "未知下载操作")),
+        };
+        Ok(item)
+    }
+}

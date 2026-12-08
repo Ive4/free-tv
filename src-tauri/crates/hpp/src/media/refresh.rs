@@ -1,7 +1,7 @@
 use super::*;
 
-#[derive(Clone)]
-pub(super) struct Input {
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Input {
     pub plugin_id: String,
     pub method: String,
     pub params: Value,

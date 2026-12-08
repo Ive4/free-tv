@@ -4,6 +4,7 @@ import { BrowseFrame, Notice } from "./BrowsePages";
 import { cancelTorrentSelection, pluginCommand, pluginError, releaseMedia, type PreparedMedia, type TorrentFileSelection } from "./client";
 import PluginPlayer from "./PluginPlayer";
 import TorrentFiles from "./TorrentFiles";
+import { SaveOffline } from "./DownloadsPage";
 
 export default function OpenMedia({ active, onBack }: { active: boolean; onBack: () => void }) {
   const [address, setAddress] = useState("");
@@ -72,6 +73,7 @@ export default function OpenMedia({ active, onBack }: { active: boolean; onBack:
     {selection && <TorrentFiles files={selection.files} busy={busy} onChoose={fileIndex => {
       void begin(requestId => pluginCommand("media.torrent.select", { requestId, fileIndex }), selection.requestId);
     }} onCancel={() => { cancel(); setSelection(null); }}/>}
+    {playing?.media.playback.downloadable && <SaveOffline key={playing.media.sessionId} media={playing.media}/>}
     {playing && <section className="hpp-player-box legacy-inline-player" aria-label="媒体播放器">
       <PluginPlayer key={playing.media.sessionId} media={playing.media} active={active} preparing={false} autoPlay
         position={playing.position}

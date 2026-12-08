@@ -9,6 +9,7 @@ import TorrentFiles from "./TorrentFiles";
 import { initialPlaybackSelection, rememberPlaybackSelection, type PlaybackSelection } from "./playbackSelection";
 import { usePluginRequests } from "./usePluginRequests";
 import PluginPlayer from "./PluginPlayer";
+import { SaveOffline } from "./DownloadsPage";
 import type { FeedPresentation } from "../components/Feed";
 import { useAssetUrls } from "./MediaCards";
 import type { Episode, MediaDetail, MediaItem, Page } from "./protocol";
@@ -679,6 +680,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     {choices.resolver && <PlaybackOptions stage="解析器" choices={choices.resolver} disabled={busy} onServer={serverId=>selectPlayback({resolverServers:{...selection.current.resolverServers,[choices.resolver!.pluginId]:serverId},resolverStreamIndex:0})} onStream={resolverStreamIndex=>selectPlayback({resolverStreamIndex}, choices.resolver?.streams[resolverStreamIndex]?.kind)}/>}</>}
     <button disabled={busy||!active} onClick={refresh}>刷新播放</button><button disabled={busy||!active} onClick={()=>selectPlayback({serverId:undefined,resolverId:undefined,streamIndex:0,resolverStreamIndex:0,resolverServers:{}})}>使用默认播放选择</button>
     <button disabled={busy||!detail} onClick={openSourceSwitcher}>换源</button>
+    {media?.playback.downloadable && <SaveOffline key={media.sessionId} media={media} title={item?.title}/>}
     {current.current && <button disabled={busy || !active} onClick={() => {
       const playing = current.current!;
       void play(playing.ep, "play", playing.playlistId, selection.current, {

@@ -156,6 +156,7 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
     onChange={setKind}/>;
   return <div className={"hpp-page hpp-library-page refined-page discovery-page"+(isMobile?" refined-mobile":"")}><header className="hpp-header">
     <h1>我的</h1>
+    <div className="hpp-header-tools"><Button onClick={() => app.push({kind:"downloads"})}>离线下载</Button></div>
     {kind === "tv" && <div className="hpp-header-tools">
       <Button className="library-device-button" onClick={openSmart}><ISparkF size={16}/>智能服务</Button>
     </div>}
