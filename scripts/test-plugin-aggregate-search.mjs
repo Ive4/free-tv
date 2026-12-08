@@ -7,11 +7,12 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
   const template = await readFile(join(root, "src-tauri/crates/hpp/tests/fixtures/aggregate-search.js"), "utf8");
   const indices = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0"));
   const fixtureIds = indices.map(index => `fixture.aggregate-${index}`);
-  for (const index of indices) {
+  const install = async index => {
     const code = template.replaceAll("__SOURCE_INDEX__", index).replaceAll("__BASE_URL__", base);
     const imported = await dispatch({ action: "import", params: { code } });
     assert(imported.ok && imported.value.status === "ready", JSON.stringify(imported));
-  }
+  };
+  await install("01");
 
   const page = await browser.newPage({
     userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
@@ -73,6 +74,43 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
     const toggle = page.getByRole("button", { name: /搜索范围.*个来源/ });
     if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
   };
+  const scrollToMore = async () => {
+    await page.locator(".hpp-more:visible").last().scrollIntoViewIfNeeded();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+
+  const more = page.getByRole("button", { name: "加载更多 · 聚合片源 01", exact: true });
+  const repeatedCursor = page.getByRole("alert").filter({ hasText: "重复分页游标" });
+  await submit("单源综合分页");
+  await progress(1, 1).waitFor();
+  await scrollToMore();
+  assert.deepEqual(queryCalls("单源综合分页").map(call => call.cursor), [undefined], "All mode remains manual with only one eligible source");
+  await more.click();
+  await result("单源综合分页 · 下一页").waitFor();
+  await repeatedCursor.waitFor();
+
+  await submit("空字符串游标");
+  await progress(1, 1).waitFor();
+  await more.waitFor();
+  assert.deepEqual(queryCalls("空字符串游标").map(call => call.cursor), [undefined]);
+  await more.click();
+  await result("空字符串游标 · 下一页").waitFor();
+  await repeatedCursor.waitFor();
+  assert.deepEqual(queryCalls("空字符串游标").map(call => call.cursor), [undefined, ""]);
+  assert.equal(await more.count(), 0);
+
+  await rail.getByRole("button", { name: "分类", exact: true }).click();
+  const categoryCard = title => page.locator(".hpp-media-card").getByText(title, { exact: true });
+  await categoryCard("空游标分类 · 0").waitFor();
+  await scrollToMore();
+  await categoryCard("空游标分类 · 下一页").waitFor();
+  await repeatedCursor.waitFor();
+  report.passed.push("All mode with only one source still needs a click, and search plus category pagination pass an empty cursor unchanged and stop on repeats");
+
+  for (const index of indices) if (index !== "01") await install(index);
+  await page.reload();
+  await page.getByText("全部 60 个来源", { exact: true }).waitFor();
+  peakSearchCalls = 0;
 
   const releaseMixed = hold("混合查询", fixtureIds[0]);
   try {
@@ -99,9 +137,7 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
   assert.deepEqual([...firstPageIds].sort(), fixtureIds);
   assert.equal(await progress(60).count(), 1);
   await page.getByRole("button", { name: "重试 聚合片源 03", exact: true }).waitFor();
-  const more = page.getByRole("button", { name: "加载更多 · 聚合片源 01", exact: true });
-  await more.scrollIntoViewIfNeeded();
-  await more.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await scrollToMore();
   const nextPageCallsBeforeClick = queryCalls("混合查询").filter(call => call.cursor !== undefined).length;
   assert.equal(nextPageCallsBeforeClick, 0);
   await more.click();

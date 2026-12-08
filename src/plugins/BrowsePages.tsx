@@ -64,8 +64,8 @@ function HomeSource({plugin:p,open,openSection,refreshToken}:{plugin:InstalledPl
   useEffect(()=>{if(lastRefresh.current!==refreshToken){lastRefresh.current=refreshToken;list.refresh();}},[refreshToken]);
   return <section className="hpp-home-source" aria-label={p.meta.name+"的推荐"}><Notice error={list.error||list.warning}/>{list.error&&<button onClick={list.retry}>重试 {p.meta.name}</button>}{list.busy&&!list.page&&<div className="hpp-skeleton" aria-label="正在加载推荐"/>}
     {sections.map(s=><HomeSection key={s.id} plugin={p} section={s} open={open} openSection={openSection}/>)}
-    {list.page && !sections.length && !list.page.next && !list.busy && !list.error && <p className="cinema-content-state">暂无推荐作品。</p>}
-    {list.page?.next&&<PageLoadMore next={list.page.next} busy={list.busy} error={list.error} more={list.more} label={"更多推荐分区 · "+p.meta.name}/>}
+    {list.page && !sections.length && list.page.next == null && !list.busy && !list.error && <p className="cinema-content-state">暂无推荐作品。</p>}
+    {list.page?.next != null && <PageLoadMore next={list.page.next} busy={list.busy} error={list.error} more={list.more} label={"更多推荐分区 · "+p.meta.name}/>}
   </section>;
 }
 function HomeSection({plugin:p,section:s,open,openSection}:{plugin:InstalledPlugin;section:Section;open:OpenMedia;openSection:OpenSection}) {
@@ -215,6 +215,7 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
   const [filters,setFilters]=useState<Filter[]>([]),[values,setValues]=useState<Record<string,string[]>>({});
   const [viewMode,setViewMode]=useState<"grid"|"detail">("grid");
   const [showScope,setShowScope]=useState(!isMobile),inputRef=useRef<HTMLInputElement>(null);
+  const initialIntent = useRef({ value: initialQuery, pending: initialQuery });
   const scopeId = useId();
   const [history,setHistory]=useState<string[]>(()=>{try{const saved=JSON.parse(localStorage.getItem("hpp.searchHistory")||"[]");return Array.isArray(saved)?[...new Set<string>(saved.filter((v:unknown):v is string=>typeof v==="string"&&!!v.trim()))].slice(0,20):[];}catch{return [];}});
   useEffect(()=>{try{localStorage.setItem("hpp.searchHistory",JSON.stringify(history));}catch{/* Search remains usable if storage is unavailable. */}},[history]);
@@ -235,7 +236,9 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
   }, [scopeKey]);
   const search = (term = query, searchFilters = values) => {
     const trimmed = term.trim();
-    if (!trimmed || !hasSources) return;
+    if (!trimmed) return;
+    initialIntent.current.pending = undefined;
+    if (!hasSources) return;
     setQuery(trimmed);
     setHistory(old => [trimmed, ...old.filter(entry => entry !== trimmed)].slice(0, 20));
     setChoice(null);
@@ -243,7 +246,15 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
     submit(trimmed, searchFilters);
   };
   useEffect(() => {
-    if (initialQuery) search(initialQuery);
+    if (initialIntent.current.value !== initialQuery) initialIntent.current = { value: initialQuery, pending: initialQuery };
+    const term = initialIntent.current.pending;
+    if (!term || !hasSources) return;
+    let live = true;
+    // StrictMode replays mount effects before a route can consume its initial search.
+    queueMicrotask(() => {
+      if (live && initialIntent.current.pending === term) search(term);
+    });
+    return () => { live = false; };
   }, [initialQuery, hasSources]);
   const changeFilters = (next: Record<string, string[]>) => {
     setValues(next);
@@ -268,7 +279,16 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
   const allFailed = activeSources.length > 0 && activeSources.every(({ meta: { id } }) => sourceResult(id)?.kind === "failed");
   const submitting = run !== null && query.trim() === submitted && run.completed < run.sources.size;
   const popularSources = chosen.filter(plugin => trending[plugin.meta.id]?.length);
-  const clear=()=>{clearResults();suggestRequest.cancelAll();setQuery("");setChoice(null);setSuggest([]);inputRef.current?.focus();};
+  const resetSearch = () => {
+    initialIntent.current.pending = undefined;
+    clearResults();
+    suggestRequest.cancelAll();
+    setQuery("");
+    setChoice(null);
+    setSuggest([]);
+  };
+  const clear = () => { resetSearch(); inputRef.current?.focus(); };
+  const manageSources = () => { resetSearch(); manage(); };
   const openGroup=(group:SearchHit[])=>group.length>1?setChoice(group):open(group[0].pluginId,group[0].item.id);
   return <div className={"refined-page refined-search discovery-page legacy-search-page absolute inset-0 bg-bg flex flex-col"+(isMobile?" refined-mobile":"")}>
     <header className="refined-search-heading"><h1>搜索</h1></header>
@@ -294,7 +314,7 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
       <Panel as="section" aria-label="搜索范围" id={scopeId} className={`refined-scope${showScope ? " is-open" : ""}`}>
         <SearchScope sources={available} chosen={chosen}/>
         {!!filters.length && <FilterControls filters={filters} values={values} change={changeFilters}/>}
-        {(available.length > 0 || !!submitted) && <Button className="search-scope-manage" onClick={manage}><ICpu size={15}/>管理插件</Button>}
+        {(available.length > 0 || !!submitted) && <Button className="search-scope-manage" onClick={manageSources}><ICpu size={15}/>管理插件</Button>}
       </Panel>
       <div className="refined-search-results">
       {!!suggest.length&&query!==submitted&&<div className="flex flex-wrap gap-2 mb-3" aria-label="搜索建议">{suggest.map(s=><button className="px-3 h-8 rounded-(--r-ctl) bg-s3 text-xs text-on pressable" key={s} onClick={()=>search(s)}>{s}</button>)}</div>}
@@ -311,8 +331,8 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
           </div>)}
         </section>}
         </div><aside className="refined-search-sources">
-          {!available.length ? <EmptySources manage={manage}/> : <>
-            <div className="refined-section-heading"><h2>参与搜索的来源</h2>{!showScope && <button onClick={manage}>管理插件<IChevR size={14}/></button>}</div>
+          {!available.length ? <EmptySources manage={manageSources}/> : <>
+            <div className="refined-section-heading"><h2>参与搜索的来源</h2>{!showScope && <button onClick={manageSources}>管理插件<IChevR size={14}/></button>}</div>
             {chosen.length ? <ul className="refined-source-list">{chosen.map(plugin => <li className="refined-source-row" key={plugin.meta.id}>
               <span className="refined-glyph" aria-hidden="true"><ISource size={20}/></span>
               <span className="refined-source-identity"><strong>{plugin.meta.name}</strong><small>v{plugin.meta.version}</small></span>
@@ -347,11 +367,11 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
           const failed = source?.kind === "failed" || pagination?.kind === "failed";
           const message = source?.kind === "failed" ? source.message : pagination && "message" in pagination ? pagination.message : "";
           const next = source?.kind === "ready" ? source.page.next : null;
-          if (!message && !next) return null;
+          if (!message && next == null) return null;
           return <section key={id}>
             <Notice error={message}/>
             {failed && <button className="text-primary text-xs py-3" onClick={() => retry(id)}>{activeTab === "all" ? `重试 ${name}` : "重试搜索"}</button>}
-            {next && <PageLoadMore next={next} busy={paging(source)} error={message} more={() => failed ? retry(id) : more(id)} label={`加载更多 · ${name}`} auto={activeTab !== "all" || chosen.length === 1}/>}
+            {next != null && <PageLoadMore next={next} busy={paging(source)} error={message} more={() => failed ? retry(id) : more(id)} label={`加载更多 · ${name}`} auto={activeTab !== "all"}/>}
           </section>;
         })}
       </>}</div>

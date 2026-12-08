@@ -811,8 +811,78 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
       await target.dispose();
       return field;
     };
-    assert.equal(await send({ kind: "search", query: "虚构" }), "电视已接受搜索。");
     const field = desktop.getByRole("textbox", { name: "搜索所有插件" });
+    const searchButton = desktop.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true });
+    const searchMode = mode => desktop.locator(".refined-scope-segments").getByRole("button", { name: mode, exact: true });
+    const localSource = desktop.getByRole("checkbox", { name: "本地虚构影院", exact: true });
+    const summary = desktop.locator(".search-result-summary");
+    const remoteSearch = async query => assert.equal(await send({ kind: "search", query }), "电视已接受搜索。");
+    const settledInput = () => field.evaluate(input => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(input.value)))));
+
+    await nav.getByRole("button", { name: "搜索", exact: true }).click();
+    await searchMode("多选").click();
+    for (const selected of await desktop.locator(".hpp-scope input:checked").all()) await selected.uncheck();
+    await localSource.check();
+    await nav.getByRole("button", { name: "首页", exact: true }).click();
+    await remoteSearch("最初的遥控关键词");
+    await summary.getByText("最初的遥控关键词", { exact: true }).waitFor();
+    await desktop.getByRole("button", { name: "清除搜索", exact: true }).click();
+    await localSource.uncheck();
+    await localSource.check();
+    assert.equal(await settledInput(), "", "Restoring the scope after clear must not replay the consumed remote query");
+    assert.equal(await summary.count(), 0);
+
+    await remoteSearch("新的遥控关键词");
+    await summary.getByText("新的遥控关键词", { exact: true }).waitFor();
+    await field.fill("手动替换关键词");
+    await searchButton.click();
+    await summary.getByText("手动替换关键词", { exact: true }).waitFor();
+    await localSource.uncheck();
+    await localSource.check();
+    assert.equal(await settledInput(), "手动替换关键词");
+    assert.equal(await summary.count(), 0);
+    report.passed.push("Remote search consumes its initial query once, accepts a fresh remote query and respects clear or a manual replacement when sources become eligible again");
+
+    const managedQuery = "打开管理前的遥控关键词";
+    const heldSearch = Promise.withResolvers(), releaseSearch = Promise.withResolvers();
+    const ipc = "**/__hpp_test_ipc";
+    const holdSearch = async route => {
+      const request = route.request().postDataJSON();
+      if (request.action !== "call" || request.params.method !== "search.search" || request.params.args.query !== managedQuery) {
+        return route.fallback();
+      }
+      const response = await dispatch(request);
+      assert(response.ok, JSON.stringify(response));
+      heldSearch.resolve(request.params.requestId);
+      await releaseSearch.promise;
+      await route.fulfill({ json: response });
+    };
+    await desktop.route(ipc, holdSearch);
+    try {
+      await remoteSearch(managedQuery);
+      await summary.getByText(managedQuery, { exact: true }).waitFor();
+      const requestId = await heldSearch.promise;
+      const cancelled = desktop.waitForResponse(response => {
+        if (!response.url().endsWith("/__hpp_test_ipc")) return false;
+        const payload = response.request().postDataJSON();
+        return payload?.action === "cancel" && payload.params.requestId === requestId;
+      }, { timeout: 3000 });
+      await desktop.locator(".search-scope-manage").click();
+      assert((await cancelled).ok());
+    } finally {
+      releaseSearch.resolve();
+      await desktop.unroute(ipc, holdSearch);
+    }
+    await desktop.getByRole("heading", { name: "插件中心", exact: true }).waitFor();
+    await desktop.getByRole("button", { name: "返回", exact: true }).click();
+    assert.equal(await settledInput(), "");
+    assert.equal(await summary.count(), 0);
+    report.passed.push("Opening plugin management from the remote search cancels its owned IPC request and drops a late result");
+    await searchMode("全部").click();
+    await nav.getByRole("button", { name: "首页", exact: true }).click();
+
+    assert.equal(await send({ kind: "search", query: "虚构" }), "电视已接受搜索。");
     const searchTarget = await remoteTarget(field, "搜索所有插件");
     assert.match(await send({ kind: "fill", field: searchTarget.id, value: "测试片名", public: true }), /^已填入电视/);
     assert.equal(await field.inputValue(), "测试片名");

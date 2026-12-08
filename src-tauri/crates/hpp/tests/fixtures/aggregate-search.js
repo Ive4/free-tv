@@ -12,10 +12,18 @@ function item(id) {
   return { id, title: id, type: "movie" };
 }
 
+function firstPage(query) {
+  return Array.from({ length: 18 }, (_, number) => item(`${query} · ${number}`));
+}
+
 export default function (hg) {
   return {
     search: {
       async search({ query, cursor }) {
+        if (query === "单源综合分页" || query === "空字符串游标") {
+          const next = query === "单源综合分页" ? "opaque:next" : "";
+          return { items: cursor === undefined ? firstPage(query) : [item(query + " · 下一页")], next };
+        }
         if (query === "混合查询" && index === "00") {
           await new Promise(resolve => setTimeout(resolve, 120));
         }
@@ -36,6 +44,12 @@ export default function (hg) {
           items: [first],
           next: index === "01" && (query === "混合查询" || query === "分栏分页") ? "opaque:next" : null,
         };
+      },
+    },
+    catalog: {
+      getCategories() { return [{ id: "empty-cursor", label: "空游标分类" }]; },
+      list({ cursor }) {
+        return { items: cursor === "" ? [item("空游标分类 · 下一页")] : firstPage("空游标分类"), next: "" };
       },
     },
     media: {

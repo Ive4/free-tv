@@ -157,7 +157,7 @@ export function useSearchResults(plugins: readonly InstalledPlugin[], scopeKey: 
     if (retry && result.kind === "failed") {
       work.queue.push({ kind: "first", plugin });
       setSource(work, pluginId, { kind: "queued" });
-    } else if (result.kind === "ready" && result.pagination.kind === (retry ? "failed" : "idle") && result.page.next) {
+    } else if (result.kind === "ready" && result.pagination.kind === (retry ? "failed" : "idle") && result.page.next != null) {
       work.queue.push({ kind: "page", plugin, page: result.page, cursor: result.page.next });
       setSource(work, pluginId, { ...result, pagination: { kind: "queued" } });
     } else {
