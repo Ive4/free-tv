@@ -4,6 +4,7 @@ import type { MediaItem } from "./protocol";
 import { clearMetadataCache } from './metadataCache';
 import { emptyUpdateState, pendingUpdates, tickPluginUpdates, type UpdateState } from "./updateClient";
 import { usePluginImport } from "./usePluginImport";
+import { librarySyncEvent, syncLibrary, type LibrarySyncUpdate } from "./LibrarySync";
 import { DEFAULT_SOURCE_CHECK_CONCURRENCY, DEFAULT_SOURCE_CHECK_TIMEOUT, MAX_SOURCE_CHECK_CONCURRENCY, MAX_SOURCE_CHECK_TIMEOUT, useSourceChecks } from "./useSourceChecks";
 
 export interface LocalProgress { pluginId: string; mediaId: string; playlistId?: string; episodeId: string; positionSec: number; durationSec?: number; at: number }
@@ -85,6 +86,20 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
   }, []);
   useEffect(() => { try { localStorage.setItem("hpp.preferences", JSON.stringify(prefs)); } catch { setError("无法保存显示偏好"); } }, [prefs]);
   const refreshLibrary = useCallback(async () => { setLibrary(await pluginCommand<LibraryEntry[]>("library.list")); }, []);
+  useEffect(() => {
+    const online = () => void syncLibrary(true);
+    const updated = (event: Event) => {
+      if ("lastSuccessAt" in (event as CustomEvent<LibrarySyncUpdate>).detail) {
+        void refreshLibrary().catch(cause => setError(pluginError(cause)));
+      }
+    };
+    window.addEventListener("online", online);
+    window.addEventListener(librarySyncEvent, updated);
+    return () => {
+      window.removeEventListener("online", online);
+      window.removeEventListener(librarySyncEvent, updated);
+    };
+  }, [refreshLibrary]);
   const listGeneration = useRef(0);
   const reload = useCallback(async () => {
     const generation = ++listGeneration.current;

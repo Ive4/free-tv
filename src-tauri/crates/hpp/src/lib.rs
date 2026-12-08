@@ -7,6 +7,7 @@ mod forms;
 pub mod ipc;
 mod kazumi;
 pub mod library;
+mod library_sync;
 pub mod manager;
 mod m3u;
 pub mod media;

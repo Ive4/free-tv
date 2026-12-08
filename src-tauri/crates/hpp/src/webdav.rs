@@ -51,6 +51,10 @@ pub(crate) struct RemoteFile {
 
 impl WebDav {
     pub(crate) fn new(connection: Connection) -> Result<Self> {
+        Self::for_file(connection, FILE_NAME)
+    }
+
+    pub(crate) fn for_file(connection: Connection, name: &str) -> Result<Self> {
         let Connection {
             url,
             username,
@@ -110,7 +114,7 @@ impl WebDav {
         file.path_segments_mut()
             .expect("HTTP URL has path segments")
             .pop_if_empty()
-            .push(FILE_NAME);
+            .push(name);
 
         let client = builder
             .build()

@@ -5,6 +5,7 @@ import { pluginCommand, pluginError } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import { useAssetUrls } from "./MediaCards";
 import { syncTracking } from "./tracking";
+import LibrarySyncControls from "./LibrarySync";
 import type { MediaDetail } from "./protocol";
 import { Button, SegmentedControl } from "../components/ui";
 import { PhoneRemotePanel } from "../remote/PhoneRemote";
@@ -171,6 +172,7 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
     {kind === "tv" ? <PhoneRemotePanel active={active} openSmart={openSmart}/> : <>
     <div className="library-workspace">
       {!isMobile && tabs}
+      <LibrarySyncControls active={active}/>
       <div className="library-control-bar">
         <div className="library-search hg-search-bar" role="search" aria-label="筛选片库">
           <div className="library-search-field">

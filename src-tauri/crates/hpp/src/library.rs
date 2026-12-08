@@ -1,5 +1,6 @@
 //! Host-owned library, independent of plugin storage and installation lifetime.
 use crate::{
+    library_sync::{HistoryRecord, LibrarySyncSnapshot, LocalSyncState, Revision},
     model,
     store::{atomic_write, now},
     PluginError, Result,
@@ -21,6 +22,8 @@ struct Data {
     associations: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     tracking: BTreeMap<String, TrackedEpisodes>,
+    #[serde(default)]
+    sync: LocalSyncState,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -50,6 +53,11 @@ impl TrackedEpisodes {
 pub struct Library {
     path: PathBuf,
     data: Mutex<Data>,
+    pub(crate) sync_gate: tokio::sync::Mutex<()>,
+}
+pub(crate) struct LibrarySyncReport {
+    pub(crate) last_success_at: u64,
+    pub(crate) changed: usize,
 }
 fn key(parts: &[&str]) -> String {
     serde_json::to_string(parts).unwrap()
@@ -81,6 +89,63 @@ fn progress_key(p: &Value) -> Result<String> {
     ]))
     .unwrap())
 }
+
+fn history_identity(key: &str) -> Result<(String, String, Option<String>, String)> {
+    let identity: (String, String, Option<String>, String) = serde_json::from_str(key)
+        .map_err(|_| PluginError::invalid("远端片库分集标识无效"))?;
+    if [&identity.0, &identity.1, &identity.3].into_iter().chain(identity.2.iter())
+        .any(|part| part.is_empty() || part.len() > 256)
+        || serde_json::to_string(&identity).unwrap() != key
+    {
+        return Err(PluginError::invalid("远端片库分集标识无效"));
+    }
+    Ok(identity)
+}
+
+fn sync_item(item: &Value) -> Value {
+    let mut item = item.clone();
+    model::keep(item.as_object_mut().unwrap(), &["id", "title", "type", "year"]);
+    item
+}
+
+pub(crate) fn validate_synced_progress(key: &str, record: &HistoryRecord) -> Result<()> {
+    let (_, media_id, _, _) = history_identity(key)?;
+    match (&record.progress, &record.item) {
+        (None, None) => Ok(()),
+        (Some(progress), Some(item))
+            if progress_key(progress)? == key
+                && ident(item, "id")? == media_id
+                && item["title"].as_str().is_some_and(|title| !title.is_empty())
+                && progress["positionSec"].as_f64().is_some_and(|seconds| seconds.is_finite() && seconds >= 0.0)
+                && progress["at"].as_u64().is_some() =>
+        {
+            if progress.get("durationSec").is_some_and(|value| {
+                !value.as_f64().is_some_and(|seconds| seconds.is_finite() && seconds >= 0.0)
+            }) {
+                return Err(PluginError::invalid("远端片库片长无效"));
+            }
+            flag(progress, "completed")?;
+            Ok(())
+        }
+        _ => Err(PluginError::invalid("远端片库播放进度无效")),
+    }
+}
+
+impl Data {
+    fn history_revision(&self, key: &str) -> Option<Revision> {
+        self.sync.history.get(key).cloned()
+            .or_else(|| self.progress.get(key).map(Revision::legacy))
+    }
+
+    fn edit_history(&mut self, key: String) {
+        if let Some(previous) = self.history_revision(&key) {
+            self.sync.observe(&previous);
+        }
+        let revision = self.sync.next_revision();
+        self.sync.history.insert(key, revision);
+    }
+}
+
 impl Library {
     pub fn open(path: PathBuf) -> Result<Self> {
         let data = if path.exists() {
@@ -92,8 +157,91 @@ impl Library {
         Ok(Self {
             path,
             data: Mutex::new(data),
+            sync_gate: tokio::sync::Mutex::new(()),
         })
     }
+
+    pub(crate) fn sync_snapshot(&self, remote: &LibrarySyncSnapshot) -> Result<LibrarySyncSnapshot> {
+        let mut data = self.data.lock().map_err(|_| PluginError::internal("片库锁不可用"))?;
+        for record in remote.history.values() {
+            data.sync.observe(&record.revision);
+        }
+        let mut snapshot = LibrarySyncSnapshot::default();
+        for (key, revision) in &data.sync.history {
+            if !data.progress.contains_key(key) {
+                snapshot.history.insert(key.clone(), HistoryRecord {
+                    revision: revision.clone(), progress: None, item: None,
+                });
+            }
+        }
+        for (progress_id, progress) in &data.progress {
+            let owner = key(&[ident(progress, "pluginId")?, ident(progress, "mediaId")?]);
+            let item = sync_item(&data.entries[&owner]["item"]);
+            snapshot.history.insert(progress_id.clone(), HistoryRecord {
+                revision: data.history_revision(progress_id).unwrap(),
+                progress: Some(progress.clone()), item: Some(item),
+            });
+        }
+        Ok(snapshot)
+    }
+
+    pub(crate) fn apply_sync(&self, snapshot: &LibrarySyncSnapshot) -> Result<LibrarySyncReport> {
+        let mut lock = self.data.lock().map_err(|_| PluginError::internal("片库锁不可用"))?;
+        let mut data = lock.clone();
+        let mut affected = BTreeSet::new();
+        let mut changed = 0;
+        for (progress_id, incoming) in &snapshot.history {
+            data.sync.observe(&incoming.revision);
+            if data.history_revision(progress_id).is_some_and(|current| current >= incoming.revision) {
+                continue;
+            }
+            let (plugin, media, _, _) = history_identity(progress_id)?;
+            let owner = key(&[&plugin, &media]);
+            if let Some(progress) = &incoming.progress {
+                data.entries.entry(owner.clone()).or_insert_with(|| json!({
+                    "pluginId":plugin,"mediaId":media,"item":sync_item(incoming.item.as_ref().unwrap()),
+                    "favorite":false,"tracking":false,"updatedAt":now(),
+                }));
+                let mut progress = progress.clone();
+                model::keep(progress.as_object_mut().unwrap(), &[
+                    "pluginId", "mediaId", "playlistId", "episodeId", "positionSec", "durationSec", "completed", "at",
+                ]);
+                data.progress.insert(progress_id.clone(), progress);
+            } else {
+                data.progress.remove(progress_id);
+            }
+            data.sync.history.insert(progress_id.clone(), incoming.revision.clone());
+            affected.insert(owner);
+            changed += 1;
+        }
+        if !affected.is_empty() {
+            let mut newest: BTreeMap<String, (&Value, Revision)> = BTreeMap::new();
+            for (progress_id, progress) in &data.progress {
+                let owner = key(&[ident(progress, "pluginId")?, ident(progress, "mediaId")?]);
+                if affected.contains(&owner) {
+                    let revision = data.history_revision(progress_id).unwrap();
+                    if newest.get(&owner).is_none_or(|(_, previous)| revision > *previous) {
+                        newest.insert(owner, (progress, revision));
+                    }
+                }
+            }
+            for owner in affected {
+                if let Some(entry) = data.entries.get_mut(&owner) {
+                    if let Some((progress, _)) = newest.get(&owner) {
+                        entry["lastProgress"] = (*progress).clone();
+                    } else {
+                        entry.as_object_mut().unwrap().remove("lastProgress");
+                    }
+                }
+            }
+        }
+        let last_success_at = now();
+        data.sync.last_success_at = Some(last_success_at);
+        atomic_write(&self.path, &serde_json::to_vec(&data).unwrap())?;
+        *lock = data;
+        Ok(LibrarySyncReport { last_success_at, changed })
+    }
+
     pub fn operation(&self, action: &str, p: &Value) -> Result<Value> {
         let mut lock = self
             .data
@@ -275,6 +423,7 @@ impl Library {
                 } else {
                     return Err(PluginError::invalid("请先保存片库条目"));
                 }
+                data.edit_history(progress_key.clone());
                 data.progress.insert(progress_key, progress.clone());
                 progress
             }
@@ -284,6 +433,8 @@ impl Library {
                 .cloned()
                 .unwrap_or(Value::Null),
             "history.clear" => {
+                let keys = data.progress.keys().cloned().collect::<Vec<_>>();
+                for key in keys { data.edit_history(key); }
                 data.progress.clear();
                 for e in data.entries.values_mut() {
                     e.as_object_mut().unwrap().remove("lastProgress");
@@ -299,9 +450,13 @@ impl Library {
                 let selected = items.iter().map(|item| {
                     Ok(key(&[ident(item, "pluginId")?, ident(item, "mediaId")?]))
                 }).collect::<Result<BTreeSet<_>>>()?;
-                data.progress.retain(|_, progress| {
-                    !selected.contains(&key(&[progress["pluginId"].as_str().unwrap(), progress["mediaId"].as_str().unwrap()]))
-                });
+                let keys = data.progress.iter().filter(|(_, progress)| {
+                    selected.contains(&key(&[progress["pluginId"].as_str().unwrap(), progress["mediaId"].as_str().unwrap()]))
+                }).map(|(key, _)| key.clone()).collect::<Vec<_>>();
+                for key in keys {
+                    data.edit_history(key.clone());
+                    data.progress.remove(&key);
+                }
                 for k in selected {
                     if let Some(entry) = data.entries.get_mut(&k) {
                         entry.as_object_mut().unwrap().remove("lastProgress");
@@ -309,9 +464,10 @@ impl Library {
                 }
                 Value::Null
             }
+            "sync.status" => json!({"lastSuccessAt":data.sync.last_success_at}),
             _ => return Err(PluginError::new("UNSUPPORTED", "未知片库操作")),
         };
-        if !matches!(action, "list" | "get" | "progress.get" | "sources.get") {
+        if !matches!(action, "list" | "get" | "progress.get" | "sources.get" | "sync.status") {
             atomic_write(&self.path, &serde_json::to_vec(&data).unwrap())?;
             *lock = data;
         }

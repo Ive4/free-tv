@@ -25,6 +25,12 @@ pub async fn dispatch(
     params: Value,
 ) -> Result<Value> {
     let p = &params;
+    if action == "library.sync.run" {
+        return crate::library_sync::synchronize(&manager.library, p).await;
+    }
+    if action == "library.sync.config" {
+        return Ok(json!({"enabled":false,"configured":false}));
+    }
     if let Some(action) = action.strip_prefix("library.") {
         return manager.library.operation(action, p);
     }

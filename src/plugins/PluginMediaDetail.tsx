@@ -285,6 +285,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
         position.current = targetStart.positionSec ?? 0;
         current.current = { ep, playlistId: listId };
       }
+      const explicitPosition = targetStart?.restart || targetStart?.linkedAttempts ? targetStart.positionSec : undefined;
       selection.current = chosen;
       const { serverId, ...options } = chosen;
       const prepared = async () => {
@@ -302,7 +303,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       };
       const [preparedResult, savedResult] = await Promise.allSettled([
         prepared(),
-        reason === 'play' && !pendingHandoff && !targetStart?.linkedAttempts ? request<LocalProgress | null>('library.progress.get', { pluginId: plugin.meta.id, mediaId, playlistId: listId, episodeId: ep.id }) : Promise.resolve(null),
+        reason === 'play' && !pendingHandoff && explicitPosition === undefined ? request<LocalProgress | null>('library.progress.get', { pluginId: plugin.meta.id, mediaId, playlistId: listId, episodeId: ep.id }) : Promise.resolve(null),
       ]);
       if (n !== sequence.current || savedResult.status === 'rejected') {
         if (preparedResult.status === 'fulfilled' && preparedResult.value.sessionId !== previousSession?.sessionId) releaseMedia(preparedResult.value.sessionId);
@@ -318,7 +319,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       }
       if (reason === 'play') {
         if (remoteAutoNext.current === false && (current.current?.ep.id !== ep.id || current.current?.playlistId !== listId)) remoteAutoNext.current = undefined;
-        position.current = pendingHandoff ? handoff.target.positionSec : savedResult.value?.positionSec ?? targetStart?.positionSec ?? 0; refreshed.current = false;
+        position.current = pendingHandoff ? handoff.target.positionSec : explicitPosition ?? savedResult.value?.positionSec ?? targetStart?.positionSec ?? 0; refreshed.current = false;
         progress.select(ep.id, position.current);
         current.current = { ep, playlistId: listId };
       }
@@ -678,6 +679,12 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     {choices.resolver && <PlaybackOptions stage="解析器" choices={choices.resolver} disabled={busy} onServer={serverId=>selectPlayback({resolverServers:{...selection.current.resolverServers,[choices.resolver!.pluginId]:serverId},resolverStreamIndex:0})} onStream={resolverStreamIndex=>selectPlayback({resolverStreamIndex}, choices.resolver?.streams[resolverStreamIndex]?.kind)}/>}</>}
     <button disabled={busy||!active} onClick={refresh}>刷新播放</button><button disabled={busy||!active} onClick={()=>selectPlayback({serverId:undefined,resolverId:undefined,streamIndex:0,resolverStreamIndex:0,resolverServers:{}})}>使用默认播放选择</button>
     <button disabled={busy||!detail} onClick={openSourceSwitcher}>换源</button>
+    {current.current && <button disabled={busy || !active} onClick={() => {
+      const playing = current.current!;
+      void play(playing.ep, "play", playing.playlistId, selection.current, {
+        episodeId: playing.ep.id, playlistId: playing.playlistId, positionSec: 0, restart: true,
+      });
+    }}>从头播放</button>}
     {choices?.resolverRoute && <ResolverChooser key={choices.resolverRoute.host} route={choices.resolverRoute} busy={busy||!active} select={(resolverId,resolverHost)=>{const c=current.current;return c?play(c.ep,"switch",c.playlistId,{...selection.current,resolverId,resolverHost,resolverStreamIndex:0}):Promise.resolve(undefined);}}/>}</div></>;
   const detailPanel=displayedDetail?<><div className="legacy-detail-summary">{poster&&<img src={poster} alt=""/>}<div><h2>{displayedDetail.title}</h2><p>{plugin.meta.name}</p>{displayedDetail.score!==undefined&&<strong>{displayedDetail.score.toFixed(1)} 分</strong>}<p>{episodeSummary}</p></div></div><h3>简介</h3><p className="hpp-description">{displayedDetail.description||"暂无简介"}</p>
     <button disabled={trackingBusy || !detail} onClick={()=>void setTracking(!entry?.tracking)}>{entry?.tracking?"取消追更":"追更"}</button>

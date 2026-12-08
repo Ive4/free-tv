@@ -155,7 +155,26 @@ pub async fn hpp_manage(
             .await
             .map_err(|_| hghub_hpp::PluginError::internal("无法读取已保存的 WebDAV 连接"))?;
     }
+    if action == "library.sync.config" || action == "library.sync.enable" {
+        return tauri::async_runtime::spawn_blocking(move || {
+            if action == "library.sync.config" {
+                crate::webdav_credentials::library_config()
+            } else {
+                crate::webdav_credentials::configure_library(&params)
+            }
+        }).await.map_err(|_| hghub_hpp::PluginError::internal("无法读取片库同步设置"))?;
+    }
     let manager = host.manager(&app).await?;
+    if action == "library.sync.run" {
+        let automatic = params["automatic"] == true;
+        let configured = tauri::async_runtime::spawn_blocking(move || {
+            crate::webdav_credentials::library_sync_params(automatic)
+        }).await.map_err(|_| hghub_hpp::PluginError::internal("无法读取片库同步凭据"))??;
+        return match configured {
+            Some(params) => hghub_hpp::ipc::dispatch(manager, action, params).await,
+            None => Ok(Value::Null),
+        };
+    }
     if action == "sync.test" {
         hghub_hpp::ipc::dispatch(manager, action, params.clone()).await?;
         let saved = tauri::async_runtime::spawn_blocking(move || {

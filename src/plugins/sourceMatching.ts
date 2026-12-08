@@ -7,6 +7,7 @@ export interface SourceStart {
   playlistId?: string;
   episodeId: string;
   positionSec?: number;
+  restart?: boolean;
   linkedAttempts?: string[];
 }
 export interface LinkedSourceChoice { candidate: SourceCandidate; detail: MediaDetail }

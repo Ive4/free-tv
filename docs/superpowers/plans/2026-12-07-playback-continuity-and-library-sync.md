@@ -53,12 +53,12 @@ React、TypeScript、Rust HPP 片库、现有 WebDAV 客户端和本地加密备
 
 **接口。** 本地 `Library::sync_snapshot() -> LibrarySyncSnapshot` 与 `Library::apply_sync(records) -> Result<LibrarySyncReport>`。每项操作按现有片库键使用 `revision { timeMs, sequence, deviceId }`。设备观察远端版本后更新自己的版本时钟。同步调用 `library.sync.run({ direction: "merge" })` 复用 WebDAV `test/read/write`，使用独立远端对象 `library-v1.sync` 和已有认证加密格式。
 
-- [ ] 写 `concurrent_restart_at_zero_survives`。两个真实宿主指向同一内存 WebDAV，以旧 ETag 同时上传，先写位置 70，再由较新操作写位置 0；第二次合并后 `assert_eq!((phone_position, tv_position), (0.0, 0.0))`。写 `write_back_preserves_local_change_during_sync`，阻塞 PUT 响应时本地写 95，断言网络返回后仍为 95、再次同步可见 95。覆盖错密码和无强 ETag 且远端已有对象的情况。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test library_sync`，确认缺少片库同步入口导致失败。
-- [ ] 从现有 `progress.set`、历史删除动作写入修订和删除标记。同一键按修订合并，旧片库用现有 `updatedAt` 作为首次导入的顺序证据。远端创建使用 `If-None-Match: *`，更新使用已读 ETag。对 412 仅在一次同步范围内重新读取合并并有界重试。写回远端结果时与本地最新状态重新合并，避免网络等待挡住交互。
-- [ ] 接上片库同步开关与手动同步动作。开启后在应用恢复联机或进入片库时合并，单实例同一时间只发起一个片库同步。失败时保留待同步版本，状态按上次成功和当前原因展示。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test library_sync --test content_library --test plugin_sync`、`pnpm build`，同步公开片库与 WebDAV 支持说明并验证文档。
-- [ ] 提交 `feat(library): synchronize playback progress through WebDAV`。
+- [x] 写 `concurrent_restart_at_zero_survives`。两个真实宿主指向同一内存 WebDAV，以旧 ETag 同时上传，先写位置 70，再由较新操作写位置 0；第二次合并后 `assert_eq!((phone_position, tv_position), (0.0, 0.0))`。写 `write_back_preserves_local_change_during_sync`，阻塞 PUT 响应时本地写 95，断言网络返回后仍为 95、再次同步可见 95。覆盖错密码和无强 ETag 且远端已有对象的情况。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test library_sync`，确认缺少片库同步入口导致失败。
+- [x] 从现有 `progress.set`、历史删除动作写入修订和删除标记。同一键按修订合并，旧片库用现有 `updatedAt` 作为首次导入的顺序证据。远端创建使用 `If-None-Match: *`，更新使用已读 ETag。对 412 仅在一次同步范围内重新读取合并并有界重试。写回远端结果时与本地最新状态重新合并，避免网络等待挡住交互。
+- [x] 接上片库同步开关与手动同步动作。开启后在应用恢复联机或进入片库时合并，单实例同一时间只发起一个片库同步。失败时保留待同步版本，状态按上次成功和当前原因展示。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test library_sync --test content_library --test plugin_sync`、`pnpm build`，同步公开片库与 WebDAV 支持说明并验证文档。
+- [x] 提交 `feat(library): synchronize playback progress through WebDAV`。
 
 ## Task 3 · WebDAV 同步收藏和追更
 
