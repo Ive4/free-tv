@@ -1,5 +1,5 @@
 use super::{IndexEntry, PluginManager};
-use crate::{media::PlaybackSelection, store, PluginError, Result};
+use crate::{diagnostics::{PlaybackDiagnosis, Stage}, media::PlaybackSelection, store, PluginError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -29,6 +29,8 @@ pub struct SourceCheck {
     evidence: Vec<Evidence>,
     #[serde(default)]
     needs_query: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnosis: Option<PlaybackDiagnosis>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -140,6 +142,7 @@ struct Samples {
     items: HashSet<(Content, String)>,
     resolvers: BTreeMap<String, String>,
     needs_query: bool,
+    diagnosis: PlaybackDiagnosis,
 }
 
 fn http_status(error: &PluginError) -> Option<u64> {
@@ -162,7 +165,7 @@ fn inconclusive(message: &str) -> PluginError {
 }
 
 impl Samples {
-    fn result(self) -> Result<SourceCheck> {
+    fn result(mut self) -> Result<SourceCheck> {
         if let Some(error) = self
             .entries
             .iter()
@@ -170,6 +173,11 @@ impl Samples {
             .find(|e| e.code == "CANCELLED")
         {
             return Err(error.clone());
+        }
+        if self.diagnosis.progress() == 0 {
+            if let Some(error) = self.entries.iter().find_map(|(_, result, _)| result.as_ref().err()) {
+                self.diagnosis.fail(Stage::Plugin, error);
+            }
         }
         let passed = self.entries.iter().any(|(_, r, _)| r.is_ok());
         let uncertain = self.entries.iter().find_map(|(_, r, content)| {
@@ -221,6 +229,7 @@ impl Samples {
             reason: reason.map(|text| text.chars().take(240).collect()),
             evidence,
             needs_query: self.needs_query,
+            diagnosis: (self.diagnosis.progress() > 0).then_some(self.diagnosis),
         })
     }
 
@@ -266,7 +275,16 @@ impl Samples {
                 continue;
             }
             let title = item.get("title").unwrap_or(&item["name"]).as_str().unwrap();
-            let result = manager.probe_content(id, kind, item, request_id, &mut self.resolvers).await;
+            let mut diagnosis = PlaybackDiagnosis::new(request_id);
+            let result = manager.probe_content(id, kind, item, request_id, &mut self.resolvers, &mut diagnosis).await;
+            if let Err(error) = &result {
+                if diagnosis.progress() == 0 {
+                    diagnosis.fail(Stage::Plugin, error);
+                }
+            }
+            if diagnosis.progress() >= self.diagnosis.progress() {
+                self.diagnosis = diagnosis;
+            }
             let passed = result.is_ok();
             self.entries.push((title.into(), result, true));
             if passed {
@@ -371,6 +389,7 @@ impl PluginManager {
                 items: HashSet::new(),
                 resolvers: BTreeMap::new(),
                 needs_query: false,
+                diagnosis: PlaybackDiagnosis::new(request_id),
             };
             if let Some(error) = &load_error {
                 samples
@@ -413,6 +432,9 @@ impl PluginManager {
             let fingerprint = p.source_health.fingerprint(&p.entry, &current_route);
             p.source_health
                 .save(&self.root.join(id), fingerprint, resolver_routes, check.clone())?;
+            if let Some(diagnosis) = &check.diagnosis {
+                self.diagnostics.save(diagnosis.clone(), None);
+            }
             return Ok(SourceCheckUpdate { revision, check });
         }
     }
@@ -516,6 +538,7 @@ impl PluginManager {
         item: &Value,
         request_id: &str,
         resolvers: &mut BTreeMap<String, String>,
+        diagnosis: &mut PlaybackDiagnosis,
     ) -> Result<()> {
         let item_id = &item["id"];
         if matches!(kind, Content::Article) {
@@ -526,6 +549,7 @@ impl PluginManager {
                 request_id.into(),
             )
             .await?;
+            diagnosis.pass(Stage::Plugin, "插件已返回图文内容");
             return Ok(());
         }
         if matches!(kind, Content::Live) {
@@ -535,12 +559,14 @@ impl PluginManager {
                     "live.resolve",
                     json!({"channelId":item_id,"reason":"preload"}),
                     resolvers,
+                    request_id,
+                    diagnosis,
                 )
                 .await;
         }
         if matches!(kind, Content::Feed) && !item["entryEpisodeId"].is_null() {
             return self.probe_options(id, "media.resolvePlayback",
-                json!({"mediaId":item_id,"episodeId":item["entryEpisodeId"],"reason":"preload"}), resolvers).await;
+                json!({"mediaId":item_id,"episodeId":item["entryEpisodeId"],"reason":"preload"}), resolvers, request_id, diagnosis).await;
         }
         let detail = self
             .call(
@@ -574,7 +600,7 @@ impl PluginManager {
             };
             match self.probe_options(id, "media.resolvePlayback", json!({
                 "mediaId":item_id, "playlistId":playlist_id,"episodeId":episode["id"],"reason":"preload"
-            }), resolvers).await {
+            }), resolvers, request_id, diagnosis).await {
                 Ok(()) => return Ok(()),
                 Err(error) => results.push(error),
             }
@@ -585,17 +611,21 @@ impl PluginManager {
         Err(representative_error(results))
     }
 
-    async fn probe_options(self: &Arc<Self>, id: &str, method: &str, args: Value, resolvers: &mut BTreeMap<String, String>) -> Result<()> {
+    async fn probe_options(
+        self: &Arc<Self>, id: &str, method: &str, args: Value, resolvers: &mut BTreeMap<String, String>,
+        request_id: &str, diagnosis: &mut PlaybackDiagnosis,
+    ) -> Result<()> {
         let mut options = VecDeque::from([(None::<String>, 0)]);
         let mut results = Vec::new();
         let mut has_unchecked = false;
         while let Some((server, stream_index)) = options.pop_front() {
+            let mut attempt = PlaybackDiagnosis::new(request_id);
             let mut args = args.clone();
             if let Some(server) = &server {
                 args["serverId"] = json!(server);
             }
             let result = self
-                .prepare_content_selected(
+                .prepare_diagnosed(
                     id,
                     method,
                     args,
@@ -603,7 +633,8 @@ impl PluginManager {
                         stream_index,
                         ..Default::default()
                     },
-                    uuid::Uuid::new_v4().to_string(),
+                    &uuid::Uuid::new_v4().to_string(),
+                    &mut attempt,
                 )
                 .await;
             let choices = match &result {
@@ -643,9 +674,19 @@ impl PluginManager {
                 }
             }
             let result = match result {
-                Ok(prepared) => self.probe_prepared(&prepared).await,
+                Ok(prepared) => {
+                    let result = self.probe_prepared(&prepared).await;
+                    match &result {
+                        Ok(()) => attempt.pass(Stage::Media, "抽查已读取媒体"),
+                        Err(error) => attempt.fail(Stage::Media, error),
+                    }
+                    result
+                }
                 Err(error) => Err(error),
             };
+            if attempt.progress() >= diagnosis.progress() {
+                *diagnosis = attempt;
+            }
             match result {
                 Ok(()) => return Ok(()),
                 Err(error)

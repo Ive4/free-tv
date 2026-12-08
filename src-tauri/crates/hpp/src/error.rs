@@ -19,6 +19,8 @@ pub struct PluginError {
     /// Host-owned display metadata for a failed playback selection, never deserialized from plugins.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub playback_choices: Option<serde_json::Value>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub diagnosis_id: Option<String>,
 }
 
 impl PluginError {
@@ -31,6 +33,7 @@ impl PluginError {
             retryable: None,
             plugin_id: None,
             playback_choices: None,
+            diagnosis_id: None,
         }
     }
     pub fn invalid(message: impl Into<String>) -> Self {

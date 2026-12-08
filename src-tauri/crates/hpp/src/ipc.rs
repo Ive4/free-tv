@@ -363,12 +363,20 @@ pub async fn dispatch(
                 )
                 .await?
         ),
-        "media.open_input" => json!(manager.open_media_input(text(p, "url")?, text(p, "requestId")?).await?),
-        "media.torrent.select" => json!(
-            manager.select_torrent_file(text(p, "requestId")?, p["fileIndex"].as_u64()
+        "media.open_input" => {
+            let request_id = text(p, "requestId")?;
+            let media = manager.open_media_input(text(p, "url")?, request_id).await?;
+            manager.diagnostics.open_input(request_id, &media);
+            json!(media)
+        }
+        "media.torrent.select" => {
+            let request_id = text(p, "requestId")?;
+            let media = manager.select_torrent_file(request_id, p["fileIndex"].as_u64()
                 .and_then(|index| u32::try_from(index).ok())
-                .ok_or_else(|| PluginError::invalid("文件序号无效"))?).await?
-        ),
+                .ok_or_else(|| PluginError::invalid("文件序号无效"))?).await?;
+            manager.diagnostics.select_file(request_id, &media);
+            json!(media)
+        }
         "media.refresh" => json!(
             manager
                 .refresh_media(
@@ -409,6 +417,19 @@ pub async fn dispatch(
                 p["version"].as_u64(),
             )?;
             Value::Null
+        }
+        "media.diagnosis" => json!(manager.diagnostics.get(text(p, "requestId")?)),
+        "media.diagnosis.current" => json!(manager.diagnostics.for_session(
+            text(p, "sessionId")?,
+            p["version"].as_u64().ok_or_else(|| PluginError::invalid("缺少媒体版本"))?,
+        )),
+        "media.diagnosis.event" => {
+            let id = text(p, "sessionId")?;
+            let version = p["version"].as_u64().ok_or_else(|| PluginError::invalid("缺少媒体版本"))?;
+            let event = serde_json::from_value(p["event"].clone())
+                .map_err(|_| PluginError::invalid("未知播放器事件"))?;
+            manager.sessions.prepared_session(id, version)?;
+            json!(manager.diagnostics.player_event(id, version, event))
         }
         "assets.prepare" => {
             manager

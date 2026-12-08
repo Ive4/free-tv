@@ -40,11 +40,11 @@ Rust HPP、Tauri、React、现有 Rust 真实宿主与浏览器专项、T3 Code 
 
 **接口。** `PlaybackDiagnosis { requestId, steps: DiagnosisStep[] }`；每步由 `stage`、`status`、`message` 表示。阶段为插件、解析、媒体读取、播放器。宿主路由沿用 `source.check` 附带每阶段状态；播放器阶段只有拿到实际播放事件或失败时才记相应结果。
 
-- [ ] 写 `diagnosis_reports_first_failing_stage`。依次模拟插件错、解析器错、媒体响应 403、播放器解码错。断言前序成功步骤仍可见且核心错误阶段对应实际失败；后续未发生的步骤显示未执行。取消后不写成功结果。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test source_health` 和 `pnpm test:plugins --source-management`，确认诊断阶段结果尚未上报。
-- [ ] 从现有来源检查、解析与探针收集小范围结果，用当前媒体会话和请求 ID 关联实际播放器事件。对正在观看的 BT 使用已建立的 BT 会话信息，来源后台抽查继续遵循 [应用内 BT 计划](2026-12-07-in-app-bittorrent-and-open-media.md) 的触发边界。
-- [ ] 重跑上述专项和 `pnpm build`，同步开发者测试指南和支持表。
-- [ ] 提交 `feat(diagnostics): report playback stages by request`。
+- [x] 写 `diagnosis_reports_first_failing_stage`。模拟插件错误、解析器错误、媒体响应 403 和播放器解码失败。断言前序成功步骤、失败阶段及未执行阶段，取消后不写成功结果。
+- [x] 在 Rust 专项复现报告缺失。
+- [x] 从现有来源检查、解析和探针记录结果，按媒体会话和请求 ID 关联实际播放器事件。BT 观察已建立会话的读取结果。
+- [x] Rust `source_health` 和 `transport`、Chromium `--source-management`、前端类型检查通过。同步开发者测试指南和支持表。
+- [x] 提交 `feat(diagnostics): report playback stages by request`。
 
 ## Task 2 · 诊断导出和占用清理
 

@@ -1,5 +1,6 @@
 //! Loopback transport. Every resource retains its provider and request environment.
 use crate::{
+    diagnostics::{PlaybackDiagnosis, Stage},
     disk_cache::Kind as CacheKind,
     network::{self, Network},
     store::now,
@@ -168,7 +169,7 @@ impl MediaSessions {
             .any(|s| !s.cancel.is_cancelled() &&
                 (s.playback.load(Ordering::Acquire) || s.background.load(Ordering::Acquire) & 1 == 1))
     }
-    pub fn background_source(&self, id: &str, version: u64) -> Result<PreparedMedia> {
+    pub fn prepared_session(&self, id: &str, version: u64) -> Result<PreparedMedia> {
         let all = self.sessions.lock().unwrap();
         let session = all.get(id).filter(|session| {
             session.version == version && !session.cancel.is_cancelled()
@@ -635,6 +636,45 @@ impl PluginManager {
         selection: PlaybackSelection,
         request_id: String,
     ) -> Result<PreparedMedia> {
+        let mut diagnosis = PlaybackDiagnosis::new(&request_id);
+        let report_failure = params["reason"] != "preload";
+        let mut result = self.prepare_diagnosed(plugin_id, method, params, selection, &request_id, &mut diagnosis).await;
+        match &mut result {
+            Ok(media) => self.diagnostics.save(diagnosis, Some(media)),
+            Err(error) if report_failure && error.code != "CANCELLED" => {
+                error.diagnosis_id = Some(request_id);
+                self.diagnostics.save(diagnosis, None);
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    pub(crate) async fn prepare_diagnosed(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        method: &str,
+        params: Value,
+        selection: PlaybackSelection,
+        request_id: &str,
+        diagnosis: &mut PlaybackDiagnosis,
+    ) -> Result<PreparedMedia> {
+        let result = self.prepare_selected(plugin_id, method, params, selection, request_id, diagnosis).await;
+        if let Err(error) = &result {
+            diagnosis.fail_preparation(error);
+        }
+        result
+    }
+
+    async fn prepare_selected(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        method: &str,
+        params: Value,
+        selection: PlaybackSelection,
+        request_id: &str,
+        diagnosis: &mut PlaybackDiagnosis,
+    ) -> Result<PreparedMedia> {
         let _playback = self.playback_gate.read().await;
         if !matches!(
             method,
@@ -651,7 +691,7 @@ impl PluginManager {
                 method
             });
         let allow_torrent = selection.allow_torrent && method == "media.resolvePlayback" && params["reason"] == "play";
-        let mut opening = allow_torrent.then(|| self.sessions.torrent_requests.begin(&request_id)).transpose()?;
+        let mut opening = allow_torrent.then(|| self.sessions.torrent_requests.begin(request_id)).transpose()?;
         let budget = if allow_torrent { budget + Duration::from_secs(50) } else { budget };
         let result = tokio::time::timeout(
             budget,
@@ -660,13 +700,14 @@ impl PluginManager {
                 method,
                 params,
                 selection,
-                request_id.clone(),
+                request_id.to_owned(),
                 None,
+                diagnosis,
             ),
         )
         .await;
         if result.is_err() {
-            self.cancel(&request_id).await;
+            self.cancel(request_id).await;
         } else if let (Some(opening), Ok(Err(error))) = (&mut opening, &result) {
             opening.keep = error.playback_choices.as_ref().is_some_and(|choices| choices["torrentFiles"].is_object());
         }
@@ -680,6 +721,7 @@ impl PluginManager {
         selection: PlaybackSelection,
         request_id: String,
         replacement: Option<(String, Arc<Session>)>,
+        diagnosis: &mut PlaybackDiagnosis,
     ) -> Result<PreparedMedia> {
         let mut refresh_input = refresh::Input {
             plugin_id: plugin_id.into(),
@@ -708,6 +750,7 @@ impl PluginManager {
                 request_id.clone(),
             )
             .await?;
+        diagnosis.pass(Stage::Plugin, "插件已返回播放数据");
         if method == "articles.getDetail" {
             // Article metadata never becomes media-session transport configuration.
             playback = crate::model::playback(
@@ -879,6 +922,7 @@ impl PluginManager {
             return Err(error);
         }
         if selected["kind"] == "torrent" {
+            diagnosis.pass(Stage::Resolve, "已选择 BT 线路");
             return self.prepare_torrent(&request_id, &selected, TorrentContext {
                 provider, providers, playback, choices, subtitles: subtitle_providers, audio_tracks,
             }).await;
@@ -889,6 +933,11 @@ impl PluginManager {
             e.playback_choices = Some(choices);
             return Err(e);
         }
+        diagnosis.pass(Stage::Resolve, if choices["resolver"].is_object() {
+            "解析器已返回媒体"
+        } else {
+            "已选择直连媒体"
+        });
         if format == "progressive"
             && selected["transforms"]
                 .as_object()
@@ -1006,8 +1055,10 @@ async fn serve_resource(
     method: Method,
     headers: HeaderMap,
 ) -> Response<Body> {
+    let manager = weak.upgrade();
+    let mut observed_session = None;
     let result = async {
-        let manager = weak.upgrade().ok_or_else(PluginError::cancelled)?;
+        let manager = manager.as_ref().ok_or_else(PluginError::cancelled)?;
         let session = manager
             .sessions
             .sessions
@@ -1021,6 +1072,7 @@ async fn serve_resource(
         }
         let version = query.get("v").map(|v| v.parse::<u64>()).transpose().map_err(|_| PluginError::invalid("媒体版本无效"))?.unwrap_or(0);
         if version != session.version { return Err(PluginError::cancelled()); }
+        observed_session = (method == Method::GET).then(|| session.clone());
         let pending = manager.sessions.refreshing.lock().unwrap().get(&id).map(|task| task.subscribe());
         if let Some(mut pending) = pending {
             loop {
@@ -1072,6 +1124,9 @@ async fn serve_resource(
             .get(index - usize::from(session.local_media.is_some()))
             .cloned()
             .ok_or_else(|| PluginError::new("NOT_FOUND", "媒体资源不存在"))?;
+        if matches!(resource.kind.as_str(), "image" | "subtitle" | "audio") {
+            observed_session = None;
+        }
         if let Some(template) = resource.dash_template.take() {
             resource.url = template.resolve(&resource.url, &query)?;
         }
@@ -1090,7 +1145,7 @@ async fn serve_resource(
             _ = session.cancel.cancelled() => return Err(PluginError::cancelled()),
             value = gate.clone().acquire_owned() => value.map_err(|_| PluginError::cancelled())?,
         };
-        let response = proxy(&manager, &session, &id, resource, method, headers).await?;
+        let response = proxy(manager, &session, &id, resource, method, headers).await?;
         let (parts, body) = response.into_parts();
         // Keep the permit for the streamed body, not only until response headers.
         let stream = body.into_data_stream().map(move |chunk| {
@@ -1100,6 +1155,40 @@ async fn serve_resource(
         Ok(Response::from_parts(parts, Body::from_stream(stream)))
     }
     .await;
+    let result = match (manager, observed_session, result) {
+        (Some(manager), Some(session), Ok(response)) if !session.cancel.is_cancelled() => {
+            let version = session.version;
+            let status = response.status();
+            if !status.is_success() {
+                let mut error = PluginError::new("UPSTREAM_ERROR", "媒体请求失败");
+                error.details = Some(json!({"status": status.as_u16()}));
+                manager.diagnostics.observe_read(&id, version, Err(error));
+                return cors(response);
+            }
+            let (parts, body) = response.into_parts();
+            let mut received = false;
+            let stream = body.into_data_stream().map(move |chunk| {
+                if !session.cancel.is_cancelled() {
+                    match &chunk {
+                        Ok(bytes) if !received && !bytes.is_empty() => {
+                            received = true;
+                            manager.diagnostics.observe_read(&id, version, Ok(()));
+                        }
+                        Err(_) => manager.diagnostics.observe_read(&id, version,
+                            Err(PluginError::new("NETWORK", "媒体读取中断"))),
+                        Ok(_) => {}
+                    }
+                }
+                chunk
+            });
+            Ok(Response::from_parts(parts, Body::from_stream(stream)))
+        }
+        (Some(manager), Some(session), Err(error)) if !session.cancel.is_cancelled() => {
+            manager.diagnostics.observe_read(&id, session.version, Err(error.clone()));
+            Err(error)
+        }
+        (_, _, result) => result,
+    };
     cors(result.unwrap_or_else(|e| {
         Response::builder()
             .status(match e.code.as_str() {

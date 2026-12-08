@@ -122,9 +122,10 @@ impl PluginManager {
             .cloned()
             .ok_or_else(|| PluginError::internal("HLS 抽查资源不存在"))?;
         let playlist = resource.kind == "playlist";
+        let manifest = playlist || resource.kind == "dash";
         let key = resource.kind == "key";
         let mut headers = HeaderMap::new();
-        if !playlist && !key {
+        if !manifest && !key {
             headers.insert("range", "bytes=0-511".parse().unwrap());
         }
         let route = session.providers[&resource.provider].0.proxy_route();
@@ -136,7 +137,7 @@ impl PluginManager {
             &route,
             Method::GET,
             headers,
-            if playlist {
+            if manifest {
                 PLAYLIST_LIMIT
             } else {
                 MAX_RESOURCE
@@ -150,11 +151,11 @@ impl PluginManager {
             error.details = Some(json!({"status":status.as_u16()}));
             return Err(error);
         }
-        if playlist {
+        if manifest {
             return to_bytes(response.into_body(), PLAYLIST_LIMIT)
                 .await
                 .map(|bytes| bytes.to_vec())
-                .map_err(|_| PluginError::new("UNSUPPORTED", "HLS 清单超出抽样范围"));
+                .map_err(|_| PluginError::new("UNSUPPORTED", "媒体清单超出抽样范围"));
         }
         let mime = response
             .headers()

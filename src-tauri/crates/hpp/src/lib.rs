@@ -1,6 +1,7 @@
 //! FreeTV Plugin Protocol host. No content providers or upstream-specific code.
 pub mod capabilities;
 mod content;
+mod diagnostics;
 mod disk_cache;
 pub mod error;
 mod forms;
@@ -26,5 +27,6 @@ mod webdav;
 pub mod web_login;
 pub mod wire;
 
+pub use diagnostics::PlaybackDiagnosis;
 pub use error::{PluginError, Result};
 pub use manager::PluginManager;

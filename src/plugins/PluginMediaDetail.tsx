@@ -69,6 +69,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   });
   const detail = detailState?.detail ?? null;
   const [error, setError] = useState("");
+  const [diagnosisId, setDiagnosisId] = useState<string>();
   const mergeDetail = (cacheGeneration: number, merge: (detail: MediaDetail) => MediaDetail) => {
     setDetailState(current => current && {
       detail: merge(current.detail),
@@ -261,7 +262,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     const pendingHandoff = handoff && handoffOutcome.current === "pending";
     const n = ++sequence.current;
     const started = performance.now();
-    setBusy(true); setError(""); transitioning.current = reason !== 'refresh';
+    setBusy(true); setError(""); setDiagnosisId(undefined); transitioning.current = reason !== 'refresh';
     if (reason !== 'refresh') { playing.current = false; progress.pause(); }
     if (reason !== "refresh") { if (!replacesHandoff) void save().catch(() => {}); request.cancelAll(); }
     if (n !== sequence.current) return;
@@ -341,6 +342,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       failHandoff(code === "AUTH_REQUIRED" || code === "AUTH_EXPIRED" ? "loginRequired"
         : choice?.resolverRoute ? "resolverRequired" : "playbackFailed");
       setEpisode(current.current?.ep || ep); setError(pluginError(e));
+      setDiagnosisId((e as { diagnosisId?: string } | null)?.diagnosisId);
       const available = (e as { playbackChoices?: PreparedMedia["choices"] })?.playbackChoices;
       if (available) {
         setChoices(available);
@@ -755,7 +757,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
           reportHandoff?.(handoff.key, { kind: "playing" });
           void save().catch(e => setError(pluginError(e)));
         },
-      } : undefined} playIntent={playIntent} mode={fullPlayback ? "full" : presentation.mode} onBeginPlayback={beginPlayback} sourceName={plugin.meta.name} onOpenDetail={openDetail} media={canPlay?media:null} preparing={busy && (transitioning.current || !media)} active={active && !detailOpen && !transitioning.current} position={position.current} error={error} onRetry={refresh}
+      } : undefined} playIntent={playIntent} mode={fullPlayback ? "full" : presentation.mode} onBeginPlayback={beginPlayback} sourceName={plugin.meta.name} onOpenDetail={openDetail} media={canPlay?media:null} preparing={busy && (transitioning.current || !media)} active={active && !detailOpen && !transitioning.current} position={position.current} error={error} diagnosisId={diagnosisId} onRetry={refresh}
       remoteEpisodes={remoteEpisodes}
       onRemoteLibrary={fullPlayback ? remoteLibraryAction : undefined}
       onRemoteAutoNext={enabled => {

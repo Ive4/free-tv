@@ -5,6 +5,7 @@ import { pluginError, releaseMedia, type InstalledPlugin, type PlaybackChoices, 
 import { initialPlaybackSelection, rememberPlaybackSelection, type PlaybackSelection } from "./playbackSelection";
 import { usePluginRequests } from "./usePluginRequests";
 import PluginPlayer from "./PluginPlayer";
+import { PlaybackDiagnosisView } from "./PlaybackDiagnosisView";
 import { Notice } from "./BrowsePages";
 import ResolverChooser from "./ResolverChooser";
 import ExternalPlayback from './ExternalPlayback';
@@ -27,9 +28,10 @@ export default function ContentPlayer({ plugin, action, contentId, active = true
   const request = usePluginRequests(), epoch = useRef(0), session = useRef<PreparedMedia | null>(null);
   const selection = useRef(initialPlaybackSelection(plugin.meta.id)), position = useRef(initialPosition), refreshed = useRef(false);
   const [media, setMedia] = useState<PreparedMedia | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [diagnosisId, setDiagnosisId] = useState<string>();
   const [choices, setChoices] = useState<PreparedMedia["choices"] | null>(null);
   const prepare = async (reason: "play" | "refresh", chosen = selection.current, allowExternal = false) => {
-    const n = ++epoch.current; request.cancelAll(); setBusy(true); setError("");
+    const n = ++epoch.current; request.cancelAll(); setBusy(true); setError(""); setDiagnosisId(undefined);
     const previous = session.current;
     try {
       const { serverId, ...options } = chosen;
@@ -44,8 +46,9 @@ export default function ContentPlayer({ plugin, action, contentId, active = true
     } catch (e) {
       if (epoch.current !== n) return;
       setError(pluginError(e));
-      const failure = e as { playbackChoices?: PreparedMedia["choices"] };
-      if (failure.playbackChoices) setChoices(failure.playbackChoices);
+      const failure = e as { playbackChoices?: PreparedMedia["choices"]; diagnosisId?: string } | null;
+      setDiagnosisId(failure?.diagnosisId);
+      if (failure?.playbackChoices) setChoices(failure.playbackChoices);
     } finally { if (epoch.current === n) setBusy(false); }
   };
   useEffect(() => {
@@ -62,7 +65,9 @@ export default function ContentPlayer({ plugin, action, contentId, active = true
       if (session.current) releaseMedia(session.current.sessionId);
       session.current = null; setMedia(null);
     }}/> }
-    <Notice error={error}/><div className="hpp-player-box legacy-inline-player">{media && active ? <PluginPlayer autoPlay={!suspendedForHandoff} media={media} preparing={busy} active={!busy} live={action === "live.prepare"} position={action === "live.prepare" ? 0 : position.current} onPosition={(t, duration) => { if (media.sessionId !== session.current?.sessionId || media.version !== session.current?.version) return; position.current = t; onPosition?.(t, duration); }} onPlaying={() => { if (suspendedForHandoff) setSuspendedForHandoff(false); onPlaying?.(); }} onStopped={onStopped} onEnded={onEnded} onFailure={() => {
+    <Notice error={error}/>
+    {error && diagnosisId && <PlaybackDiagnosisView key={diagnosisId} requestId={diagnosisId}/>}
+    <div className="hpp-player-box legacy-inline-player">{media && active ? <PluginPlayer autoPlay={!suspendedForHandoff} media={media} preparing={busy} active={!busy} live={action === "live.prepare"} position={action === "live.prepare" ? 0 : position.current} onPosition={(t, duration) => { if (media.sessionId !== session.current?.sessionId || media.version !== session.current?.version) return; position.current = t; onPosition?.(t, duration); }} onPlaying={() => { if (suspendedForHandoff) setSuspendedForHandoff(false); onPlaying?.(); }} onStopped={onStopped} onEnded={onEnded} onFailure={() => {
       if (busy) return;
       if (!refreshed.current) { refreshed.current = true; void prepare("refresh"); }
       else setError("播放失败，请切换播放流或手动重试。");

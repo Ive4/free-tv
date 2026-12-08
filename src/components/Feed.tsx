@@ -21,6 +21,7 @@ import { registerBackHandler } from "../back";
 import { registerRemotePlayback, type PlaybackHandler, type RemoteEpisode, type RemotePlayback } from "../remote/tvActions";
 import { useVerticalSwipe } from './useVerticalSwipe';
 import type { PreparedMedia } from "../plugins/client";
+import { PlaybackDiagnosisView } from "../plugins/PlaybackDiagnosisView";
 import { IMore, IHeart, IHeartF, IPip, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
 
 export type PlayerPanel = "detail" | "episodes" | "comments" | "playback";
@@ -42,6 +43,7 @@ export interface FeedProps extends FeedPresentation {
   handoffEpisode?: { playbackId: string; target: Omit<PlaybackHandoffTarget, "positionSec"> };
   autoPlay?: boolean;
   media: PreparedMedia | null; position: number; active?: boolean; preparing?: boolean; error?: string; onRetry?: () => void;
+  diagnosisId?: string;
   live?: boolean;
   onPosition: (t: number, duration?: number) => void; onFailure: () => void;
   onPlaying?: () => void; onStopped?: () => void; onEnded?: () => void;
@@ -68,7 +70,7 @@ function PlaybackLoading({ buffering = false }: { buffering?: boolean }) {
 
 /** Restored from 5f88442 Feed: shared desktop chrome and mobile gestures.
  * Plugin adapters own metadata, sessions and persistence; this component owns presentation. */
-export default function Feed({media, position, initialHandoff, handoffEpisode, autoPlay=true, active=true, live=false, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
+export default function Feed({media, position, initialHandoff, handoffEpisode, autoPlay=true, active=true, live=false, preparing=false, error="", diagnosisId, onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
  title="", author="", sourceName, onBeginPlayback, onChooseSource, poster:posterUrl, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
  playIntent=0, mode="full", onOpenDetail, panels={}, social, onPanelChange, onRemoteSources, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
   const { prefs } = useHost();
@@ -132,6 +134,8 @@ const isTouch = isMobile && !isTv;
     }
   };
   const [err, setErr] = useState("");
+  const playbackDiagnosis = (diagnosisId || (err && media)) &&
+    <PlaybackDiagnosisView key={diagnosisId ?? playKey} requestId={diagnosisId} session={media ?? undefined}/>;
   /* 取播放地址失败后手动重试：递增即重新触发拉取 */
   const [panel, setPanel] = useState<SurfacePanel | null>(null);
   const canControlEpisodes = active && !panel && !preparing && !controlsLocked;
@@ -856,6 +860,7 @@ const isTouch = isMobile && !isTv;
                       <div className="rounded-xl p-5 flex flex-col items-center gap-3 text-[13px] hg-ink-2 pointer-events-auto" style={{ background: "rgba(0,0,0,.74)" }}>
                         <span>视频暂时无法加载</span>
                         <span className="text-[10.5px] hg-ink-4 max-w-[240px] text-center break-all">{error || err}</span>
+                        {playbackDiagnosis}
                         <button className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
                           onClick={() => { setErr(""); onRetry?.(); }}>
                           重新加载
@@ -954,6 +959,7 @@ const isTouch = isMobile && !isTv;
                   <div className="rounded-xl p-5 flex flex-col items-center gap-3 text-[13px] hg-ink-2 pointer-events-auto" style={{ background: "rgba(0,0,0,.74)" }}>
                     <span>视频暂时无法加载</span>
                     <span className="text-[10.5px] hg-ink-4 max-w-[240px] text-center break-all">{error || err}</span>
+                    {playbackDiagnosis}
                     <button className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
                       onClick={() => { setErr(""); setPhase('loading'); onRetry?.(); }}>
                       重新加载

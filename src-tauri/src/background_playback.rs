@@ -50,7 +50,7 @@ pub async fn background_playback_start(
     let manager = host.manager(&app).await?;
     let media = manager
         .sessions
-        .background_source(&input.session_id, input.version)?;
+        .prepared_session(&input.session_id, input.version)?;
     if !matches!(media.format.as_str(), "progressive" | "hls" | "dash")
         || (cfg!(target_os = "ios") && media.format == "dash")
         || media.provider_id != input.source_id

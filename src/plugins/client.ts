@@ -8,6 +8,16 @@ export interface SourceCheck {
   reason?: string;
   evidence?: { label: string; message: string; ok: boolean }[];
   needsQuery?: boolean;
+  diagnosis?: PlaybackDiagnosis;
+}
+
+export interface PlaybackDiagnosis {
+  requestId: string;
+  steps: {
+    stage: "plugin" | "resolve" | "media" | "player";
+    status: "passed" | "failed" | "notRun";
+    message: string;
+  }[];
 }
 
 export type ProxySource = "system" | "custom" | "builtin";

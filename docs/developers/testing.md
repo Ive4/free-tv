@@ -1,6 +1,6 @@
 # 调试与验收
 
-在插件“设置与日志”读取日志，先确认初始化，再调用具体方法。记录 requestId、错误码、字段路径，避免凭据。当前没有完整内置自检、日志文件导出；日志可选中复制。
+在插件“设置与日志”读取日志，先确认初始化，再调用具体方法。记录请求标识、错误码和字段路径，避免复制凭据。播放失败和来源检测结果中可以查看逐阶段诊断。
 
 | 症状 | 检查 |
 | --- | --- |
@@ -95,3 +95,7 @@ Android 的封面和媒体通过应用内 HTTP 回环服务提供。`scripts/syn
 同一同步脚本也会复制 Android 的 `OrientationPlugin.kt`。播放器通过已注册的 `set_orientation` 命令切换 Activity 的系统方向，退出时恢复进入前的方向设置；横屏不再依赖 CSS 旋转。浏览器只能模拟视口尺寸变化，系统方向与状态栏行为需在 Android 上确认。
 
 应用主 Cargo 清单的开发配置禁用增量编译，以避免当前 E: 文件系统不支持硬链接时出现旧增量对象的未解析符号。若已有损坏产物，可先执行 `cargo clean --manifest-path src-tauri/Cargo.toml -p hghub-hpp`，再运行 `pnpm app:dev`。
+
+## 播放诊断专项
+
+运行 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test source_health` 和 `pnpm test:plugins --source-management`。检查插件和解析器错误、HTTP 403、已读取但解码失败的媒体。来源抽样的播放器阶段显示未执行。实际播放按媒体会话版本接受起播和失败事件，释放后的事件返回取消。

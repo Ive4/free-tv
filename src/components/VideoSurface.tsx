@@ -9,6 +9,12 @@ import { synchronizeExternalAudio, type ExternalAudioState } from "../plugins/ex
 import type { AudioTrack, SubtitleTrack } from "../plugins/protocol";
 import { backgroundStamp, matchingBackgroundSnapshot, type BackgroundPlaybackSnapshot } from "../plugins/backgroundPlayback";
 
+type PlayerEvent = "playing" | "decodeFailed" | "networkFailed" | "unsupported" | "failed";
+
+function reportPlayerEvent(media: PreparedMedia, event: PlayerEvent) {
+  void pluginCommand("media.diagnosis.event", { sessionId: media.sessionId, version: media.version, event }).catch(() => {});
+}
+
 export interface VideoHandle {
   el: () => HTMLVideoElement | null;
   play: () => void; pause: () => void; toggle: () => void;
@@ -57,7 +63,10 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
       const name=(error as {name?:string})?.name;
       if(name==='AbortError')return; // Source changes and pause interrupt pending play promises.
       if(name==='NotAllowedError'){wantsPlay.current=false;latest.current.onPause();}
-      else latest.current.onError();
+      else {
+        reportPlayerEvent(latest.current.media, name === "NotSupportedError" ? "unsupported" : "failed");
+        latest.current.onError();
+      }
     });
   };
   const pause=()=>{wantsPlay.current=false;playAttempt.current++;const v=ref.current;if(!v)return;const alreadyPaused=v.paused;v.pause();if(alreadyPaused)latest.current.onPause();};
@@ -122,7 +131,20 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
       if(advanced&&wantsPlay.current&&latest.current.active&&!document.hidden&&!v.seeking&&Number.isFinite(v.duration)&&v.duration>0&&time>=v.duration-.3)finish();
     };
     const activity=(playing:boolean)=>void pluginCommand("media.activity",{sessionId:p.media.sessionId,version:p.media.version,playing}).then(()=>{if(!playing)window.dispatchEvent(new Event("hpp.playback.idle"));}).catch(()=>{});
-    const fail=()=>{if(!disposed&&!failed){failed=true;stopNative();latest.current.onError();}};
+    const fail = (event?: PlayerEvent) => {
+      if (disposed || failed) return;
+      failed = true;
+      stopNative();
+      if (event) reportPlayerEvent(p.media, event);
+      latest.current.onError();
+    };
+    const mediaError = () => {
+      const code = v.error?.code;
+      if (code === MediaError.MEDIA_ERR_ABORTED) return;
+      fail(code === MediaError.MEDIA_ERR_DECODE ? "decodeFailed"
+        : code === MediaError.MEDIA_ERR_NETWORK ? "networkFailed"
+        : code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED ? "unsupported" : "failed");
+    };
     const handoff = p.initialHandoff;
     let seekStarted = false, handoffReported = false;
     waitingForHandoffSeek.current = !!handoff;
@@ -172,6 +194,7 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
         if (wantsPlay.current) play();
       }
     };
+    let reportedPlaying = false;
     const playing = () => {
       if (disposed || waitingForHandoffSeek.current) return;
       if (handoff && !handoffReported) {
@@ -179,6 +202,10 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
         handoff.onResult("playing");
       }
       activity(true);
+      if (!reportedPlaying) {
+        reportedPlaying = true;
+        reportPlayerEvent(p.media, "playing");
+      }
       if (!document.hidden) stageNative(false);
       latest.current.onPlaying();
     };
@@ -231,22 +258,24 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
       }
     };
     v.muted=p.muted;v.volume=p.volume;v.playbackRate=p.rate;
-    v.addEventListener("loadedmetadata",metadata);v.addEventListener("canplay",locateHandoff);v.addEventListener("progress",locateHandoff);v.addEventListener("error",fail);v.addEventListener("playing",playing);v.addEventListener("pause",paused);v.addEventListener("ended",finish);v.addEventListener("timeupdate",timeUpdate);v.addEventListener("seeked",seeked);document.addEventListener("visibilitychange",visibility);
+    v.addEventListener("loadedmetadata",metadata);v.addEventListener("canplay",locateHandoff);v.addEventListener("progress",locateHandoff);v.addEventListener("error",mediaError);v.addEventListener("playing",playing);v.addEventListener("pause",paused);v.addEventListener("ended",finish);v.addEventListener("timeupdate",timeUpdate);v.addEventListener("seeked",seeked);document.addEventListener("visibilitychange",visibility);
     let destroyDash: (() => void) | undefined;
     if (p.media.format === "dash") {
       void import("../plugins/dashPlayback").then(({ attachDash }) => {
-        if (!disposed) destroyDash = attachDash(v, p.media.url, fail);
-      }).catch(fail);
+        if (!disposed) destroyDash = attachDash(v, p.media.url, () => fail("failed"));
+      }).catch(() => fail("failed"));
     } else if(p.media.format==="hls"&&hlsPlaybackPath(v)==="mse"){
       const engine=new Hls({enableWorker:true,workerPath,autoStartLoad:p.active&&!document.hidden,startPosition:Math.max(0,p.position),backBufferLength:30,interstitialsController:undefined,contentSteeringController:undefined,enableInterstitialPlayback:false});
       hls.current=engine;engine.loadSource(p.media.url);engine.attachMedia(v);
-      engine.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)fail();});
+      engine.on(Hls.Events.ERROR,(_,data)=>{
+        if (data.fatal) fail(data.type === Hls.ErrorTypes.NETWORK_ERROR ? "networkFailed" : "failed");
+      });
     }else v.src=p.media.url;
     playbackTiming(p.media.sessionId,'media-load');
     if(v.requestVideoFrameCallback)firstFrame=v.requestVideoFrameCallback(()=>{if(!disposed){playbackTiming(p.media.sessionId,'first-frame',started);if(p.media.requestedAt!==undefined)playbackTiming(p.media.sessionId,'intent-to-first-frame',p.media.requestedAt);}});
     const expiry=p.media.playback.expiresAt;
     const timer=expiry?window.setTimeout(fail,Math.max(1000,Math.min(2_147_483_647,expiry-Date.now()-5000))):undefined;
-    return()=>{disposed=true;stopNative();restageBackground.current=null;playAttempt.current++;if(firstFrame!==undefined)v.cancelVideoFrameCallback(firstFrame);clearTimeout(timer);activity(false);document.removeEventListener("visibilitychange",visibility);v.removeEventListener("loadedmetadata",metadata);v.removeEventListener("canplay",locateHandoff);v.removeEventListener("progress",locateHandoff);v.removeEventListener("error",fail);v.removeEventListener("playing",playing);v.removeEventListener("pause",paused);v.removeEventListener("ended",finish);v.removeEventListener("timeupdate",timeUpdate);v.removeEventListener("seeked",seeked);hls.current?.destroy();hls.current=null;destroyDash?.();v.pause();v.removeAttribute("src");v.load();};
+    return()=>{disposed=true;stopNative();restageBackground.current=null;playAttempt.current++;if(firstFrame!==undefined)v.cancelVideoFrameCallback(firstFrame);clearTimeout(timer);activity(false);document.removeEventListener("visibilitychange",visibility);v.removeEventListener("loadedmetadata",metadata);v.removeEventListener("canplay",locateHandoff);v.removeEventListener("progress",locateHandoff);v.removeEventListener("error",mediaError);v.removeEventListener("playing",playing);v.removeEventListener("pause",paused);v.removeEventListener("ended",finish);v.removeEventListener("timeupdate",timeUpdate);v.removeEventListener("seeked",seeked);hls.current?.destroy();hls.current=null;destroyDash?.();v.pause();v.removeAttribute("src");v.load();};
   },[props.media.sessionId,props.media.version]);
   useEffect(()=>{
     mute(props.muted);

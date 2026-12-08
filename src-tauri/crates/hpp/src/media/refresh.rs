@@ -99,6 +99,7 @@ impl PluginManager {
                 tokio::spawn(async move {
                     input.params["reason"] = json!("refresh");
                     let internal_id = uuid::Uuid::new_v4().to_string();
+                    let mut diagnosis = PlaybackDiagnosis::new(&internal_id);
                     let work = async {
                         let _gate = manager.playback_gate.read().await;
                         for (owner, (_, revision)) in &session.providers {
@@ -119,12 +120,13 @@ impl PluginManager {
                                 input.selection,
                                 internal_id.clone(),
                                 Some((id.clone(), session.clone())),
+                                &mut diagnosis,
                             ),
                         )
                         .await
                         .map_err(|_| PluginError::timeout())?
                     };
-                    let result = tokio::select! {
+                    let mut result = tokio::select! {
                         biased;
                         _ = session.cancel.cancelled() => Err(PluginError::cancelled()),
                         _ = sender.closed() => Err(PluginError::cancelled()),
@@ -132,6 +134,15 @@ impl PluginManager {
                     };
                     if result.is_err() {
                         manager.cancel(&internal_id).await;
+                    }
+                    match &mut result {
+                        Ok(media) => manager.diagnostics.save(diagnosis, Some(media)),
+                        Err(error) if error.code != "CANCELLED" => {
+                            diagnosis.fail_preparation(error);
+                            error.diagnosis_id = Some(internal_id);
+                            manager.diagnostics.save(diagnosis, None);
+                        }
+                        Err(_) => {}
                     }
                     sender.send_replace(Some(result));
                     manager.sessions.refreshing.lock().unwrap().remove(&id);
