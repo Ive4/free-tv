@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { pluginCommand, releaseMedia, type InstalledPlugin } from "./client";
+import { cancelTorrentSelection, pluginCommand, releaseMedia, type InstalledPlugin, type PreparedMedia } from "./client";
 import { contentSnapshot, metadataCacheGeneration, peekMetadata, readMetadata, storeMetadata } from './metadataCache';
 
 /** Own requests for the lifetime of a view, including requests omitting ctx.signal. */
@@ -20,6 +20,7 @@ export function usePluginRequests() {
   const request = useCallback(async <T,>(action: string, params: Record<string, unknown> = {}, requestId: string = crypto.randomUUID()): Promise<T> => {
     if (!mounted.current) throw { code: "CANCELLED", message: "页面已关闭" };
     pending.current.add(requestId);
+    const epoch = generation.current;
     try {
       const result = await pluginCommand<T>(action, { ...params, requestId });
       if (!mounted.current) {
@@ -31,6 +32,12 @@ export function usePluginRequests() {
         throw { code: "CANCELLED", message: "页面已关闭" };
       }
       return result;
+    } catch (error) {
+      if (!mounted.current || generation.current !== epoch) {
+        const choices = (error as { playbackChoices?: PreparedMedia["choices"] } | null)?.playbackChoices;
+        if (choices?.torrentFiles) cancelTorrentSelection(choices.torrentFiles.requestId);
+      }
+      throw error;
     } finally { pending.current.delete(requestId); }
   }, []);
   const read = useCallback(async <T,>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>, refresh = false, preview?: (value: T) => void, saveSnapshot: true | 'home' = true): Promise<T> => {

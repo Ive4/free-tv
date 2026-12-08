@@ -51,6 +51,7 @@ export type Stream = StreamBase & (
   | { kind?: "media"; format: MediaFormat }
   | { kind: "page"; resolverId?: string; format?: never }
   | { kind: "external"; external?: { app?: string; mime?: string }; format?: never }
+  | { kind: "torrent"; fileIndex?: number; format?: never }
 );
 export interface PlaybackServer { id: string; label?: string }
 export interface SubtitleTrack { url: string; format: "vtt" | "srt" | "ass"; language?: string; label?: string; default?: boolean; headers?: Record<string, string> }

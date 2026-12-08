@@ -42,8 +42,10 @@ export interface PreparedMedia {
   requestedAt?: number;
   sessionId: string; url: string; format: "hls" | "progressive"; providerId: string;
   playback: Omit<PlaybackInfo, "streams">;
-  choices: { source: PlaybackChoices; resolver?: PlaybackChoices; resolverRoute?: ResolverRoute; external?: ExternalMedia };
+  choices: { source: PlaybackChoices; resolver?: PlaybackChoices; resolverRoute?: ResolverRoute; external?: ExternalMedia; torrentFiles?: TorrentFileSelection };
 }
+export interface TorrentFileChoice { index: number; name: string; length: number }
+export interface TorrentFileSelection { requestId: string; files: TorrentFileChoice[] }
 export interface ExternalMedia { url: string; app?: string | null; mime?: string | null; expiresAt?: number | null }
 export interface ResolverRoute {
   host: string; forced: boolean; selectedId?: string; resolvers: { id: string; name: string }[];
@@ -98,5 +100,8 @@ export function openPluginLink(url: string) { return invoke<void>("open_url", { 
 export function pluginError(error: unknown): string {
   if (error && typeof error === "object" && "message" in error) return String(error.message);
   return typeof error === "string" ? error : "插件操作失败";
+}
+export function cancelTorrentSelection(requestId: string) {
+  void pluginCommand("cancel", { requestId }).catch(() => {});
 }
 export function releaseMedia(sessionId: string) { void pluginCommand("media.release", { sessionId }).then(() => window.dispatchEvent(new Event("hpp.playback.idle"))).catch(() => {}); }

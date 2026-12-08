@@ -3,6 +3,16 @@ use std::io::{Error, ErrorKind};
 
 use crate::sys::RawFd;
 
+#[cfg(any(
+    target_os = "linux",
+    all(target_os = "android", target_pointer_width = "64")
+))]
+use libc::fallocate as allocate;
+#[cfg(all(target_os = "android", target_pointer_width = "32"))]
+use libc::{fallocate64 as allocate, fstat64 as file_stat, lseek64 as seek, stat64 as FileStat};
+#[cfg(all(unix, not(all(target_os = "android", target_pointer_width = "32"))))]
+use libc::{fstat as file_stat, lseek as seek, stat as FileStat};
+
 /// Finds the next data offset at or after `offset`.
 /// Returns `Ok(Some(pos))` if data found.
 /// Returns `Ok(None)` if no more data (only holes until EOF, i.e. ENXIO).
@@ -10,7 +20,7 @@ use crate::sys::RawFd;
 pub fn seek_data(fd: RawFd, offset: i64) -> Result<Option<i64>, Error> {
     #[cfg(unix)]
     {
-        let pos = unsafe { libc::lseek(fd, offset, libc::SEEK_DATA) };
+        let pos = unsafe { seek(fd, offset, libc::SEEK_DATA) };
         if pos >= 0 {
             return Ok(Some(pos));
         }
@@ -39,7 +49,7 @@ pub fn seek_data(fd: RawFd, offset: i64) -> Result<Option<i64>, Error> {
 pub fn seek_hole(fd: RawFd, offset: i64) -> Result<Option<i64>, Error> {
     #[cfg(unix)]
     {
-        let pos = unsafe { libc::lseek(fd, offset, libc::SEEK_HOLE) };
+        let pos = unsafe { seek(fd, offset, libc::SEEK_HOLE) };
         if pos >= 0 {
             return Ok(Some(pos));
         }
@@ -72,7 +82,7 @@ pub fn punch_hole(fd: RawFd, offset: i64, length: i64) -> Result<bool, Error> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let res = unsafe {
-            libc::fallocate(
+            allocate(
                 fd,
                 libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
                 offset,
@@ -104,8 +114,8 @@ pub fn file_occupied_bytes(file: &File) -> Result<i64, Error> {
         use std::os::unix::io::AsRawFd;
         let fd = file.as_raw_fd();
         unsafe {
-            let mut st: libc::stat = std::mem::zeroed();
-            if libc::fstat(fd, &mut st) != 0 {
+            let mut st: FileStat = std::mem::zeroed();
+            if file_stat(fd, &mut st) != 0 {
                 return Err(Error::last_os_error());
             }
             Ok((st.st_blocks as i64) * 512)

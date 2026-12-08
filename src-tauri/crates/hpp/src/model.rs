@@ -450,10 +450,24 @@ pub fn playback(v: Value, http: bool, resolver: bool) -> Result<Value> {
     let streams = list(o.remove("streams").unwrap_or(Value::Null), 16, |v| {
         let mut s = object(v)?;
         let kind = s.get("kind").and_then(Value::as_str).unwrap_or("media");
-        if !matches!(kind, "media" | "page" | "external") || resolver && kind == "page" {
+        if !matches!(kind, "media" | "page" | "external" | "torrent") || resolver && kind == "page" {
             return Err(PluginError::internal("无效流类型或递归解析"));
         }
-        url(&required(&s, "url")?, http, kind == "external")?;
+        let address = required(&s, "url")?;
+        if kind == "torrent" {
+            if address.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:")) {
+                if address.len() > 8192 || address.chars().any(char::is_control) {
+                    return Err(PluginError::invalid("磁力链接无效"));
+                }
+            } else {
+                url(&address, http, false)?;
+            }
+            if s.get("fileIndex").is_some_and(|value| value.as_u64().is_none_or(|index| index > u32::MAX.into())) {
+                return Err(PluginError::invalid("BT 文件序号无效"));
+            }
+        } else {
+            url(&address, http, kind == "external")?;
+        }
         if kind == "media"
             && !matches!(
                 s.get("format").and_then(Value::as_str),
@@ -461,6 +475,9 @@ pub fn playback(v: Value, http: bool, resolver: bool) -> Result<Value> {
             )
         {
             return Err(PluginError::internal("直接流缺少 format"));
+        }
+        if kind != "torrent" {
+            s.remove("fileIndex");
         }
         for key in ["label", "serverId", "resolverId"] {
             text(&mut s, key, if key == "label" { 200 } else { 256 })?;
@@ -500,6 +517,7 @@ pub fn playback(v: Value, http: bool, resolver: bool) -> Result<Value> {
                 "resolverId",
                 "transforms",
                 "external",
+                "fileIndex",
             ],
         );
         Ok(Value::Object(s))

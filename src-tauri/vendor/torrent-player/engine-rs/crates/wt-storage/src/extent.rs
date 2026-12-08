@@ -1,3 +1,8 @@
+#[cfg(all(target_os = "android", target_pointer_width = "32"))]
+use libc::pread64 as pread;
+#[cfg(all(unix, not(all(target_os = "android", target_pointer_width = "32"))))]
+use libc::pread;
+
 use crate::sparse::{seek_data, seek_hole};
 use crate::sys::RawFd;
 use sha1::{Digest, Sha1};
@@ -30,7 +35,7 @@ pub fn pread_all(fd: RawFd, offset: i64, buf: &mut [u8]) -> Result<(), Error> {
         let mut done = 0;
         while done < buf.len() {
             let n = unsafe {
-                libc::pread(
+                pread(
                     fd,
                     buf[done..].as_mut_ptr() as *mut libc::c_void,
                     buf.len() - done,

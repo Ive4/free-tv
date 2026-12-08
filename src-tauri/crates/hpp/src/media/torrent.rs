@@ -75,7 +75,7 @@ impl TorrentTransfers {
             .slots
             .clone()
             .try_acquire_owned()
-            .map_err(|_| PluginError::new("BUDGET_EXCEEDED", "正在处理的 BT 任务已达上限"))?;
+            .map_err(|_| PluginError::new("RATE_LIMITED", "正在处理的 BT 任务已达上限"))?;
         let cache_dir = self.cache_dir.clone();
         let boot_cancel = cancel.clone();
         let boot = tokio::task::spawn_blocking(move || {

@@ -347,10 +347,16 @@ pub async fn dispatch(
                             Default::default()
                         },
                         resolver_stream_index: stream_index(p, "resolverStreamIndex")?,
+                        allow_torrent: p["allowTorrent"] == true,
                     },
                     text(p, "requestId")?.into()
                 )
                 .await?
+        ),
+        "media.torrent.select" => json!(
+            manager.select_torrent_file(text(p, "requestId")?, p["fileIndex"].as_u64()
+                .and_then(|index| u32::try_from(index).ok())
+                .ok_or_else(|| PluginError::invalid("文件序号无效"))?).await?
         ),
         "media.refresh" => json!(
             manager

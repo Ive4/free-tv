@@ -123,7 +123,7 @@ FreeTV 可播放规则直接提供的 HLS、MP4 地址，也会从静态播放�
 
 导入后可从 **分类 → 最近更新** 或 **搜索** 进入详情和选集。支持扩展返回的 HTTP(S) HLS、MP4、请求头和 VTT/SRT 字幕。可配置的扩展在插件详情显示 **扩展设置**，设置保存在本机的扩展数据中。标记成人内容的影视扩展沿用 FreeTV 的显示开关。
 
-兼容接口包括 Miru 请求、常用 `fetch`、CSS 选择器、常用 XPath、`CryptoJS`、`md5` 和设置注册。漫画、小说、BT／磁力、依赖 Miru 原生 WebView 的脚本及独立外置音轨超出当前兼容范围。上游接口、登录要求和媒体可访问性以实际调用结果为准。[Miru 扩展开发文档](https://miru.js.org/developer/2-extension/)
+兼容接口包括 Miru 请求、常用 `fetch`、CSS 选择器、常用 XPath、`CryptoJS`、`md5` 和设置注册。影视扩展的磁力与 torrent 返回值映射到宿主 BT 线路。漫画、小说、依赖 Miru 原生 WebView 的脚本及独立外置音轨超出当前兼容范围。上游接口、登录要求和媒体可访问性以实际调用结果为准。[Miru 扩展开发文档](https://miru.js.org/developer/2-extension/)
 
 ## 导入 M3U 直播列表
 

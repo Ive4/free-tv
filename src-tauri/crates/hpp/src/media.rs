@@ -39,6 +39,8 @@ mod probe;
 mod refresh;
 mod subtitles;
 pub mod torrent;
+mod torrent_open;
+use torrent_open::TorrentContext;
 #[derive(Default)]
 pub struct MediaSessions {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
@@ -49,6 +51,7 @@ pub struct MediaSessions {
     refreshing: Mutex<HashMap<String, tokio::sync::watch::Sender<Option<Result<PreparedMedia>>>>>,
     refresh_waiters: Mutex<HashMap<String, CancellationToken>>,
     playlists: playlists::Cache,
+    torrent_requests: torrent_open::TorrentRequests,
 }
 struct Foreground(Arc<AtomicUsize>);
 impl Drop for Foreground {
@@ -101,6 +104,7 @@ pub struct PlaybackSelection {
     pub resolver_host: Option<String>,
     pub resolver_servers: BTreeMap<String, String>,
     pub resolver_stream_index: usize,
+    pub allow_torrent: bool,
 }
 fn stream_choices(playback: &Value) -> Value {
     json!(playback["streams"]
@@ -124,6 +128,7 @@ fn stream_choices(playback: &Value) -> Value {
 fn filter_external_streams(playback: &mut Value) -> Result<()> {
     let streams = playback["streams"].as_array_mut().unwrap();
     streams.retain(|stream| stream["kind"] != "external");
+    streams.sort_by_key(|stream| stream["kind"] == "torrent");
     if streams.is_empty() {
         return Err(PluginError::new("UNSUPPORTED", "暂不支持外部播放流"));
     }
@@ -146,6 +151,9 @@ impl MediaSessions {
             session.playback.store(playing, Ordering::Release);
         }
         Ok(())
+    }
+    pub(crate) fn cancel_torrent_request(&self, id: &str) {
+        self.torrent_requests.cancel(id);
     }
     pub fn cancel_preload(&self, id: &str) {
         if let Some(s) = self.sessions.lock().unwrap().get(id) {
@@ -318,33 +326,53 @@ impl PluginManager {
         transfer: torrent::TorrentTransfer,
         file_index: u32,
     ) -> Result<PreparedMedia> {
+        self.register_torrent_context(transfer, file_index, None).await
+    }
+
+    async fn register_torrent_context(
+        self: &Arc<Self>,
+        transfer: torrent::TorrentTransfer,
+        file_index: u32,
+        context: Option<TorrentContext>,
+    ) -> Result<PreparedMedia> {
         let file = transfer.files().into_iter().find(|file| file.index == file_index)
             .ok_or_else(|| PluginError::new("NOT_FOUND", "所选文件不能在播放器打开"))?;
         let base = MediaSessions::start(self).await?;
         let id = uuid::Uuid::new_v4().simple().to_string();
+        let TorrentContext { provider, providers, playback, choices } = context.unwrap_or_else(|| TorrentContext {
+            provider: "freetv.local".into(),
+            providers: BTreeMap::new(),
+            playback: json!({}),
+            choices: json!({}),
+        });
+        let expires_at = playback["expiresAt"].as_u64();
         let prepared = PreparedMedia {
             version: 0,
             session_id: id.clone(),
             url: format!("{base}/hpp/{id}/0?v=0"),
             format: "progressive".into(),
-            provider_id: "freetv.local".into(),
-            playback: json!({"streams": [{"format": "progressive"}]}),
-            choices: json!({}),
+            provider_id: provider,
+            playback,
+            choices,
         };
         let session = Session {
             version: 0,
             refresh_input: None,
             prepared: Mutex::new(Some(prepared.clone())),
             playback: AtomicBool::new(true),
-            providers: BTreeMap::new(),
+            providers,
             cancel: CancellationToken::new(),
             resources: Mutex::new(Vec::new()),
             torrent: Some(torrent::TorrentMedia { transfer, file }),
-            expires_at: None,
+            expires_at,
             cache: preload::Cache::default(),
             egress: Mutex::new(BTreeMap::new()),
         };
-        self.sessions.sessions.lock().unwrap().insert(id, Arc::new(session));
+        let mut sessions = self.sessions.sessions.lock().unwrap();
+        if sessions.len() >= 64 {
+            return Err(PluginError::new("RATE_LIMITED", "媒体会话数量超限，请关闭闲置播放"));
+        }
+        sessions.insert(id, Arc::new(session));
         Ok(prepared)
     }
 
@@ -470,6 +498,9 @@ impl PluginManager {
             } else {
                 method
             });
+        let allow_torrent = selection.allow_torrent && method == "media.resolvePlayback" && params["reason"] == "play";
+        let mut opening = allow_torrent.then(|| self.sessions.torrent_requests.begin(&request_id)).transpose()?;
+        let budget = if allow_torrent { budget + Duration::from_secs(50) } else { budget };
         let result = tokio::time::timeout(
             budget,
             self.prepare_inner(
@@ -484,6 +515,8 @@ impl PluginManager {
         .await;
         if result.is_err() {
             self.cancel(&request_id).await;
+        } else if let (Some(opening), Ok(Err(error))) = (&mut opening, &result) {
+            opening.keep = error.playback_choices.as_ref().is_some_and(|choices| choices["torrentFiles"].is_object());
         }
         result.unwrap_or_else(|_| Err(PluginError::timeout()))
     }
@@ -632,7 +665,7 @@ impl PluginManager {
                 resolver_params["serverId"] = json!(server);
             }
             let mut resolved = self
-                .call(&provider, "resolver.resolve", resolver_params, request_id)
+                .call(&provider, "resolver.resolve", resolver_params, request_id.clone())
                 .await
                 .map_err(|mut e| {
                     e.playback_choices = Some(choices.clone());
@@ -669,6 +702,11 @@ impl PluginManager {
             .flatten()
             .min());
             playback["streams"] = resolved["streams"].clone();
+        }
+        if selected["kind"] == "torrent" {
+            return self.prepare_torrent(&request_id, &selected, TorrentContext {
+                provider, providers, playback, choices,
+            }).await;
         }
         let format = selected["format"].as_str().unwrap_or("").to_string();
         if !matches!(format.as_str(), "hls" | "progressive") {

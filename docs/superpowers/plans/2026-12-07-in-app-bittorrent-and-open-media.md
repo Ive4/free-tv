@@ -66,12 +66,12 @@ Torrent Player `engine-rs`、Rust、Tokio、Tauri 文件选择、React、HPP、�
 
 **接口。** `TorrentStream = { kind: "torrent"; url: string; fileIndex?: number; label?: string; serverId?: string }`；能力名 `playback.torrent`。宿主 IPC 的 `media.prepare` 增加可选 `allowTorrent`，仅用户主动播放或选中 BT 的入口传 `true`。需要选择文件时返回 `INTERACTION_REQUIRED`，在宿主生成的 `playbackChoices.torrentFiles` 携带 `{ requestId, files }`。经 `media.torrent.select({ requestId, fileIndex }) -> PreparedMedia` 完成，取消沿用请求取消命令。成功时返回既有 `PreparedMedia`。
 
-- [ ] 写 `background_does_not_start_torrent`、`cancelled_torrent_choice_cannot_open`、`torrent_is_available_after_http_alternatives` 和 Miru 的 `maps_magnet_to_torrent_stream`。在普通媒体和磁力混合夹具中验证默认普通流；只含磁力的 `preload`、来源抽查和首页预览维持零 BT 任务；显式选中的磁力获得文件选项；取消后提交原 ID 得到 `CANCELLED` 或失效结果。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test playback_selection` 和同命令的 `--test miru`。新增断言因未声明 BT 类型及缺少选择入口失败。
-- [ ] 同步校验器和公开类型。旧宿主可由插件按能力降级到原有流。普通流保持排序与选流索引；BT 选项携带独立展示条目。显式点播的 BT 只有一个可播文件时直接打开，多文件沿用宿主选流界面并允许取消。
-- [ ] 增加 `scripts/test-plugins.mjs --torrent-playback` 的合成普通流、BT 流及 Miru 流脚本，浏览器只通过正常入口触发宿主，使用任务 1 的本地种子附件。验证 HPP、Miru、选文件、取消，实际进入播放器后再写进度。
-- [ ] 重跑两个 Rust 专项、`pnpm test:plugins --torrent-playback`、`pnpm build`、`pnpm docs:build`、`pnpm docs:test`。
-- [ ] 提交 `feat(hpp): expose selectable in-app torrent streams`。
+- [x] 写 `background_does_not_start_torrent`、`cancelled_torrent_choice_cannot_open`、`torrent_is_available_after_http_alternatives` 和 Miru 的 `maps_magnet_to_torrent_stream`。在普通媒体和磁力混合夹具中验证默认普通流；只含磁力的 `preload`、来源抽查和首页预览维持零 BT 任务；显式选中的磁力获得文件选项；取消后提交原 ID 得到 `CANCELLED` 或失效结果。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test playback_selection` 和同命令的 `--test miru`。新增断言因未声明 BT 类型及缺少选择入口失败。
+- [x] 同步校验器和公开类型。旧宿主可由插件按能力降级到原有流。普通流保持排序与选流索引；BT 选项携带独立展示条目。显式点播的 BT 只有一个可播文件时直接打开，多文件沿用宿主选流界面并允许取消。
+- [x] 增加 `scripts/test-plugins.mjs --torrent-playback` 的合成普通流、BT 流及 Miru 流脚本，浏览器只通过正常入口触发宿主，使用任务 1 的本地种子附件。验证 HPP、Miru、选文件、取消，实际进入播放器后再写进度。
+- [x] 重跑两个 Rust 专项、`pnpm test:plugins --torrent-playback`、`pnpm build`、`pnpm docs:build`、`pnpm docs:test`。
+- [x] 提交 `feat(hpp): expose selectable in-app torrent streams`。
 
 ## Task 4 · 手动打开链接和原生文件
 

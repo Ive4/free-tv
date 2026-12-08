@@ -14,7 +14,7 @@
 | 时间 | 一律 Unix 毫秒 |
 | 时长 | 一律秒（字段名以 `Sec` 结尾） |
 | 文本 | 一律按纯文本渲染，唯一例外是标注为富文本的字段（§9） |
-| 地址 | 宿主请求的资源为绝对 `https:` 地址，声明 `allowInsecureHttp` 时可用 `http:`；external 流的例外见 §7.3 |
+| 地址 | 宿主请求的资源为绝对 `https:` 地址，声明 `allowInsecureHttp` 时可用 `http:`。BT 与外部流的地址见 §7.3 |
 | 可选项 | 除明确标注"必需"外都可省略。宿主按字段是否存在决定界面元素的显隐 |
 | 长度上限 | 见 §8；展示文本截断，机器处理字段校验失败，超量列表条目丢弃 |
 
@@ -194,7 +194,7 @@ interface PlaybackServer {
 
 interface Stream {
   url: string;
-  kind?: "media" | "page" | "external";    // 默认 media
+  kind?: "media" | "page" | "external" | "torrent";    // 默认 media
   format?: "hls" | "dash" | "progressive"; // kind 为 media 时必需
   codec?: "h264" | "hevc" | "av1";
   label?: string;                          // 如 "1080P"
@@ -210,16 +210,18 @@ interface Stream {
     key?: ResourceTransform;
   };
   external?: { app?: string; mime?: string };   // kind 为 external 时的提示信息
+  fileIndex?: number;                     // kind 为 torrent 时指定从零开始的文件序号
 }
 ```
 
-三种 `kind` 的含义：
+播放流按 `kind` 选择处理方式。
 
 | `kind` | 含义 | 宿主行为 |
 | --- | --- | --- |
 | `media` | 可直接播放的媒体地址 | 交给播放器 |
 | `page` | 只有播放页，需要解析 | 交给已安装的解析器插件（[06 §3](06-capabilities.md)）；没有可用解析器时提示用户 |
-| `external` | 无法在应用内播放（磁力链、外部站点） | 当前宿主暂不支持，播放选择时过滤；后续可实现确认后外部打开 |
+| `torrent` | 磁力链或 HTTP(S) 种子文件 | 用户选择后由宿主取流，可进一步选择视频文件 |
+| `external` | 交给其他程序的地址 | 当前宿主暂不支持，播放选择时过滤；后续可实现确认后外部打开 |
 
 `external.url` 是外部打开地址，允许 HTTP(S)、`magnet:`、`ed2k:`、`rtsp:`、`rtmp:`；
 当前宿主保留该协议类型但不会打开外部流；若过滤后没有可播放流，返回 `UNSUPPORTED`。

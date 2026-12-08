@@ -1,5 +1,7 @@
 use hghub_hpp::{ipc, model, PluginManager};
 use serde_json::{json, Value};
+use sha1::Digest;
+use tempfile::TempDir;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -271,4 +273,105 @@ fn playback_option_validation_discards_bad_rows_and_strips_unknown_fields() {
     }),false).unwrap();
     assert_eq!(result["streams"].as_array().unwrap().len(), 1);
     assert_eq!(result["servers"], json!([{"id":"a","label":"主线"}]));
+}
+
+async fn torrent_source() -> (
+    TempDir,
+    Arc<PluginManager>,
+    Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(home.path().into(), Some(false)).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tracker = listener.local_addr().unwrap();
+    let piece = vec![1u8; 16 * 1024];
+    let digest = sha1::Sha1::digest(&piece);
+    let info = wt_meta::Info {
+        name: "test".into(),
+        piece_length: piece.len() as i64,
+        pieces: digest.iter().copied().cycle().take(40).collect(),
+        files: ["one.mp4", "two.mp4"].into_iter().enumerate().map(|(index, name)| wt_meta::FileInfo {
+            path: vec![name.into()], length: piece.len() as i64, torrent_offset: (index * piece.len()) as i64,
+            attr: String::new(), pieces_root: None,
+        }).collect(),
+        ..Default::default()
+    };
+    let meta = wt_meta::encode_metainfo(&wt_meta::MetaInfo {
+        info_bytes: wt_meta::encode_info(&info).unwrap(),
+        ..Default::default()
+    }).unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    let serve = tokio::spawn(async move {
+        let router = axum::Router::new().route("/video.torrent", axum::routing::get(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            let bytes = meta.clone();
+            async move { bytes }
+        }));
+        axum::serve(listener, router).await.unwrap();
+    });
+    let source = r#"
+        export const meta={id:'fixture.torrent',name:'Torrent',version:'1.0.0',protocol:1,allowInsecureHttp:true};
+        export default hg=>({media:{getDetail({id}){return {id,title:id,playlists:[{id:'main',episodes:[]}]};},
+          resolvePlayback({episodeId}){
+            const torrent = {kind:'torrent', url:'http://__HOST__/video.torrent', label:'BT'};
+            const http = {url:'https://media.example/movie.mp4', format:'progressive', label:'普通'};
+            return {streams:episodeId==='mixed'?[torrent, http]:[torrent]};
+          }
+        }});
+    "#.replace("__HOST__", &tracker.to_string());
+    manager.import_code(source, None, false).await.unwrap();
+    ipc::dispatch(&manager, "proxy.plugin.set".into(), json!({"id":"fixture.torrent","mode":"direct"})).await.unwrap();
+    (home, manager, hits, serve)
+}
+
+fn torrent_playback_params(request: &str, episode: &str, reason: &str, allow: bool, index: u32) -> Value {
+    json!({
+        "id":"fixture.torrent", "requestId":request, "allowTorrent":allow, "streamIndex":index,
+        "args":{"mediaId":"movie", "playlistId":"main", "episodeId":episode, "reason":reason}
+    })
+}
+
+#[tokio::test]
+async fn background_does_not_start_torrent() {
+    let (_dir, manager, hits, server) = torrent_source().await;
+    for (reason, allow) in [("preload", true), ("preview", true), ("play", false)] {
+        let failure = ipc::dispatch(&manager, "media.prepare".into(), torrent_playback_params(reason, "only", reason, allow, 0))
+            .await.err().unwrap();
+        assert_eq!(failure.code, "INTERACTION_REQUIRED");
+    }
+    assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn torrent_is_available_after_http_alternatives() {
+    let (_dir, manager, hits, server) = torrent_source().await;
+    let media = ipc::dispatch(&manager, "media.prepare".into(), torrent_playback_params("default", "mixed", "play", false, 0))
+        .await.unwrap();
+    assert_eq!(media["format"], "progressive");
+    assert_eq!(media["choices"]["source"]["streams"][0]["label"], "普通");
+    assert_eq!(media["choices"]["source"]["streams"][1]["kind"], "torrent");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn cancelled_torrent_choice_cannot_open() {
+    let (_dir, manager, hits, server) = torrent_source().await;
+    let failure = ipc::dispatch(&manager, "media.prepare".into(), torrent_playback_params("choose", "only", "play", true, 0))
+        .await.err().unwrap();
+    assert_eq!(failure.code, "INTERACTION_REQUIRED");
+    let choices = failure.playback_choices.unwrap();
+    assert_eq!(choices["torrentFiles"]["files"][0]["name"], "one.mp4");
+    assert_eq!(choices["torrentFiles"]["files"][1]["name"], "two.mp4");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+    ipc::dispatch(&manager, "cancel".into(), json!({"requestId":"choose"})).await.unwrap();
+    let expired = ipc::dispatch(&manager, "media.torrent.select".into(), json!({"requestId":"choose", "fileIndex":0}))
+        .await.err().unwrap();
+    assert_eq!(expired.code, "CANCELLED");
+    assert!(!manager.sessions.has_playback());
+    server.abort();
 }

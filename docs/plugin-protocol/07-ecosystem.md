@@ -38,6 +38,8 @@
 - 1.0 核心 API 的存在不晚于类型定义；后续新增 API 可选，并提供 feature 或方法探测。
   正式 1.0 不承诺兼容本草案的中间实现。
 
+播放器提供 `progressive` 能力时，含 BT 引擎的宿主声明可选特性 `playback.torrent`。插件可以检查 `hg.env.features.includes("playback.torrent")` 决定是否返回 `kind: "torrent"`。支持普通线路的插件可同时提供两类流。只有 BT 能力缺失会导致插件无法运行时，才将该特性写入 `meta.requires`。
+
 ### 1.4 主版本
 
 破坏性变更（删除或改变既有字段的语义）才升主版本。

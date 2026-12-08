@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { testPhonePlaybackHandoff, testTvPlaybackHandoff } from "./test-playback-handoff.mjs";
 import { openSettings, openPluginCenter, openRecommendations, installedTab, importTab, pasteSource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
 // Windows integration: real Rust/QuickJS + real React + Edge media decoding.
@@ -79,14 +80,15 @@ try {
     }
     const m3uFixture = process.argv.includes("--m3u-import")
       && (url.pathname === "/m3u-clip.mp4" || url.pathname.startsWith("/m3u-hls/"));
-    upstream.push({ url: url.pathname + url.search, range: req.headers.range, token: req.headers["x-fixture-token"], m3uFixture });
+    const torrentFixture = process.argv.includes("--torrent-playback") && url.pathname.startsWith("/torrent-video/");
+    upstream.push({ url: url.pathname + url.search, range: req.headers.range, token: req.headers["x-fixture-token"], publicFixture: m3uFixture || torrentFixture });
     if (url.pathname === "/") { res.writeHead(200); return res.end("fixture root"); }
-    if (!m3uFixture && req.headers["x-fixture-token"] !== "local-fixture") { res.writeHead(403); return res.end("missing provider header"); }
+    if (!m3uFixture && !torrentFixture && req.headers["x-fixture-token"] !== "local-fixture") { res.writeHead(403); return res.end("missing provider header"); }
     const mediaPath = m3uFixture ? url.pathname.replace(/^\/m3u-/, "/") : url.pathname;
     let body, type;
     if (url.pathname === "/search") { type = "application/json"; body = Buffer.from(JSON.stringify({ items: [{ id: "one", title: "合成影像 · FreeTV", type: "short", cover: `${base}/cover.svg`, episodeCount: 3 }], next: null })); }
     else if (url.pathname === "/cover.svg") { type = "image/svg+xml"; body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#173b50"/><circle cx="220" cy="160" r="120" fill="#245e78"/><text x="35" y="340" fill="#b9e8ff" font-size="42">FreeTV</text><text x="35" y="380" fill="#7babbf" font-size="17">LOCAL FIXTURE</text></svg>'); }
-    else if (mediaPath === "/clip.mp4") { body = clip; type = "video/mp4"; }
+    else if (mediaPath === "/clip.mp4" || torrentFixture) { body = clip; type = "video/mp4"; }
     else if (url.pathname === "/test-en.vtt" || url.pathname === "/test-zh.vtt") { body = Buffer.from("WEBVTT\n\n00:00.000 --> 00:06.000\nFixture subtitle\n"); type = "text/vtt"; }
     else if (mediaPath === "/hls/init.mp4") { body = initialization; type = "video/mp4"; }
     else if (mediaPath === "/hls/segment.m4s") { body = fragment; type = "video/mp4"; }
@@ -129,6 +131,52 @@ try {
     await testWatchExperience({ page, browser, dispatch, base, ui, root, output, report });
   } else if (process.argv.includes("--frontend")) {
     await testFrontend({ page, browser, dispatch, base, ui, root, output, report });
+  } else if (process.argv.includes("--torrent-playback")) {
+    const joined = Buffer.concat([clip, clip]);
+    const info = {
+      files: ["first.mp4", "second.mp4"].map(name => ({ length: clip.length, path: [name] })),
+      name: "fixture",
+      "piece length": 16384,
+      pieces: Buffer.concat(Array.from({ length: Math.ceil(clip.length * 2 / 16384) }, (_, index) => {
+        return createHash("sha1").update(joined.subarray(index * 16384, (index + 1) * 16384)).digest();
+      })),
+    };
+    distributionFiles.set("/distribution/fixture.torrent", bencode({ info, "url-list": [base + "/torrent-video/"] }));
+    const source = `
+      export const meta = {id:"fixture.bt",name:"BT 测试源",version:"1.0.0",protocol:1,allowInsecureHttp:true};
+      const item = {id:"movie",title:"BT 合成影片"};
+      export default hg => ({
+        search: { search() { return { items:[item],next:null }; } },
+        media: {
+          getDetail() { return {...item,playlists:[{id:"main",episodes:[{id:"ep",index:1,label:"测试片段"}]}]}; },
+          resolvePlayback() {
+            if (!hg.env.features.includes("playback.torrent")) throw new hg.PluginError("UNSUPPORTED", "BT feature missing");
+            return {streams:[{kind:"torrent",url:${JSON.stringify(base + "/distribution/fixture.torrent")},label:"BT"}]};
+          },
+        },
+      });
+    `;
+    const imported = await dispatch({ action: "import", params: { code: source } });
+    assert.equal(imported.value?.status, "ready", JSON.stringify(imported));
+    await dispatch({action:"proxy.plugin.set",params:{id:"fixture.bt",mode:"direct"}});
+    await page.reload();
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "搜索", exact: true }).click();
+    await page.getByRole("textbox", { name: "搜索所有插件" }).fill("BT 合成影片");
+    await page.getByRole("textbox", { name: "搜索所有插件" }).press("Enter");
+    await page.getByRole("button", { name: /BT 合成影片/ }).click();
+    await page.getByRole("button", { name: "立即播放", exact: true }).click();
+    const bt = page.getByRole("button", { name: "播放 BT", exact: true });
+    await bt.click();
+    const files = page.getByRole("region", { name: "选择种子文件", exact: true });
+    await files.getByRole("button", { name: "取消选文件", exact: true }).click();
+    await files.waitFor({ state: "detached" });
+    assert.equal(upstream.filter(req => req.url.startsWith("/torrent-video/")).length, 0);
+    await bt.click();
+    await files.getByRole("button", { name: /second\.mp4/ }).click();
+    await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
+    assert(upstream.some(request => request.url.endsWith("/second.mp4")), JSON.stringify(upstream));
+    assert.deepEqual(errors, []);
+    report.passed.push("BT 点播线路、取消文件选择、选文件并通过宿主 Range 实际播放");
   } else if (process.argv.includes("--m3u-import")) {
     distributionFiles.set("/distribution/channels.m3u", [
       "#EXTM3U",
@@ -769,7 +817,7 @@ export default class extends Extension {
   assert(distributionRequests.every(r => !r.headers.cookie && !r.headers.authorization && !r.headers["x-fixture-token"]));
   report.passed.push("Native-file selection transport, local relative manifest, install-only, redirected extensionless remote manifest, selected-only downloads, identity mismatch isolation, update preview without replacement, failed-update restoration and selected higher-version installation");
   }
-  assert.deepEqual(errors, []); assert.deepEqual(report.external, []); assert(upstream.every(r => r.url === "/" || r.m3uFixture || r.token === "local-fixture"));
+  assert.deepEqual(errors, []); assert.deepEqual(report.external, []); assert(upstream.every(r => r.url === "/" || r.publicFixture || r.token === "local-fixture"));
   await writeFile(join(output, "upstream.json"), JSON.stringify(upstream, null, 2));
 } catch (e) {
   report.error = String(e.stack || e); process.exitCode = 1; console.error(report.error); await page?.screenshot({ path: join(output, "failure.png") }).catch(() => {});
@@ -777,4 +825,19 @@ export default class extends Extension {
   await writeFile(join(output, "report.json"), JSON.stringify(report, null, 2)); await browser?.close(); await vite?.close(); server?.closeAllConnections(); await new Promise(resolve => server ? server.close(resolve) : resolve()); host?.kill();
   assert(resolve(data).startsWith(resolve(tmpdir()) + sep) && basename(data).startsWith("hghub-hpp-"), "Refuse cleanup outside the generated fixture directory");
   await rm(data, { recursive: true, force: true }); console.log(JSON.stringify(report, null, 2)); console.log(`Artifacts: ${output}`);
+}
+
+
+function bencode(value) {
+  if (typeof value === "number") return Buffer.from(`i${value}e`);
+  if (typeof value === "string" || Buffer.isBuffer(value)) {
+    const bytes = Buffer.from(value);
+    return Buffer.concat([Buffer.from(`${bytes.length}:`), bytes]);
+  }
+  if (Array.isArray(value)) return Buffer.concat([Buffer.from("l"), ...value.map(bencode), Buffer.from("e")]);
+  return Buffer.concat([
+    Buffer.from("d"),
+    ...Object.keys(value).sort().flatMap(key => [bencode(key), bencode(value[key])]),
+    Buffer.from("e"),
+  ]);
 }
