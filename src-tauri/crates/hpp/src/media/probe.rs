@@ -49,7 +49,7 @@ impl PluginManager {
             }
         }
         let work = async {
-            if media.format == "progressive" {
+            if matches!(media.format.as_str(), "progressive" | "dash") {
                 return self
                     .probe_resource(&session, id, 0, false)
                     .await

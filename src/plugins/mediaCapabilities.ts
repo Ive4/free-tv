@@ -3,7 +3,7 @@ import type { Codec } from "./protocol";
 
 export interface MediaCapabilities {
   codecs: Codec[];
-  formats: ("hls" | "progressive")[];
+  formats: ("hls" | "progressive" | "dash")[];
 }
 
 // Use exactly the path VideoSurface selects, including Hls.js's preference for
@@ -33,9 +33,14 @@ export function probeMediaCapabilities(): MediaCapabilities {
   )).map(([codec]) => codec) : hlsPath === "native" ? progressive : [];
   // The protocol has no per-format codec matrix. Declare the conservative
   // intersection of enabled paths so a plugin can choose either advertised format.
-  const paths = [progressive, hls].filter(codecs => codecs.length > 0);
+  const dashMse = globalThis.MediaSource;
+  const dashAudio = !!dashMse?.isTypeSupported('audio/mp4; codecs="mp4a.40.2"');
+  const dash = candidates.filter(([, profiles]) => dashAudio && profiles.some(
+    profile => dashMse.isTypeSupported(`video/mp4; codecs="${profile}"`),
+  )).map(([codec]) => codec);
+  const paths = [progressive, hls, dash].filter(codecs => codecs.length > 0);
   return {
     codecs: candidates.map(([codec]) => codec).filter(codec => paths.length > 0 && paths.every(path => path.includes(codec))),
-    formats: [...(hls.length ? ["hls" as const] : []), ...(progressive.length ? ["progressive" as const] : [])],
+    formats: [...(hls.length ? ["hls" as const] : []), ...(progressive.length ? ["progressive" as const] : []), ...(dash.length ? ["dash" as const] : [])],
   };
 }

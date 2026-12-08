@@ -623,3 +623,53 @@ async fn endpoint_initialization_and_settings_revoke_media() {
     assert_eq!(info.endpoint["id"], "b");
     task.abort();
 }
+
+#[tokio::test]
+async fn dash_manifest_keeps_provider_and_version() {
+    let (assets, seen, assets_task) = server().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    let mpd = format!(r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static">
+        <BaseURL>{assets}/</BaseURL><Period><AdaptationSet mimeType="video/mp4">
+        <SegmentTemplate duration="2" timescale="1" initialization="init-$RepresentationID$.mp4"
+            media="part-$RepresentationID$-$Number%04d$.m4s"/>
+        <Representation id="one" bandwidth="1234"/>
+        </AdaptationSet></Period></MPD>"#);
+    let task = tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/dash.mpd", axum::routing::get(move || {
+            let mpd = mpd.clone(); async move { mpd }
+        }))).await.unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let manager = manager(&dir);
+    let source = r#"
+      export const meta={id:'fixture.dash',name:'DASH',version:'1.0.0',protocol:1,allowInsecureHttp:true};
+      export default hg=>({media:{
+        getDetail({id}){return {id,title:id,playlists:[{id:'main',episodes:[]}]};},
+        resolvePlayback(){return {streams:[{url:'__BASE__/dash.mpd',format:'dash',headers:{'X-Provider':'dash','Authorization':'secret'}}]};}
+      }});
+    "#.replace("__BASE__", &root);
+    manager.import_code(source,None,false).await.unwrap();
+    let media = manager.prepare_media("fixture.dash",params(),0,None,"dash-play".into()).await.unwrap();
+    assert_eq!(media.format, "dash");
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let output = http.get(&media.url).send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
+    assert!(!output.contains(&assets), "{output}");
+    let template = output.split("media=\"").nth(1).unwrap().split('"').next().unwrap().replace("&amp;", "&");
+    let asset = template.replace("$RepresentationID$", "one").replace("$Number%04d$", "0003");
+    let response = http.get(&asset).header("range","bytes=2-5").send().await.unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
+    let reject = template.replace("$RepresentationID$", "other").replace("$Number%04d$", "0001");
+    assert!(!http.get(reject).send().await.unwrap().status().is_success());
+    let capture = seen.lock().unwrap();
+    assert_eq!(capture.len(),1);
+    assert_eq!(capture[0].0,"/part-one-0003.m4s");
+    assert_eq!(capture[0].1["x-provider"], "dash");
+    assert_eq!(capture[0].1["range"], "bytes=2-5");
+    assert!(!capture[0].1.contains_key("authorization"));
+    drop(capture);
+    let refreshed = manager.refresh_media(&media.session_id,media.version,"dash-refresh".into()).await.unwrap();
+    assert!(refreshed.version > media.version);
+    assert!(!http.get(asset).send().await.unwrap().status().is_success());
+    task.abort(); assets_task.abort();
+}

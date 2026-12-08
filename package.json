@@ -31,6 +31,7 @@
     "@animateicons/react": "0.13.1",
     "@tauri-apps/api": "^2.12.4",
     "clsx": "2.1.1",
+    "dashjs": "5.3.0",
     "hls.js": "1.6.19",
     "react": "19.2.6",
     "react-dom": "19.2.6",

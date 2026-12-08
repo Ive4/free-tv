@@ -266,7 +266,7 @@ impl PluginManager {
         } else if content_type.starts_with("video/") || prefix.get(4..8) == Some(b"ftyp") {
             "progressive"
         } else if content_type.contains("dash+xml") || list.contains("<MPD") {
-            return Err(PluginError::new("UNSUPPORTED", "当前播放器尚不支持 DASH"));
+            "dash"
         } else {
             return Err(PluginError::new(
                 "UNSUPPORTED",
@@ -316,7 +316,11 @@ impl PluginManager {
             &provider,
             &stream,
             json!({}),
-            if format == "hls" { "playlist" } else { "media" },
+            match format {
+                "hls" => "playlist",
+                "dash" => "dash",
+                _ => "media",
+            },
         )?)?;
         self.sessions.insert_session(id, session)?;
         Ok(prepared)

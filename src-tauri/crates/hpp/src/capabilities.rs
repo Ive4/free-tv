@@ -13,6 +13,7 @@ pub enum Codec {
 #[serde(rename_all = "lowercase")]
 pub enum MediaFormat {
     Hls,
+    Dash,
     Progressive,
 }
 
@@ -27,7 +28,7 @@ pub struct MediaCapabilities {
 impl MediaCapabilities {
     pub(crate) fn validate(&self) -> Result<()> {
         if self.codecs.len() > 3
-            || self.formats.len() > 2
+            || self.formats.len() > 3
             || self
                 .codecs
                 .iter()

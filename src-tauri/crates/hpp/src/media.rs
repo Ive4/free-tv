@@ -41,6 +41,7 @@ mod subtitles;
 pub mod torrent;
 mod torrent_open;
 mod input;
+mod dash;
 use torrent_open::TorrentContext;
 #[derive(Default)]
 pub struct MediaSessions {
@@ -85,6 +86,7 @@ struct Resource {
     disk_cache: Option<CacheKind>,
     public_lineage: bool,
     proxy_hint: Option<bool>,
+    dash_template: Option<dash::Template>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -325,6 +327,7 @@ fn resource(provider: &str, stream: &Value, headers: Value, kind: &str) -> Resul
         disk_cache: None,
         public_lineage: true,
         proxy_hint: None,
+        dash_template: None,
     })
 }
 fn matches(pattern: &str, value: &str) -> bool {
@@ -753,7 +756,7 @@ impl PluginManager {
             }).await;
         }
         let format = selected["format"].as_str().unwrap_or("").to_string();
-        if !matches!(format.as_str(), "hls" | "progressive") {
+        if !matches!(format.as_str(), "hls" | "progressive" | "dash") {
             let mut e = PluginError::new("UNSUPPORTED", "当前播放器尚不支持该媒体格式");
             e.playback_choices = Some(choices);
             return Err(e);
@@ -799,7 +802,7 @@ impl PluginManager {
             &provider,
             &selected,
             effective_headers(&self.meta(&provider).await?, &selected["headers"])?,
-            if format == "hls" { "playlist" } else { "media" },
+            match format.as_str() { "hls" => "playlist", "dash" => "dash", _ => "media" },
         )?;
         if format == "progressive" && method == "media.resolvePlayback" && session.expires_at.is_none() && selected["live"] != true {
             primary.disk_cache = Some(CacheKind::Video);
@@ -956,13 +959,16 @@ async fn serve_resource(
             };
             return Ok(media.response(method, &headers, session.cancel.clone(), permit));
         }
-        let resource = session
+        let mut resource = session
             .resources
             .lock()
             .unwrap()
             .get(index)
             .cloned()
             .ok_or_else(|| PluginError::new("NOT_FOUND", "媒体资源不存在"))?;
+        if let Some(template) = resource.dash_template.take() {
+            resource.url = template.resolve(&resource.url, &query)?;
+        }
         let (gate, foreground) = if resource.kind == "image" {
             (&*IMAGE_TRANSFERS, None)
         } else {
@@ -1046,7 +1052,7 @@ async fn proxy_upstream(
     let network = &session.providers[&r.provider].0;
     let transform = r.transforms.get(&r.kind).filter(|v| !v.is_null());
     let buffered =
-        r.kind == "playlist" || r.subtitle_format.as_deref() == Some("srt") || transform.is_some();
+        matches!(r.kind.as_str(), "playlist" | "dash") || r.subtitle_format.as_deref() == Some("srt") || transform.is_some();
     let mut headers = network::headers(&r.headers)?;
     if origin(&r.url)? != r.credential_origin {
         headers.remove("authorization");
@@ -1099,7 +1105,7 @@ async fn proxy_upstream(
             }
         }
     }
-    if r.kind == "playlist" && status.is_success() {
+    if matches!(r.kind.as_str(), "playlist" | "dash") && status.is_success() {
         r.proxy_hint = egress.map(|egress| egress.via_proxy).or(r.proxy_hint);
     }
     if buffered && !status.is_success() {
@@ -1190,6 +1196,11 @@ async fn proxy_upstream(
         let text = playlists::parse(&data)?;
         data = playlists::rewrite(manager, session, id, &r, text, &final_url, false)?;
         content_type = "application/vnd.apple.mpegurl".into();
+    }
+    if r.kind == "dash" {
+        let base = manager.sessions.base.get().expect("active media session has a loopback address");
+        data = dash::rewrite_mpd(&data, &final_url, session, &r, &format!("{base}/hpp/{id}/"))?;
+        content_type = "application/dash+xml".into();
     }
     if r.subtitle_format.as_deref() == Some("srt") {
         data = subtitles::srt_to_vtt(&data, &content_type)?;

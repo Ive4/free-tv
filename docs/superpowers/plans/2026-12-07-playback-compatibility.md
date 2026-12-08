@@ -66,12 +66,12 @@ Chromium 与真实宿主联调通过 MP4、HLS、分组切台、订阅保存与�
 
 **接口。** `rewrite_mpd(bytes, final_url, provider, version) -> Result<RewrittenMpd>` 产生只指向该会话的本地 MPD；模板注册时固定允许的 Representation 和参数形式。前端使用按需加载的 [dash.js 5.3.0](https://github.com/Dash-Industry-Forum/dash.js/releases/tag/v5.3.0) 播放 `format: "dash"`。注册能力时同时验证宿主代理可用和播放器的实际 MSE 能力。
 
-- [ ] 写 `dash_manifest_keeps_provider_and_version`。覆盖重定向后 BaseURL、`SegmentTemplate` 的编号及时间变量、`SegmentTimeline`、`SegmentList`、`SegmentBase` 初始化与媒体字节区间。在 fixture 的解析器代理上检查预期自定义头和 206，检查跨源凭据隔离和过期会话。动态 MPD 第二次请求返回更新清单，验证已有播放继续。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test transport dash` 和 `node scripts/test-media-capabilities.mjs`，确认真实代理和能力断言失败。
-- [ ] 用现有锁文件系列的 `quick-xml` 有界解析 MPD，禁用外部实体、远程 XLink 和外部 DTD。逐层解析 BaseURL 后将初始化、索引、清单刷新及分段地址登记为本地资源。模板仅展开当前会话登记的参数并重新执行网络策略。按 HPP 第 09 章，对超出实现范围的清单返回 `UNSUPPORTED`。
-- [ ] 在播放器增加第三种附件路径并复用其停止、错误和刷新生命周期。HLS 继续由现有 HLS 路线承担。`media.open_input` 按 MPD 内容走同一解析器。
-- [ ] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test transport`、`node scripts/test-media-capabilities.mjs` 和 `pnpm build`，同步公开状态与能力说明。用带头的 MPD 样本做起播和拖动。
-- [ ] 提交 `feat(playback): proxy and play MPEG-DASH`。
+- [x] 写 `dash_manifest_keeps_provider_and_version`。覆盖重定向后 BaseURL、`SegmentTemplate` 的编号及时间变量、`SegmentTimeline`、`SegmentList`、`SegmentBase` 初始化与媒体字节区间。在 fixture 的解析器代理上检查预期自定义头和 206，检查跨源凭据隔离和过期会话。动态 MPD 第二次请求返回更新清单，验证已有播放继续。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test transport dash` 和 `node scripts/test-media-capabilities.mjs`，确认真实代理和能力断言失败。
+- [x] 用现有锁文件系列的 `quick-xml` 有界解析 MPD，禁用外部实体、远程 XLink 和外部 DTD。逐层解析 BaseURL 后将初始化、索引、清单刷新及分段地址登记为本地资源。模板仅展开当前会话登记的参数并重新执行网络策略。按 HPP 第 09 章，对超出实现范围的清单返回 `UNSUPPORTED`。
+- [x] 在播放器增加第三种附件路径并复用其停止、错误和刷新生命周期。HLS 继续由现有 HLS 路线承担。`media.open_input` 按 MPD 内容走同一解析器。
+- [x] 跑 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test transport`、`node scripts/test-media-capabilities.mjs` 和 `pnpm build`，同步公开状态与能力说明。用带头的 MPD 样本做起播和拖动。
+- [x] 提交 `feat(playback): proxy and play MPEG-DASH`。
 
 ## Task 4 · 渲染和切换 ASS 字幕
 

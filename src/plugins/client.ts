@@ -40,7 +40,7 @@ export interface InstalledPlugin {
 export interface PreparedMedia {
   version: number;
   requestedAt?: number;
-  sessionId: string; url: string; format: "hls" | "progressive"; providerId: string;
+  sessionId: string; url: string; format: "hls" | "progressive" | "dash"; providerId: string;
   playback: Omit<PlaybackInfo, "streams"> & { local?: { id: string; title: string } };
   choices: { source: PlaybackChoices; resolver?: PlaybackChoices; resolverRoute?: ResolverRoute; external?: ExternalMedia; torrentFiles?: TorrentFileSelection };
 }

@@ -80,18 +80,30 @@ try {
     }
     const m3uFixture = (process.argv.includes("--m3u-import") || process.argv.includes("--open-media"))
       && (url.pathname === "/m3u-clip.mp4" || url.pathname.startsWith("/m3u-hls/"));
+    const dashFixture = process.argv.includes("--open-media") && url.pathname.startsWith("/dash/");
     const torrentFixture = process.argv.includes("--torrent-playback") && url.pathname.startsWith("/torrent-video/");
-    upstream.push({ url: url.pathname + url.search, range: req.headers.range, token: req.headers["x-fixture-token"], publicFixture: m3uFixture || torrentFixture });
+    upstream.push({ url: url.pathname + url.search, range: req.headers.range, token: req.headers["x-fixture-token"], publicFixture: m3uFixture || torrentFixture || dashFixture });
     if (url.pathname === "/") { res.writeHead(200); return res.end("fixture root"); }
-    if (!m3uFixture && !torrentFixture && req.headers["x-fixture-token"] !== "local-fixture") { res.writeHead(403); return res.end("missing provider header"); }
+    if (!m3uFixture && !torrentFixture && !dashFixture && req.headers["x-fixture-token"] !== "local-fixture") { res.writeHead(403); return res.end("missing provider header"); }
     const mediaPath = m3uFixture ? url.pathname.replace(/^\/m3u-/, "/") : url.pathname;
     let body, type;
     if (url.pathname === "/search") { type = "application/json"; body = Buffer.from(JSON.stringify({ items: [{ id: "one", title: "合成影像 · FreeTV", type: "short", cover: `${base}/cover.svg`, episodeCount: 3 }], next: null })); }
     else if (url.pathname === "/cover.svg") { type = "image/svg+xml"; body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#173b50"/><circle cx="220" cy="160" r="120" fill="#245e78"/><text x="35" y="340" fill="#b9e8ff" font-size="42">FreeTV</text><text x="35" y="380" fill="#7babbf" font-size="17">LOCAL FIXTURE</text></svg>'); }
     else if (mediaPath === "/clip.mp4" || torrentFixture) { body = clip; type = "video/mp4"; }
     else if (url.pathname === "/test-en.vtt" || url.pathname === "/test-zh.vtt") { body = Buffer.from("WEBVTT\n\n00:00.000 --> 00:06.000\nFixture subtitle\n"); type = "text/vtt"; }
-    else if (mediaPath === "/hls/init.mp4") { body = initialization; type = "video/mp4"; }
-    else if (mediaPath === "/hls/segment.m4s") { body = fragment; type = "video/mp4"; }
+    else if (dashFixture && url.pathname === "/dash/fixture.mpd") {
+      type = "application/dash+xml";
+      body = Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>
+        <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S" minBufferTime="PT0.5S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">
+          <Period id="main"><AdaptationSet id="video" contentType="video" segmentAlignment="true">
+            <Representation id="fixture" mimeType="video/mp4" codecs="avc1.42001E" bandwidth="200000" width="320" height="180">
+              <SegmentList timescale="1000" duration="6000"><Initialization sourceURL="init.mp4"/><SegmentURL media="segment.m4s"/></SegmentList>
+            </Representation>
+          </AdaptationSet></Period>
+        </MPD>`);
+    }
+    else if (mediaPath === "/hls/init.mp4" || url.pathname === "/dash/init.mp4") { body = initialization; type = "video/mp4"; }
+    else if (mediaPath === "/hls/segment.m4s" || url.pathname === "/dash/segment.m4s") { body = fragment; type = "video/mp4"; }
     else if (mediaPath === "/hls/list.m3u8") { type = "application/vnd.apple.mpegurl"; body = Buffer.from('#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:7\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6.1,\nsegment.m4s\n#EXT-X-ENDLIST\n'); }
     else { res.writeHead(404); return res.end(); }
     let status = 200, headers = { "Content-Type": type, "Accept-Ranges": "bytes" };
@@ -195,7 +207,17 @@ try {
     }, previous);
     assert(upstream.some(req => req.url === "/m3u-hls/segment.m4s"));
     assert.deepEqual(errors, []);
-    report.passed.push("打开媒体保留错误地址，随后实际播放普通视频和 HLS");
+    const previousHls = await page.locator("video").getAttribute("src");
+    await address.fill(base + "/dash/fixture.mpd");
+    await play.click();
+    await page.waitForFunction(old => {
+      const video = document.querySelector("video");
+      return video?.getAttribute("src") !== old && video?.currentTime >= 1;
+    }, previousHls);
+    assert(upstream.some(req => req.url === "/dash/init.mp4"));
+    assert(upstream.some(req => req.url === "/dash/segment.m4s"));
+    assert.deepEqual(errors, []);
+    report.passed.push("打开媒体保留错误地址，随后实际播放普通视频、HLS 和 DASH");
   } else if (process.argv.includes("--torrent-playback")) {
     const joined = Buffer.concat([clip, clip]);
     const info = {

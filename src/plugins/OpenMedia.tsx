@@ -62,7 +62,7 @@ export default function OpenMedia({ active, onBack }: { active: boolean; onBack:
       event.preventDefault();
       if (address.trim()) void begin(requestId => pluginCommand("media.open_input", { url: address, requestId }));
     }}>
-      <label>媒体地址<input value={address} onChange={event => setAddress(event.target.value)} placeholder="磁力、MP4 或 HLS 地址" /></label>
+      <label>媒体地址<input value={address} onChange={event => setAddress(event.target.value)} placeholder="磁力、MP4、HLS 或 DASH 地址" /></label>
       <button type="submit" className="primary" disabled={busy || !address.trim()}>播放</button>
       <button type="button" disabled={busy} onClick={() => void begin(requestId => invoke("media_open_file", { requestId }))}>选择本地文件</button>
       {busy && <button type="button" onClick={() => { cancel(); setBusy(false); }}>取消</button>}

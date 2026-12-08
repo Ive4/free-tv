@@ -68,7 +68,7 @@ MAP 初始化段按 segment 配置处理，KEY 按 key 配置处理。
 
 DASH 为可选特性 `format.dash`：只有播放器、MPD 子资源寻址和宿主代理都可用时才声明。
 实现必须覆盖所接受的 MPD 形式的 BaseURL、初始化段、媒体分段与范围请求；无法处理时报告 UNSUPPORTED，
-不能声明支持后把带专用头的子资源留给播放器直接跨域请求。音轨能力以设备实际可播放的清单为准。
+不能声明支持后把带专用头的子资源留给播放器直接跨域请求。音轨能力以设备实际可播放的清单为准。当前代理支持 `SegmentTemplate`、`SegmentList` 和 `SegmentBase`，采用每层首个 BaseURL。模板参数受所属 Representation 与数字范围约束。初始化段及媒体分段遵循来源的网络路由与凭据归属。未实现的清单补丁可由完整 MPD 刷新替代。带外部 XML 引用、内容调度或内容保护的清单返回 `UNSUPPORTED`。
 
 点播的 BT 来源使用 `playback.torrent` 与 `kind: "torrent"`。普通播放、预加载和来源抽查可以展示 BT 候选。用户主动选择 BT 线路后，宿主才下载元数据或连接节点。磁力支持 v1、纯 v2 和混合种子。HTTP(S) 种子最多 4 MiB，沿用提供者的网络规则。
 
