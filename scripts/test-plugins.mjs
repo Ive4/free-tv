@@ -17,6 +17,7 @@ import { testPluginExtraContent } from "./test-plugin-extra-content.mjs";
 import { testPluginFeed } from "./test-plugin-feed.mjs";
 import { testPluginSourceSwitch } from "./test-plugin-source-switch.mjs";
 import { testPluginBrowsing } from "./test-plugin-browsing.mjs";
+import { testPluginAggregateSearch } from "./test-plugin-aggregate-search.mjs";
 import { testResolverPreferences } from "./test-plugin-resolver-preferences.mjs";
 import { testWatchExperience } from "./test-watch-experience.mjs";
 import { testFrontend } from "./test-frontend.mjs";
@@ -34,6 +35,8 @@ const data = await mkdtemp(join(tmpdir(), "hghub-hpp-"));
 const report = { platform: process.platform, transport: "Windows Rust QuickJS host; Chromium browser; stdio replaces Tauri IPC only", passed: [], external: [] };
 let host, browser, page, vite, server;
 try {
+  // The host checks the cache migration marker before creating plugin state.
+  await mkdir(join(data, ".cache"));
   const pending = new Map(); let serial = 0;
   let readyResolve, readyReject;
   const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
@@ -806,6 +809,9 @@ export default class extends Extension {
     await testPluginSync({ page, dispatch, root, report });
   } else if (process.argv.includes("--browsing")) {
     await testPluginBrowsing({ page, dispatch, root, output, report, rail: page.getByRole("navigation", {name:"主导航"}) });
+  } else if (process.argv.includes("--aggregate-search")) {
+    await testPluginAggregateSearch({ browser, connectPage, dispatch, root, ui, base, report });
+    assert.deepEqual(errors, []);
   } else if (process.argv.some(arg => ['--social','--extra','--feed','--switch','--resolvers'].includes(arg))) {
     const suites = {'--social':testPluginSocial,'--extra':testPluginExtraContent,'--feed':testPluginFeed,'--switch':testPluginSourceSwitch,'--resolvers':testResolverPreferences};
     for (const [flag, suite] of Object.entries(suites)) if (process.argv.includes(flag)) await suite({page,dispatch,root,base,output,report,rail:page.getByRole('navigation',{name:'主导航'})});
@@ -960,14 +966,14 @@ export default class extends Extension {
   await page.getByText("最新", { exact: true }).last().waitFor();
   await page.screenshot({ path: join(output, "plugin-category.png") });
   const searchRules = await page.evaluate(async () => {
-    const { mergeSearch } = await import("/src/plugins/searchModel.ts");
+    const { SearchIndex } = await import("/src/plugins/searchModel.ts");
     const { alignedEpisode } = await import("/src/plugins/PluginMediaDetail.tsx");
     const hit = (pluginId, title, year, type) => ({ pluginId, item: { id: "one", title, year, type } });
     return {
-      compatible: mergeSearch([hit("a", "Ａ，B", 2026, "movie"), hit("b", "a b", 2026, "movie")]).length,
-      conflict: mergeSearch([hit("a", "AB", 2026, "movie"), hit("b", "AB", 2025, "movie")]).length,
-      typeConflict: mergeSearch([hit("a", "AB", 2026, "other"), hit("b", "AB", 2026, "movie")]).length,
-      symbolConflict: mergeSearch([hit("a", "A+B"), hit("b", "AB")]).length,
+      compatible: new SearchIndex().append([hit("a", "Ａ，B", 2026, "movie"), hit("b", "a b", 2026, "movie")]).length,
+      conflict: new SearchIndex().append([hit("a", "AB", 2026, "movie"), hit("b", "AB", 2025, "movie")]).length,
+      typeConflict: new SearchIndex().append([hit("a", "AB", 2026, "other"), hit("b", "AB", 2026, "movie")]).length,
+      symbolConflict: new SearchIndex().append([hit("a", "A+B"), hit("b", "AB")]).length,
       identity: alignedEpisode({ id: "old", index: 1, season: 2, episodeNumber: 1 }, [{ id: "wrong", index: 1, season: 1, episodeNumber: 1 }, { id: "right", index: 9, season: 2, episodeNumber: 1 }])?.id,
       ambiguous: alignedEpisode({ id: "old", index: 1, episodeNumber: 1 }, [{ id: "a", index: 1, episodeNumber: 1 }, { id: "b", index: 2, episodeNumber: 1 }]) === undefined,
       indexOnly: alignedEpisode({ id: "old", index: 1 }, [{ id: "new", index: 1 }]) === undefined,

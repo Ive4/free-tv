@@ -1,19 +1,20 @@
 import { isMobile } from "../environment";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button, Panel, SegmentedControl } from "../components/ui";
 import { useHost } from "./HostContext";
 import { pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
-import type { Category, Filter, FilterOption, MediaItem, Page, Section } from "./protocol";
+import type { Category, Filter, FilterOption, MediaItem, Section } from "./protocol";
 import MediaCards from "./MediaCards";
 import type { OpenSection } from "./SectionPage";
-import { mergeSearch, type SearchHit } from "./searchModel";
+import { searchHitKey, type SearchHit } from "./searchModel";
 import { PageLoadMore, usePagedPlugin } from "./usePagedPlugin";
 import SearchPosters from "./SearchPosters";
 import CategorySourcePicker from "./CategorySourcePicker";
 import PluginListFeedback from "./PluginListFeedback";
 import SourceStrip from "./SourceStrip";
 import { SourceTypeLabel, sourceType } from "./sourceGroups";
+import { useSearchResults, type SearchSourceResult } from "./useSearchResults";
 import { ICpu, IGrid, IChevR, ISearch, IClose, ISettings, IFireF, IFileText, IList, ITheater, ICheck, IChevronDown, IHist, ISource } from "../icons";
 import "./discovery.css";
 
@@ -63,8 +64,8 @@ function HomeSource({plugin:p,open,openSection,refreshToken}:{plugin:InstalledPl
   useEffect(()=>{if(lastRefresh.current!==refreshToken){lastRefresh.current=refreshToken;list.refresh();}},[refreshToken]);
   return <section className="hpp-home-source" aria-label={p.meta.name+"的推荐"}><Notice error={list.error||list.warning}/>{list.error&&<button onClick={list.retry}>重试 {p.meta.name}</button>}{list.busy&&!list.page&&<div className="hpp-skeleton" aria-label="正在加载推荐"/>}
     {sections.map(s=><HomeSection key={s.id} plugin={p} section={s} open={open} openSection={openSection}/>)}
-    {list.page && !sections.length && !list.page.next && !list.busy && !list.error && <p className="cinema-content-state">暂无推荐作品。</p>}
-    {list.page?.next&&<PageLoadMore next={list.page.next} busy={list.busy} error={list.error} more={list.more} label={"更多推荐分区 · "+p.meta.name}/>}
+    {list.page && !sections.length && list.page.next == null && !list.busy && !list.error && <p className="cinema-content-state">暂无推荐作品。</p>}
+    {list.page?.next != null && <PageLoadMore next={list.page.next} busy={list.busy} error={list.error} more={list.more} label={"更多推荐分区 · "+p.meta.name}/>}
   </section>;
 }
 function HomeSection({plugin:p,section:s,open,openSection}:{plugin:InstalledPlugin;section:Section;open:OpenMedia;openSection:OpenSection}) {
@@ -206,56 +207,95 @@ function CategoryListing({ category, plugin, open }: { category: Category; plugi
     {list.page && <PageLoadMore next={list.page.next} busy={list.busy} error={list.error} more={list.more}/>}
   </section>;
 }
-export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:()=>void;initialQuery?:string}) {
-  const {discoverySources,prefs,pluginList}=useHost(),request=usePluginRequests(),metadata=usePluginRequests(),suggestRequest=usePluginRequests(),[query,setQuery]=useState(""),[submitted,setSubmitted]=useState(""),[pages,setPages]=useState<Record<string,Page<MediaItem>>>({}),[errors,setErrors]=useState<Record<string,string>>({}),[busy,setBusy]=useState<Record<string,boolean>>({}),[tab,setTab]=useState("all"),[choice,setChoice]=useState<SearchHit[]|null>(null),[suggest,setSuggest]=useState<string[]>([]),[trending,setTrending]=useState<Record<string,string[]>>({}),[filters,setFilters]=useState<Filter[]>([]),[values,setValues]=useState<Record<string,string[]>>({}),epoch=useRef(0);
-  const locks=useRef(new Map<string,number>()), consumed=useRef(new Map<string,Set<string>>()), failedCursors=useRef(new Map<string,string|undefined>()), searchFilters=useRef<Record<string,string[]>>({});
-  const [warnings,setWarnings]=useState<Record<string,string>>({});
+const AGGREGATE_TAB = ":all";
+
+export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;manage:()=>void;active:boolean;initialQuery?:string}) {
+  const { discoverySources, prefs, pluginList } = useHost();
+  const metadata = usePluginRequests(), suggestRequest = usePluginRequests();
+  const [query,setQuery]=useState(""),[tab,setTab]=useState(AGGREGATE_TAB),[choice,setChoice]=useState<readonly SearchHit[]|null>(null);
+  const [suggest,setSuggest]=useState<string[]>([]),[trending,setTrending]=useState<Record<string,string[]>>({});
+  const [filters,setFilters]=useState<Filter[]>([]),[values,setValues]=useState<Record<string,string[]>>({});
   const [viewMode,setViewMode]=useState<"grid"|"detail">("grid");
   const [showScope,setShowScope]=useState(!isMobile),inputRef=useRef<HTMLInputElement>(null);
+  const initialIntent = useRef({ value: initialQuery, pending: initialQuery });
   const scopeId = useId();
   const [history,setHistory]=useState<string[]>(()=>{try{const saved=JSON.parse(localStorage.getItem("hpp.searchHistory")||"[]");return Array.isArray(saved)?[...new Set<string>(saved.filter((v:unknown):v is string=>typeof v==="string"&&!!v.trim()))].slice(0,20):[];}catch{return [];}});
   useEffect(()=>{try{localStorage.setItem("hpp.searchHistory",JSON.stringify(history));}catch{/* Search remains usable if storage is unavailable. */}},[history]);
   useEffect(()=>{if(!/Android|iPhone|iPad/i.test(navigator.userAgent))inputRef.current?.focus();},[]);
 
-  const available=discoverySources.filter(p=>p.methods.includes("search.search")),chosen=prefs.searchMode==="all"?available:prefs.searchIds.flatMap(id=>available.find(p=>p.meta.id===id)||[]).slice(0,prefs.searchMode==="single"?1:undefined),ids=chosen.map(p=>p.meta.id+p.revision).join("|");
+  const available=discoverySources.filter(p=>p.methods.includes("search.search")),chosen=prefs.searchMode==="all"?available:prefs.searchIds.flatMap(id=>available.find(p=>p.meta.id===id)||[]).slice(0,prefs.searchMode==="single"?1:undefined);
+  const scopeKey = JSON.stringify([prefs.searchMode, chosen.map(plugin => [plugin.meta.id, plugin.revision])]);
+  const { run, submit, more, retry, clear: clearResults } = useSearchResults(chosen, scopeKey);
+  const submitted = run?.query ?? "";
+  const hasSources = chosen.length > 0;
   const searchSources = Object.fromEntries(chosen.map(plugin => [plugin.meta.id, plugin]));
-  useEffect(()=>{let live=true;setTrending({});for(const p of chosen)if(p.methods.includes("search.trending"))void metadata.readSearch<string[]>(p,"search.trending",{}).then(r=>{if(live)setTrending(old=>({...old,[p.meta.id]:r}));}).catch(()=>{});return()=>{live=false;};},[ids]);
-  useEffect(()=>{let live=true;setFilters([]);setValues({});const p=prefs.searchMode==="single"?chosen[0]:undefined;if(p?.methods.includes("search.getFilters"))void metadata<Filter[]>("call",{id:p.meta.id,method:"search.getFilters",args:{}}).then(r=>{if(live)setFilters(r);}).catch(()=>{});return()=>{live=false;};},[ids,prefs.searchMode]);
-  useEffect(()=>{let live=true;setSuggest([]);const p=prefs.searchMode==="single"?chosen[0]:undefined;const timer=window.setTimeout(()=>{if(query.trim()&&p?.methods.includes("search.suggest"))void suggestRequest.readSearch<string[]>(p,"search.suggest",{query}).then(r=>{if(live)setSuggest(r);}).catch(()=>{});},300);return()=>{live=false;clearTimeout(timer);suggestRequest.cancelAll();};},[query,ids,prefs.searchMode]);
-  useEffect(()=>{request.cancelAll();epoch.current++;setPages({});setErrors({});setBusy({});setSubmitted("");setChoice(null);setTab(prefs.searchMode==="all"?"all":chosen[0]?.meta.id||"");return()=>{epoch.current++;request.cancelAll();};},[ids,prefs.searchMode]);
-  const load=async(p:InstalledPlugin,q:string,n:number,cursor?:string)=>{
-    if(n!==epoch.current||locks.current.get(p.meta.id)===n||cursor!==undefined&&consumed.current.get(p.meta.id)?.has(cursor))return;
-    locks.current.set(p.meta.id,n);failedCursors.current.set(p.meta.id,cursor);
-    setBusy(old=>({...old,[p.meta.id]:true}));setErrors(old=>({...old,[p.meta.id]:""}));
-    try{
-      const r=await request.readSearch<Page<MediaItem>>(p,"search.search",{query:q,filters:searchFilters.current,cursor,limit:40});
-      if(n!==epoch.current)return;
-      const seen=cursor===undefined?new Set<string>():consumed.current.get(p.meta.id)||new Set<string>();
-      if(cursor!==undefined)seen.add(cursor);consumed.current.set(p.meta.id,seen);
-      const repeated=!!r.next&&seen.has(r.next);
-      setWarnings(old=>({...old,[p.meta.id]:repeated?"来源返回了重复分页游标，已停止继续加载。":""}));
-      setPages(old=>{
-        const previous=cursor===undefined?[]:old[p.meta.id]?.items||[],ids=new Set(previous.map(i=>i.id));
-        return {...old,[p.meta.id]:{...r,next:repeated?null:r.next,items:[...previous,...r.items.filter(i=>{if(ids.has(i.id))return false;ids.add(i.id);return true;})]}};
-      });
-    }catch(e){if(n===epoch.current&&(e as {code?:string}).code!=="CANCELLED")setErrors(old=>({...old,[p.meta.id]:pluginError(e)}));}
-    finally{if(locks.current.get(p.meta.id)===n)locks.current.delete(p.meta.id);if(n===epoch.current)setBusy(old=>({...old,[p.meta.id]:false}));}
-  };
-  const search=(q=query)=>{q=q.trim();if(!q||!chosen.length)return;setQuery(q);setHistory(old=>[q,...old.filter(h=>h!==q)].slice(0,20));request.cancelAll();const n=++epoch.current;locks.current.clear();consumed.current.clear();failedCursors.current.clear();searchFilters.current=values;setSubmitted(q);setPages({});setErrors({});setWarnings({});setBusy({});setChoice(null);setSuggest([]);for(const p of chosen)void load(p,q,n);};
+  useEffect(()=>{let live=true;setTrending({});for(const p of chosen)if(p.methods.includes("search.trending"))void metadata.readSearch<string[]>(p,"search.trending",{}).then(r=>{if(live)setTrending(old=>({...old,[p.meta.id]:r}));}).catch(()=>{});return()=>{live=false;};},[scopeKey]);
+  useEffect(()=>{let live=true;setFilters([]);setValues({});const p=prefs.searchMode==="single"?chosen[0]:undefined;if(p?.methods.includes("search.getFilters"))void metadata<Filter[]>("call",{id:p.meta.id,method:"search.getFilters",args:{}}).then(r=>{if(live)setFilters(r);}).catch(()=>{});return()=>{live=false;};},[scopeKey]);
+  useEffect(()=>{let live=true;setSuggest([]);const p=prefs.searchMode==="single"?chosen[0]:undefined;const timer=window.setTimeout(()=>{if(query.trim()&&p?.methods.includes("search.suggest"))void suggestRequest.readSearch<string[]>(p,"search.suggest",{query}).then(r=>{if(live)setSuggest(r);}).catch(()=>{});},300);return()=>{live=false;clearTimeout(timer);suggestRequest.cancelAll();};},[query,scopeKey]);
   useEffect(() => {
-    if (initialQuery) search(initialQuery);
-  }, [initialQuery]);
-  useEffect(()=>{if(submitted)search(submitted);},[JSON.stringify(values)]);
-  const hits=chosen.flatMap(p=>(pages[p.meta.id]?.items||[]).map(item=>({pluginId:p.meta.id,item}))),groups=mergeSearch(hits);
-  const resultSources = chosen.filter(({ meta: { id } }) => busy[id] || pages[id]?.items.length);
-  const activeTab = chosen.length > 1 && !resultSources.some(plugin => plugin.meta.id === tab) ? "all" : tab;
-  const visibleGroups=activeTab==="all"?groups:hits.filter(h=>h.pluginId===activeTab).map(h=>[h]);
-  const activeSources=activeTab==="all"?chosen:chosen.filter(p=>p.meta.id===activeTab);
-  const loading=activeSources.some(p=>busy[p.meta.id]);
-  const submitting=query.trim()===submitted && chosen.some(p=>busy[p.meta.id]&&!pages[p.meta.id]);
+    setChoice(null);
+    setTab(prefs.searchMode === "all" ? AGGREGATE_TAB : chosen[0]?.meta.id ?? AGGREGATE_TAB);
+  }, [scopeKey]);
+  const search = (term = query, searchFilters = values) => {
+    const trimmed = term.trim();
+    if (!trimmed) return;
+    initialIntent.current.pending = undefined;
+    if (!hasSources || !active) return;
+    setQuery(trimmed);
+    setHistory(old => [trimmed, ...old.filter(entry => entry !== trimmed)].slice(0, 20));
+    setChoice(null);
+    setSuggest([]);
+    submit(trimmed, searchFilters);
+  };
+  useEffect(() => {
+    if (initialIntent.current.value !== initialQuery) initialIntent.current = { value: initialQuery, pending: initialQuery };
+    const term = initialIntent.current.pending;
+    if (!term || !hasSources || !active) return;
+    let live = true;
+    // StrictMode replays mount effects before a route can consume its initial search.
+    queueMicrotask(() => {
+      if (live && initialIntent.current.pending === term) search(term);
+    });
+    return () => { live = false; };
+  }, [initialQuery, hasSources, active]);
+  const changeFilters = (next: Record<string, string[]>) => {
+    setValues(next);
+    if (submitted && JSON.stringify(next) !== JSON.stringify(values)) search(submitted, next);
+  };
+  const sourceResult = (id: string) => run?.sources.get(id);
+  const pending = (source: SearchSourceResult | undefined) => source?.kind === "queued" || source?.kind === "loading";
+  const paging = (source: SearchSourceResult | undefined) => source?.kind === "ready"
+    && (source.pagination.kind === "queued" || source.pagination.kind === "loading");
+  const resultSources = chosen.filter(({ meta: { id } }) => {
+    const source = sourceResult(id);
+    return pending(source) || paging(source) || source?.kind === "ready" && source.page.items.length > 0;
+  });
+  const activeTab = chosen.length > 1 && !resultSources.some(plugin => plugin.meta.id === tab) ? AGGREGATE_TAB : tab;
+  const aggregate = activeTab === AGGREGATE_TAB;
+  const selectedSource = sourceResult(activeTab);
+  const visibleGroups = aggregate ? run?.groups ?? [] : selectedSource?.kind === "ready"
+    ? selectedSource.page.items.map(item => {
+      const hit = { pluginId: activeTab, item };
+      return { key: searchHitKey(hit), hits: [hit] };
+    }) : [];
+  const activeSources = aggregate ? chosen : chosen.filter(plugin => plugin.meta.id === activeTab);
+  const loading = activeSources.some(({ meta: { id } }) => pending(sourceResult(id)) || paging(sourceResult(id)));
+  const allFailed = activeSources.length > 0 && activeSources.every(({ meta: { id } }) => sourceResult(id)?.kind === "failed");
+  const submitting = run !== null && query.trim() === submitted && run.completed < run.sources.size;
   const popularSources = chosen.filter(plugin => trending[plugin.meta.id]?.length);
-  const clear=()=>{request.cancelAll();suggestRequest.cancelAll();epoch.current++;setQuery("");setSubmitted("");setPages({});setErrors({});setWarnings({});setBusy({});setChoice(null);setSuggest([]);inputRef.current?.focus();};
-  const openGroup=(group:SearchHit[])=>group.length>1?setChoice(group):open(group[0].pluginId,group[0].item.id);
+  const resetSearch = useCallback(() => {
+    initialIntent.current.pending = undefined;
+    clearResults();
+    suggestRequest.cancelAll();
+    setQuery("");
+    setChoice(null);
+    setSuggest([]);
+  }, [clearResults, suggestRequest]);
+  useLayoutEffect(() => {
+    if (!active) resetSearch();
+  }, [active, resetSearch]);
+  const clear = () => { resetSearch(); inputRef.current?.focus(); };
+  const openGroup=(group:readonly SearchHit[])=>group.length>1?setChoice(group):open(group[0].pluginId,group[0].item.id);
   return <div className={"refined-page refined-search discovery-page legacy-search-page absolute inset-0 bg-bg flex flex-col"+(isMobile?" refined-mobile":"")}>
     <header className="refined-search-heading"><h1>搜索</h1></header>
     <div className="refined-search-console">
@@ -279,12 +319,12 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
     <div className={"refined-search-scroll flex-1 min-h-0 scroll-y px-4 pb-6"+(showScope?" scope-open":"")}>
       <Panel as="section" aria-label="搜索范围" id={scopeId} className={`refined-scope${showScope ? " is-open" : ""}`}>
         <SearchScope sources={available} chosen={chosen}/>
-        {!!filters.length && <FilterControls filters={filters} values={values} change={setValues}/>}
+        {!!filters.length && <FilterControls filters={filters} values={values} change={changeFilters}/>}
         {(available.length > 0 || !!submitted) && <Button className="search-scope-manage" onClick={manage}><ICpu size={15}/>管理插件</Button>}
       </Panel>
       <div className="refined-search-results">
       {!!suggest.length&&query!==submitted&&<div className="flex flex-wrap gap-2 mb-3" aria-label="搜索建议">{suggest.map(s=><button className="px-3 h-8 rounded-(--r-ctl) bg-s3 text-xs text-on pressable" key={s} onClick={()=>search(s)}>{s}</button>)}</div>}
-      {!submitted?<div className="refined-search-idle"><div className="refined-search-recents">
+      {!run?<div className="refined-search-idle"><div className="refined-search-recents">
         {!!history.length && <section aria-label="搜索历史">
           <div className="search-shortcut-heading"><h2><IHist size={17}/>搜索历史</h2><button onClick={() => setHistory([])}>清空</button></div>
           <div className="search-shortcuts">{history.map(term => <button key={term} onClick={() => search(term)}>{term}</button>)}</div>
@@ -307,13 +347,15 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
           </>}
       </aside></div>:<>
         {chosen.length > 1 && resultSources.length > 0 && <SourceStrip label="搜索结果来源" selectedId={activeTab}
-          items={[{ id: "all", label: "全部" }, ...resultSources.map(plugin => {
+          items={[{ id: AGGREGATE_TAB, label: "全部" }, ...resultSources.map(plugin => {
             const id = plugin.meta.id;
-            return { id, label: plugin.meta.name, detail: "· " + (busy[id] ? "加载中" : pages[id].items.length) };
+            const source = sourceResult(id);
+            const detail = source?.kind === "ready" && !paging(source) ? source.page.items.length : "加载中";
+            return { id, label: plugin.meta.name, detail: "· " + detail };
           })]}
           onSelect={id => { setTab(id); setChoice(null); }}/>}
         <div className="refined-results-toolbar">
-          <div className="search-result-summary" aria-live="polite">「<strong>{submitted}</strong>」共 {visibleGroups.length} 条结果{loading?" · 搜索中…":""}</div>
+          <div className="search-result-summary" aria-live="polite">「<strong>{submitted}</strong>」共 {visibleGroups.length} 条结果 · <span>已搜索 {run.completed}/{run.sources.size} 个来源</span></div>
           <SegmentedControl className="refined-view-toggle" label="结果显示方式" value={viewMode} onChange={setViewMode}
             options={[{ value: "grid", label: <><IGrid size={15}/>海报网格</> }, { value: "detail", label: <><IList size={15}/>详细卡片</> }]} />
         </div>
@@ -324,8 +366,20 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
           </button>;
         })}</Panel>:
           <SearchPosters viewMode={viewMode} groups={visibleGroups} plugins={searchSources} open={openGroup}/>}
-        {!visibleGroups.length&&(loading?<div className="flex justify-center py-12"><div className="w-8 h-8 spinner" aria-label="正在搜索"/></div>:<div className="py-12 text-center text-mut"><ISearch size={26} className="mx-auto mb-3"/><p className="text-sm">没有找到相关内容</p><p className="text-xs text-dim mt-2">换个关键词或片源试试</p></div>)}
-        {activeSources.map(p=><section key={p.meta.id}><Notice error={errors[p.meta.id]||warnings[p.meta.id]||""}/>{errors[p.meta.id]&&<button className="text-primary text-xs py-3" onClick={()=>void load(p,submitted,epoch.current,failedCursors.current.get(p.meta.id))}>{activeTab==="all"?`重试 ${p.meta.name}`:"重试搜索"}</button>}{pages[p.meta.id]?.next&&<PageLoadMore next={pages[p.meta.id].next} busy={!!busy[p.meta.id]} error={errors[p.meta.id]||""} more={()=>void load(p,submitted,epoch.current,pages[p.meta.id].next||undefined)} label={`加载更多 · ${p.meta.name}`}/>}</section>)}
+        {!visibleGroups.length&&(loading?<div className="flex justify-center py-12"><div className="w-8 h-8 spinner" aria-label="正在搜索"/></div>:<div className="py-12 text-center text-mut"><ISearch size={26} className="mx-auto mb-3"/><p className="text-sm">{allFailed ? "搜索失败" : "没有找到相关内容"}</p>{!allFailed&&<p className="text-xs text-dim mt-2">换个关键词或片源试试</p>}</div>)}
+        {activeSources.map(({ meta: { id, name } }) => {
+          const source = run.sources.get(id);
+          const pagination = source?.kind === "ready" ? source.pagination : null;
+          const failed = source?.kind === "failed" || pagination?.kind === "failed";
+          const message = source?.kind === "failed" ? source.message : pagination && "message" in pagination ? pagination.message : "";
+          const next = source?.kind === "ready" ? source.page.next : null;
+          if (!message && next == null) return null;
+          return <section key={id}>
+            <Notice error={message}/>
+            {failed && <button className="text-primary text-xs py-3" onClick={() => retry(id)}>{aggregate ? `重试 ${name}` : "重试搜索"}</button>}
+            {next != null && <PageLoadMore next={next} busy={paging(source)} error={message} more={() => failed ? retry(id) : more(id)} label={`加载更多 · ${name}`} auto={!aggregate}/>}
+          </section>;
+        })}
       </>}</div>
     </div>
   </div>;

@@ -36,7 +36,11 @@ export function usePagedPlugin<T extends { id: string }>({ plugin, method, args 
     if (enabled) void load();
     return () => { epoch.current++; lock.current = false; request.cancelAll(); };
   }, [key, request]);
-  return { page, busy, error, warning, refresh: () => load(undefined, true), retry: () => load(failed.current, true), more: () => load(current.current?.next || undefined) };
+  const more = () => {
+    const next = current.current?.next;
+    if (next != null) void load(next);
+  };
+  return { page, busy, error, warning, refresh: () => load(undefined, true), retry: () => load(failed.current, true), more };
 }
 
 export function PageLoadMore({ next, busy, error, more, label = "加载更多", auto = true }: {
@@ -45,11 +49,12 @@ export function PageLoadMore({ next, busy, error, more, label = "加载更多", 
   const sentinel = useRef<HTMLDivElement>(null), latest = useRef(more); latest.current = more;
   useEffect(() => {
     const node = sentinel.current;
-    if (!auto || !node || !next || busy || error) return;
+    if (!auto || !node || next == null || busy || error) return;
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) latest.current();
     }, { root: node.closest(".hpp-scroll"), rootMargin: "0px 0px 120px 0px" });
     observer.observe(node); return () => observer.disconnect();
   }, [next, busy, error, auto]);
-  return <><div ref={sentinel} className="hpp-page-sentinel" aria-hidden="true"/><button className="hpp-more" disabled={busy || !next} onClick={more}>{busy ? "正在加载…" : next ? label : "没有更多内容"}</button></>;
+  const hasNext = next != null;
+  return <><div ref={sentinel} className="hpp-page-sentinel" aria-hidden="true"/><button className="hpp-more" disabled={busy || !hasNext} onClick={more}>{busy ? "正在加载…" : hasNext ? label : "没有更多内容"}</button></>;
 }
