@@ -47,7 +47,7 @@ pub fn activate_main(app: &tauri::AppHandle) {
 pub fn restore(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let window = app
         .get_webview_window("main")
-        .expect("main window exists before restoring its size");
+        .ok_or("main window exists before restoring its size")?;
     let path = app.path().app_data_dir()?.join("window.json");
     let stored = match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -89,7 +89,7 @@ pub fn restore(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .windows
             .iter()
             .find(|config| config.label == "main")
-            .expect("main window config exists");
+            .ok_or("main window config exists")?;
         let width = width.clamp(
             config.min_width.unwrap_or_default().min(available.width),
             available.width,
@@ -141,22 +141,25 @@ fn snapshot(window: &Window) -> tauri::Result<Geometry> {
 
 pub fn remember(app: &tauri::AppHandle) -> bool {
     let state = app.state::<WindowState>();
-    let remember = state
-        .current
-        .lock()
-        .expect("window state lock poisoned")
-        .remember;
+    let remember = lock_current(&state).remember;
     remember
 }
 
 pub fn set_remember(app: &tauri::AppHandle, remember: bool) -> Result<bool, String> {
     let state = app.state::<WindowState>();
-    let mut current = state.current.lock().expect("window state lock poisoned");
+    let mut current = lock_current(&state);
     state
         .write(remember, current.geometry)
         .map_err(|error| format!("无法保存窗口设置：{error}"))?;
     current.remember = remember;
     Ok(remember)
+}
+
+fn lock_current(state: &WindowState) -> std::sync::MutexGuard<'_, CurrentWindow> {
+    state
+        .current
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub fn on_event(window: &Window, event: &WindowEvent) {
@@ -177,7 +180,7 @@ pub fn on_event(window: &Window, event: &WindowEvent) {
             if window.is_fullscreen()? || window.is_minimized()? {
                 return Ok(());
             }
-            let mut current = state.current.lock().expect("window state lock poisoned");
+            let mut current = lock_current(&state);
             if window.is_maximized()? {
                 current.geometry.maximized = true;
             } else {
@@ -198,7 +201,7 @@ pub fn save(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<WindowState>() else {
         return;
     };
-    let current = state.current.lock().expect("window state lock poisoned");
+    let current = lock_current(&state);
     if current.remember {
         if let Err(error) = state.write(current.remember, current.geometry) {
             eprintln!("无法保存窗口位置和大小：{error}");

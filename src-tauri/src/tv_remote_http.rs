@@ -48,7 +48,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.state.inner.lock().unwrap().sessions.disconnect();
+        self.state.control().sessions.disconnect();
         self.task.abort();
         self.app_task.abort();
     }
@@ -62,6 +62,14 @@ struct HttpState {
     plugins: Arc<PluginManager>,
     plugin_transfer: Mutex<()>,
     inner: SyncMutex<Control>,
+}
+
+impl HttpState {
+    fn control(&self) -> std::sync::MutexGuard<'_, Control> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 struct Control {
@@ -281,7 +289,7 @@ pub async fn tv_remote_stop(
 #[tauri::command]
 pub async fn tv_remote_disconnect(remote: tauri::State<'_, TvRemote>) -> Result<(), String> {
     if let Some(server) = remote.0.lock().await.server.as_ref() {
-        let mut control = server.state.inner.lock().unwrap();
+        let mut control = server.state.control();
         control.sessions.disconnect();
         control.sessions.clear_code();
     }
@@ -296,12 +304,12 @@ pub async fn tv_remote_code(
     let guard = remote.0.lock().await;
     if !visible {
         if let Some(server) = guard.server.as_ref() {
-            server.state.inner.lock().unwrap().sessions.clear_code();
+            server.state.control().sessions.clear_code();
         }
         return Ok(None);
     }
     let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
-    let mut control = server.state.inner.lock().unwrap();
+    let mut control = server.state.control();
     let now = Instant::now();
     let code = control.sessions.new_code(now);
     let url = format!(
@@ -316,7 +324,8 @@ pub async fn tv_remote_code(
         .render::<qrcode::render::svg::Color<'_>>()
         .min_dimensions(220, 220)
         .build();
-    let valid_for_ms = CODE_TTL.saturating_sub(now.elapsed()).as_millis() as u64;
+    let valid_for_ms = u64::try_from(CODE_TTL.saturating_sub(now.elapsed()).as_millis())
+        .unwrap_or(u64::MAX);
     Ok(Some(PairCode {
         url,
         svg,
@@ -333,7 +342,7 @@ pub async fn tv_remote_poll(
 ) -> Result<PollReply, String> {
     let guard = remote.0.lock().await;
     let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
-    let mut control = server.state.inner.lock().unwrap();
+    let mut control = server.state.control();
     control.field = field;
     control.handoff_ready = handoff_ready.unwrap_or_default();
     if let Some(update) = playback {
@@ -359,7 +368,7 @@ pub async fn tv_remote_handoff_update(
 ) -> Result<bool, String> {
     let guard = remote.0.lock().await;
     let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
-    let result = server.state.inner.lock().unwrap().sessions.update_handoff(
+    let result = server.state.control().sessions.update_handoff(
         connection_id, request_id, event, Instant::now(),
     );
     Ok(result)
@@ -373,7 +382,7 @@ pub async fn tv_remote_decide(
 ) -> Result<(), String> {
     let guard = remote.0.lock().await;
     let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
-    let mut control = server.state.inner.lock().unwrap();
+    let mut control = server.state.control();
     control
         .pairings
         .decide(id, decision, Instant::now())
@@ -387,7 +396,7 @@ pub async fn tv_remote_devices(
 ) -> Result<Vec<PhoneRecord>, String> {
     let guard = remote.0.lock().await;
     if let Some(server) = guard.server.as_ref() {
-        return Ok(server.state.inner.lock().unwrap().pairings.records());
+        return Ok(server.state.control().pairings.records());
     }
     let dir = crate::remote_platform::storage(&app).await?;
     let pairings =
@@ -404,7 +413,7 @@ pub async fn tv_remote_manage(
 ) -> Result<(), String> {
     let guard = remote.0.lock().await;
     if let Some(server) = guard.server.as_ref() {
-        let mut control = server.state.inner.lock().unwrap();
+        let mut control = server.state.control();
         control
             .pairings
             .remove(&install, blocked)
@@ -430,13 +439,7 @@ pub async fn tv_remote_finish(
     message: String,
 ) -> Result<(), String> {
     if let Some(server) = remote.0.lock().await.server.as_ref() {
-        server
-            .state
-            .inner
-            .lock()
-            .unwrap()
-            .sessions
-            .finish(ticket, message);
+        server.state.control().sessions.finish(ticket, message);
     }
     Ok(())
 }
@@ -495,7 +498,7 @@ async fn pair(
     let context = format!("{}\0{code}\0{name}", input.id);
     let (install, credential) = verified(&input.proof, binding, "pair", &context)?;
     let now = Instant::now();
-    let mut control = state.inner.lock().unwrap();
+    let mut control = state.control();
     control.pairings.can_request(&install, now)?;
     if !code.is_empty() {
         control.sessions.consume_code(code, now)?;
@@ -531,7 +534,7 @@ async fn pair_status(
     Json(input): Json<AttemptInput>,
 ) -> Result<impl IntoResponse, HttpError> {
     let (install, credential) = verified(&input.proof, binding, "status", &input.id.to_string())?;
-    let status = state.inner.lock().unwrap().pairings.status(
+    let status = state.control().pairings.status(
         input.id,
         &install,
         &credential,
@@ -547,9 +550,7 @@ async fn pair_cancel(
 ) -> Result<StatusCode, HttpError> {
     let (install, credential) = verified(&input.proof, binding, "cancel", &input.id.to_string())?;
     state
-        .inner
-        .lock()
-        .unwrap()
+        .control()
         .pairings
         .cancel(input.id, &install, &credential, Instant::now())?;
     Ok(StatusCode::NO_CONTENT)
@@ -571,7 +572,7 @@ async fn app_connect(
     let code = input.code.as_deref().unwrap_or_default();
     let context = connect_context(code, input.takeover);
     let (install, credential) = verified(&input.proof, binding, "connect", &context)?;
-    let mut control = state.inner.lock().unwrap();
+    let mut control = state.control();
     let name = control.pairings.check(&install, &credential)?.to_owned();
     let now = Instant::now();
     if control.pairings.pending(now).is_some() {
@@ -596,7 +597,7 @@ async fn app_forget(
     Json(proof): Json<Proof>,
 ) -> Result<StatusCode, HttpError> {
     let (install, credential) = verified(&proof, binding, "forget", "")?;
-    let mut control = state.inner.lock().unwrap();
+    let mut control = state.control();
     match control.pairings.check(&install, &credential) {
         Ok(_) => {
             control.pairings.remove(&install, false)?;
@@ -615,9 +616,7 @@ async fn app_check(
 ) -> Result<StatusCode, HttpError> {
     let (install, credential) = verified(&proof, binding, "check", "")?;
     state
-        .inner
-        .lock()
-        .unwrap()
+        .control()
         .pairings
         .check(&install, &credential)?;
     Ok(StatusCode::NO_CONTENT)
@@ -673,7 +672,7 @@ fn authorize_asset(
     encrypted: bool,
 ) -> Result<(), HttpError> {
     if encrypted {
-        state.inner.lock().unwrap().sessions.check_transport(
+        state.control().sessions.check_transport(
             token(headers)?,
             true,
             Instant::now(),
@@ -740,7 +739,7 @@ async fn redeem(
     Json(input): Json<Redeem>,
 ) -> Result<impl IntoResponse, HttpError> {
     expected_origin(&headers, &state)?;
-    let mut control = state.inner.lock().unwrap();
+    let mut control = state.control();
     let now = Instant::now();
     if control.pairings.pending(now).is_some() {
         return Err(PairError::Pending.into());
@@ -762,7 +761,7 @@ async fn snapshot(
     if !encrypted {
         expected_host(&headers, &state)?;
     }
-    let mut control = state.inner.lock().unwrap();
+    let mut control = state.control();
     control
         .sessions
         .check_transport(token(&headers)?, encrypted, Instant::now())?;
@@ -814,7 +813,7 @@ async fn action(
     validate_action(&input.action, encrypted)?;
     let now = Instant::now();
     let result = {
-        let mut control = state.inner.lock().unwrap();
+        let mut control = state.control();
         let token = token(&headers)?;
         control.sessions.check_transport(token, encrypted, now)?;
         if matches!(&input.action, Action::StartPlaybackHandoff { .. }) && !control.handoff_ready {
@@ -850,24 +849,26 @@ async fn plugin_transfer(
     request: Request,
 ) -> Result<impl IntoResponse, HttpError> {
     let token = token(request.headers())?.to_owned();
-    state.inner.lock().unwrap().sessions.check_transport(
+    state.control().sessions.check_transport(
         &token, true, Instant::now(),
     )?;
     let transfer = state.plugin_transfer.try_lock().map_err(|_| RemoteError::Busy)?;
     let bytes = to_bytes(request.into_body(), PLUGIN_TRANSFER_BYTES)
         .await
-        .map_err(|_| HttpError::PluginTransfer(PluginError::invalid(
-            "无法读取插件包，请每次发送不超过 16 MiB 的插件",
-        )))?;
+        .map_err(|_| {
+            HttpError::PluginTransfer(Box::new(PluginError::invalid(
+                "无法读取插件包，请每次发送不超过 16 MiB 的插件",
+            )))
+        })?;
     let input: PluginTransferRequest = serde_json::from_slice(&bytes)
         .map_err(|_| RemoteError::Invalid)?;
     drop(bytes);
     let create_preview = state.plugins.prepare_plugin_transfer(input.plugins)
         .await
-        .map_err(HttpError::PluginTransfer)?;
+        .map_err(|error| HttpError::PluginTransfer(Box::new(error)))?;
     let result = {
         let now = Instant::now();
-        let mut control = state.inner.lock().unwrap();
+        let mut control = state.control();
         control.sessions.check_transport(&token, true, now)?;
         control.sessions.submit_with(&token, input.id, now, || Action::ReviewPlugins {
             preview: json!(create_preview()),
@@ -885,8 +886,9 @@ async fn action_receipt(mut result: tokio::sync::watch::Receiver<Option<String>>
     .await;
     let message = match received {
         Ok(Ok(value)) => value
-            .clone()
-            .expect("the receipt predicate requires a message"),
+            .as_deref()
+            .unwrap_or("电视未确认操作结果。")
+            .to_owned(),
         _ => "电视未确认操作结果。".into(),
     };
     (
@@ -904,7 +906,7 @@ async fn disconnect(
     if !encrypted {
         expected_origin(&headers, &state)?;
     }
-    let mut control = state.inner.lock().unwrap();
+    let mut control = state.control();
     control
         .sessions
         .check_transport(token(&headers)?, encrypted, Instant::now())?;
@@ -917,7 +919,7 @@ enum HttpError {
     BadProof,
     Pair(PairError),
     Remote(RemoteError),
-    PluginTransfer(PluginError),
+    PluginTransfer(Box<PluginError>),
 }
 
 impl From<PairError> for HttpError {

@@ -171,12 +171,12 @@ pub async fn hpp_manage(
             crate::webdav_credentials::library_sync_params(automatic)
         }).await.map_err(|_| hghub_hpp::PluginError::internal("无法读取片库同步凭据"))??;
         return match configured {
-            Some(params) => hghub_hpp::ipc::dispatch(manager, action, params).await,
+            Some(params) => Box::pin(hghub_hpp::ipc::dispatch(manager, action, params)).await,
             None => Ok(Value::Null),
         };
     }
     if action == "sync.test" {
-        hghub_hpp::ipc::dispatch(manager, action, params.clone()).await?;
+        Box::pin(hghub_hpp::ipc::dispatch(manager, action, params.clone())).await?;
         let saved = tauri::async_runtime::spawn_blocking(move || {
             crate::webdav_credentials::save(params).is_ok()
         })
@@ -184,7 +184,7 @@ pub async fn hpp_manage(
         .unwrap_or(false);
         return Ok(serde_json::json!({ "saved": saved }));
     }
-    hghub_hpp::ipc::dispatch(manager, action, params).await
+    Box::pin(hghub_hpp::ipc::dispatch(manager, action, params)).await
 }
 
 #[tauri::command]

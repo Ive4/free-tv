@@ -1,0 +1,10 @@
+# Drop-in clippy.toml for AI-assisted Rust projects (inspired by BeautifulRust)
+# Place at project/workspace root alongside Cargo.toml.
+
+# Allow single-boolean IPC/helper parameters while blocking multi-flag parameter lists.
+max-fn-params-bools = 1
+
+# Allow panic/print helpers inside #[cfg(test)] while keeping production strict.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true

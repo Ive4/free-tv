@@ -1,3 +1,8 @@
+#![allow(
+    clippy::result_large_err,
+    reason = "hghub_hpp::PluginError is the shared plugin IPC error type"
+)]
+
 mod commands;
 mod cache_window;
 mod logging;
@@ -25,14 +30,15 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     let context = {
         let mut context = context;
-        let main = context
+        if let Some(main) = context
             .config_mut()
             .app
             .windows
             .iter_mut()
             .find(|window| window.label == "main")
-            .expect("main window config exists");
-        main.visible = false;
+        {
+            main.visible = false;
+        }
         context
     };
     let builder = tauri::Builder::default();
@@ -56,7 +62,7 @@ pub fn run() {
             app.manage(android_documents::AndroidDocuments(handle));
             Ok(())
         }).build());
-    builder
+    match builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(
@@ -132,8 +138,8 @@ pub fn run() {
             remote_platform::phone_remote
         ])
         .build(context)
-        .expect("error while building FreeTV")
-        .run(|app, event| {
+    {
+        Ok(app) => app.run(|app, event| {
             #[cfg(desktop)]
             match event {
                 tauri::RunEvent::ExitRequested { .. } => window_state::save(app),
@@ -146,5 +152,10 @@ pub fn run() {
             }
             #[cfg(mobile)]
             let _ = (app, event);
-        });
+        }),
+        Err(error) => {
+            eprintln!("error while building FreeTV: {error}");
+            std::process::exit(1);
+        }
+    }
 }

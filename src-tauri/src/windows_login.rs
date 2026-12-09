@@ -1,3 +1,8 @@
+#![allow(
+    unsafe_code,
+    reason = "Win32 FFI and COM interop with documented SAFETY invariants"
+)]
+
 use futures_util::future::BoxFuture;
 use hghub_hpp::{
     network_policy,
@@ -63,7 +68,9 @@ impl WebLoginProvider for WindowsLogin {
             std::thread::Builder::new()
                 .name("hpp-web-login".into())
                 .spawn(move || {
-                    let _ = send.send(show(request, cancel));
+                    if send.send(show(request, cancel)).is_err() {
+                        // Caller already cancelled and dropped the oneshot receiver.
+                    }
                 })
                 .map_err(native_error)?;
             receive.await.map_err(native_error)?
@@ -76,6 +83,7 @@ fn native_error(e: impl std::fmt::Display) -> PluginError {
 
 // Keep Chromium's raw domain. The public cookie::Cookie::domain() strips a domain cookie's leading dot.
 fn cookie_fields(cookie: ICoreWebView2Cookie) -> win::Result<Value> {
+    // SAFETY: `cookie` is a valid COM interface pointer and output pointers live on this stack frame.
     unsafe {
         let mut text = PWSTR::null();
         cookie.Name(&mut text)?;
@@ -93,10 +101,20 @@ fn cookie_fields(cookie: ICoreWebView2Cookie) -> win::Result<Value> {
         cookie.IsSession(&mut session)?;
         let mut expires = 0.0;
         cookie.Expires(&mut expires)?;
+        let expires_at = if !session.as_bool() && expires.is_finite() && expires >= 0.0 {
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "WebView2 cookie expiry timestamp in milliseconds is non-negative and fits u64"
+            )]
+            Some((expires * 1000.) as u64)
+        } else {
+            None
+        };
         Ok(
             json!({"name":name, "value":value, "domain":domain.trim_start_matches('.'),
             "hostOnly":!domain.starts_with('.'), "path":path, "secure":secure.as_bool(),
-            "httpOnly":http_only.as_bool(), "expiresAt":(!session.as_bool()).then_some((expires * 1000.) as u64)}),
+            "httpOnly":http_only.as_bool(), "expiresAt":expires_at}),
         )
     }
 }
@@ -110,6 +128,7 @@ impl CookieRead {
     fn start(view: &WebView, url: String) -> Result<Self> {
         let result = Rc::new(Cell::new(None));
         let ready = Rc::clone(&result);
+        // SAFETY: `view.controller()` and `GetCookies` are called on the WebView2 STA thread.
         unsafe {
             let core: ICoreWebView2_2 = view
                 .controller()
@@ -148,6 +167,7 @@ const LAYOUT_LOGIN: u32 = WM_APP + 2;
 
 // Only the outer pump touches the WebView. A synchronous Win32 callback can arrive
 // during WebView2 initialization or cookie collection.
+// SAFETY: Invoked by Win32 message dispatch with valid `HWND` and message parameters.
 unsafe extern "system" fn login_window_proc(
     hwnd: HWND,
     message: u32,
@@ -186,6 +206,7 @@ impl LoginWindow {
     fn new(caption: &str) -> Result<Self> {
         static CLASS: OnceLock<win::Result<()>> = OnceLock::new();
         let name = w!("HGhub.HppLogin");
+        // SAFETY: Registers the process-wide window class once and creates a top-level Win32 window on this STA thread.
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None).map_err(native_error)?.into();
             CLASS
@@ -224,14 +245,18 @@ impl LoginWindow {
             .map_err(native_error)
         }
     }
-    fn handle(&self) -> WindowHandle<'_> {
-        let raw = Win32WindowHandle::new(NonZeroIsize::new(self.0 .0 as isize).unwrap());
+    fn handle(&self) -> Result<WindowHandle<'_>> {
+        let hwnd = NonZeroIsize::new(self.0 .0 as isize)
+            .ok_or_else(|| native_error("登录窗口句柄无效"))?;
+        let raw = Win32WindowHandle::new(hwnd);
         // This RAII window outlives the child WebView and both are destroyed on this same STA.
-        unsafe { WindowHandle::borrow_raw(raw.into()) }
+        // SAFETY: `raw` wraps a live Win32 `HWND` owned by `self` for the duration of the borrow.
+        Ok(unsafe { WindowHandle::borrow_raw(raw.into()) })
     }
 }
 impl Drop for LoginWindow {
     fn drop(&mut self) {
+        // SAFETY: `self.0` was created by `CreateWindowExW` on this STA thread and is destroyed once on drop.
         unsafe {
             let _ = DestroyWindow(self.0);
         }
@@ -245,6 +270,7 @@ struct LoginBar {
 impl LoginBar {
     fn new(parent: HWND, origin: &str) -> Result<Self> {
         // Both controls are children of the host window, outside the site's WebView.
+        // SAFETY: `parent` is a live `HWND` owned by `LoginWindow` on this STA thread.
         unsafe {
             let base = WS_CHILD | WS_VISIBLE;
             let address = CreateWindowExW(
@@ -287,13 +313,20 @@ impl LoginBar {
 
     fn layout(&self, hwnd: HWND, view: &WebView) -> Result<()> {
         let mut rect = RECT::default();
+        // SAFETY: `hwnd` is a live window owned by `LoginWindow` on this STA thread.
         unsafe { GetClientRect(hwnd, &mut rect) }.map_err(native_error)?;
-        let (width, height) = (rect.right as u32, rect.bottom as u32);
-        let dpi = unsafe { GetDpiForWindow(hwnd) } as f64;
+        let (width, height) = (rect.right.max(0).cast_unsigned(), rect.bottom.max(0).cast_unsigned());
+        // SAFETY: `hwnd` is a valid window handle on this STA thread.
+        let dpi = f64::from(unsafe { GetDpiForWindow(hwnd) });
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "window layout DIP-to-pixel conversion fits i32"
+        )]
         let px = |dip: f64| (dip * dpi / 96.0).round() as i32;
         let bar = px(44.0);
-        let right = width as i32 - px(10.0);
+        let right = rect.right - px(10.0);
         let button_width = px(76.0);
+        // SAFETY: `self.address` and `self.close` are live child windows of `hwnd`.
         unsafe {
             MoveWindow(
                 self.address,
@@ -316,7 +349,7 @@ impl LoginBar {
         }
         view.set_bounds(wry::Rect {
             position: PhysicalPosition::new(0, bar).into(),
-            size: PhysicalSize::new(width, height.saturating_sub(bar as u32)).into(),
+            size: PhysicalSize::new(width, height.saturating_sub(bar.max(0).cast_unsigned())).into(),
         })
         .map_err(native_error)
     }
@@ -324,7 +357,7 @@ impl LoginBar {
 
 fn show(request: Arc<LoginRequest>, cancel: CancellationToken) -> Result<LoginCompletion> {
     let window = LoginWindow::new(request.title.as_deref().unwrap_or("网页登录"))?;
-    let handle = window.handle();
+    let handle = window.handle()?;
     let dir = tempfile::Builder::new()
         .prefix("hghub-login-")
         .tempdir()
@@ -348,6 +381,7 @@ fn show(request: Arc<LoginRequest>, cancel: CancellationToken) -> Result<LoginCo
         .build_as_child(&handle)
         .map_err(native_error)?;
     // Disable native messaging and password persistence before the first remote navigation.
+    // SAFETY: `view.controller()` and its `ICoreWebView2Settings` COM calls execute on the WebView2 STA thread.
     unsafe {
         use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4;
         let settings = view
@@ -378,6 +412,7 @@ fn show(request: Arc<LoginRequest>, cancel: CancellationToken) -> Result<LoginCo
         return Err(PluginError::cancelled());
     }
     view.load_url(&request.url).map_err(native_error)?;
+    // SAFETY: `window.0` is a valid `HWND` owned by this thread's message loop.
     unsafe {
         if SetTimer(Some(window.0), 1, 350, None) == 0 {
             return Err(native_error(win::Error::from_thread()));
@@ -390,6 +425,7 @@ fn show(request: Arc<LoginRequest>, cancel: CancellationToken) -> Result<LoginCo
         let mut closing = false;
         loop {
             let mut msg = MSG::default();
+            // SAFETY: Pumps thread messages on this STA thread into a valid `MSG` struct.
             let status = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
             if status == -1 {
                 return Err(native_error(win::Error::from_thread()));
@@ -403,6 +439,7 @@ fn show(request: Arc<LoginRequest>, cancel: CancellationToken) -> Result<LoginCo
             if close || poll {
                 if close {
                     closing = true;
+                    // SAFETY: `window.0` is a valid `HWND` owned by `LoginWindow`.
                     unsafe {
                         let _ = ShowWindow(window.0, SW_HIDE);
                     }
@@ -414,6 +451,7 @@ fn show(request: Arc<LoginRequest>, cancel: CancellationToken) -> Result<LoginCo
                     let page = tauri::Url::parse(&raw).map_err(native_error)?;
                     if page.scheme() == "https" && page.origin() != origin {
                         origin = page.origin();
+                        // SAFETY: `bar.address` is a live static child control owned by `LoginWindow`.
                         unsafe {
                             SetWindowTextW(
                                 bar.address,
@@ -432,25 +470,30 @@ fn show(request: Arc<LoginRequest>, cancel: CancellationToken) -> Result<LoginCo
             } else if ours && msg.message == LAYOUT_LOGIN {
                 bar.layout(window.0, &view)?;
             } else {
+                // SAFETY: `msg` was populated by `GetMessageW` on this STA thread.
                 unsafe {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
             }
-            if let Some(cookies) = read.as_ref().and_then(|r| r.result.take()) {
-                let raw = read.take().unwrap().url;
-                let cookies = cookies?;
-                if request.matches_cookies(&cookies)
-                    && (!cookies.is_empty() || navigations.get() >= 2 || raw != start.as_str())
-                    && view.url().map_err(native_error)? == raw
-                {
-                    return Ok(LoginCompletion {
-                        final_url: raw,
-                        cookies,
-                    });
-                }
-                if closing {
-                    return Err(PluginError::cancelled());
+            if let Some(pending) = read.take() {
+                if let Some(cookies) = pending.result.take() {
+                    let raw = pending.url;
+                    let cookies = cookies?;
+                    if request.matches_cookies(&cookies)
+                        && (!cookies.is_empty() || navigations.get() >= 2 || raw != start.as_str())
+                        && view.url().map_err(native_error)? == raw
+                    {
+                        return Ok(LoginCompletion {
+                            final_url: raw,
+                            cookies,
+                        });
+                    }
+                    if closing {
+                        return Err(PluginError::cancelled());
+                    }
+                } else {
+                    read = Some(pending);
                 }
             }
         }

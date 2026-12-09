@@ -20,17 +20,16 @@ struct ResolvedDocument {
 }
 fn error(error: PluginInvokeError) -> PluginError {
     if let PluginInvokeError::InvokeRejected(reply) = &error {
-        if matches!(
-            reply.code.as_deref(),
-            Some("UNSUPPORTED" | "INVALID_ARGUMENT")
-        ) {
-            return PluginError::new(
-                reply.code.as_deref().unwrap(),
-                reply
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "无法读取授权目录".into()),
-            );
+        if let Some(code) = reply.code.as_deref() {
+            if matches!(code, "UNSUPPORTED" | "INVALID_ARGUMENT") {
+                return PluginError::new(
+                    code,
+                    reply
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| "无法读取授权目录".into()),
+                );
+            }
         }
     }
     PluginError::internal(format!("读取插件目录失败：{error}"))

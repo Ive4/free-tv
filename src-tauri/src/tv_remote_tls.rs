@@ -26,10 +26,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(9);
 
 pub fn digest_key(bytes: &[u8]) -> [u8; 32] {
-    digest::digest(&digest::SHA256, bytes)
-        .as_ref()
-        .try_into()
-        .expect("SHA-256 is 32 bytes")
+    let mut key = [0u8; 32];
+    key.copy_from_slice(digest::digest(&digest::SHA256, bytes).as_ref());
+    key
 }
 
 pub fn id_for(bytes: &[u8]) -> String {
@@ -48,7 +47,7 @@ pub struct TlsBinding([u8; 32]);
 
 impl TlsBinding {
     pub fn comparison(&self) -> String {
-        let value = u32::from_be_bytes(self.0[..4].try_into().unwrap());
+        let value = u32::from_be_bytes([self.0[0], self.0[1], self.0[2], self.0[3]]);
         format!("{:08}", value % 100_000_000)
     }
 
@@ -250,7 +249,7 @@ pub async fn request(
         let tcp = TcpStream::connect(address)
             .await
             .map_err(|err| err.to_string())?;
-        let name = ServerName::try_from(SERVER_NAME).expect("valid DNS name");
+        let name = ServerName::try_from(SERVER_NAME).map_err(|err| err.to_string())?;
         let tls = TlsConnector::from(Arc::new(config))
             .connect(name, tcp)
             .await

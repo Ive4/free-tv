@@ -521,10 +521,7 @@ impl RemoteSessions {
         action: impl FnOnce() -> Action,
     ) -> Result<watch::Receiver<Option<String>>, RemoteError> {
         self.check(token, now)?;
-        let session = self
-            .session
-            .as_mut()
-            .expect("check requires an active session");
+        let session = self.session.as_mut().ok_or(RemoteError::Disconnected)?;
         if let Some(retry) = session.requests.iter().find(|request| request.id == id) {
             return Ok(retry.result.subscribe());
         }

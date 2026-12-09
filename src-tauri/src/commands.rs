@@ -27,7 +27,7 @@ pub fn app_boot(app: tauri::AppHandle) -> Result<Value, String> {
     let remember_window = { let _ = app; false };
     #[cfg(target_os = "windows")]
     app.get_webview_window("main")
-        .expect("main window exists when the UI starts")
+        .ok_or_else(|| "主窗口未初始化".to_owned())?
         .show()
         .map_err(|error| error.to_string())?;
     Ok(json!({"strict_security":crate::network_policy::strict_security(), "remember_window": remember_window}))

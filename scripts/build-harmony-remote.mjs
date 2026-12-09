@@ -3,7 +3,6 @@ import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
-import { prepareHarmonyGeoData } from "./prepare-harmony-geodata.mjs";
 import { prepareRemoteSpeech } from "./prepare-remote-speech.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -11,7 +10,6 @@ const target = "aarch64-unknown-linux-ohos";
 const sdk = process.env.DEVECO_SDK_HOME;
 if (!sdk) throw new Error("将 DEVECO_SDK_HOME 指向 DevEco Studio 的 sdk 目录。");
 await prepareRemoteSpeech("harmony");
-prepareHarmonyGeoData();
 
 const native = join(sdk, "default", "openharmony", "native");
 const sysroot = join(native, "sysroot").replaceAll("\\", "/");

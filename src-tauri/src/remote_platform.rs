@@ -166,6 +166,10 @@ pub async fn tv_address(app: &tauri::AppHandle) -> Result<TvEndpoint, String> {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(
+    unsafe_code,
+    reason = "Win32 GetAdaptersAddresses FFI with documented SAFETY invariants"
+)]
 pub fn windows_lan_address() -> std::io::Result<Option<IpAddr>> {
     use std::{mem, net::Ipv4Addr};
     use windows::Win32::{
@@ -178,7 +182,7 @@ pub fn windows_lan_address() -> std::io::Result<Option<IpAddr>> {
     for _ in 0..3 {
         let mut buffer = vec![0u64; (size as usize).div_ceil(mem::size_of::<u64>())];
         let first = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-        // Windows fills a caller-owned, aligned buffer with a linked list and IPv4 addresses.
+        // SAFETY: `first` points to `buffer`, sized to `size` bytes and aligned to `u64`.
         let status = unsafe { GetAdaptersAddresses(u32::from(AF_INET.0), GAA_FLAG_INCLUDE_GATEWAYS, None, Some(first), &mut size) };
         if status == ERROR_BUFFER_OVERFLOW.0 {
             continue;
@@ -187,19 +191,25 @@ pub fn windows_lan_address() -> std::io::Result<Option<IpAddr>> {
             return Err(std::io::Error::from_raw_os_error(status as i32));
         }
         let mut adapter = first;
+        // SAFETY: `GetAdaptersAddresses` succeeded and populated a valid linked list inside `buffer`.
         while let Some(info) = unsafe { adapter.as_ref() } {
             if info.OperStatus == IfOperStatusUp
                 && matches!(info.IfType, IF_TYPE_ETHERNET_CSMACD | IF_TYPE_IEEE80211)
                 && !info.FirstGatewayAddress.is_null()
             {
                 let mut addr = info.FirstUnicastAddress;
+                // SAFETY: `FirstUnicastAddress` and `Next` are valid nodes inside `buffer` while `buffer` lives.
                 while let Some(unicast) = unsafe { addr.as_ref() } {
+                    // SAFETY: `lpSockaddr` points to a valid `SOCKADDR` within `buffer` when non-null.
                     if let Some(socket) = unsafe { unicast.Address.lpSockaddr.as_ref() } {
                         if socket.sa_family == AF_INET {
-                            let v4 = unsafe { unicast.Address.lpSockaddr.cast::<SOCKADDR_IN>().as_ref().unwrap() };
-                            let ip = Ipv4Addr::from(unsafe { v4.sin_addr.S_un.S_addr.to_ne_bytes() });
-                            if ip.is_private() {
-                                return Ok(Some(ip.into()));
+                            // SAFETY: `sa_family == AF_INET` guarantees `lpSockaddr` is an initialized `SOCKADDR_IN`.
+                            if let Some(v4) = unsafe { unicast.Address.lpSockaddr.cast::<SOCKADDR_IN>().as_ref() } {
+                                // SAFETY: `S_un.S_addr` is valid for an initialized IPv4 `SOCKADDR_IN`.
+                                let ip = Ipv4Addr::from(unsafe { v4.sin_addr.S_un.S_addr.to_ne_bytes() });
+                                if ip.is_private() {
+                                    return Ok(Some(ip.into()));
+                                }
                             }
                         }
                     }

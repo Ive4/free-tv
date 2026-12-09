@@ -84,7 +84,7 @@ Windows 与 Android 的实际验收环境见[实现范围](../plugin-protocol/IM
 
 宿主回归运行 `cargo test --locked --manifest-path src-tauri/crates/hpp/Cargo.toml --features builtin-proxy --test per_plugin_proxy --test builtin_proxy --test builtin_proxy_import --test builtin_proxy_geo --test proxy_failover`。调试测试可将 `RUST_MIN_STACK` 设为 `8388608`，为组合宿主调用的测试线程分配 8 MiB 栈。这些用例覆盖自定义代理、真实 meow 出站、Base64 节点列表导入和 HTTP 重定向故障路径。导入用例会保存固定节点并重新加载设置，再确认连接到达所选节点。GEO 用例检查缺少 GeoSite 库时的导入错误，以及从磁盘加载库后按域名匹配选路。故障用例会停掉主用节点，再检查备用节点接管、旧播放地址需要刷新以及刷新后读取恢复。
 
-Linux 和 Apple 平台构建内置代理需要 CMake 3.22 或更新版本、C/C++ 工具链和 libclang。HarmonyOS 使用 `DEVECO_SDK_HOME` 指向的 SDK，先运行 `pnpm harmony:prepare`，再用 Hvigor 组装 ARM64 HAP。准备脚本校验 DB-IP Lite 的国家库和 ASN 库及 MetaCubeX GeoSite 数据的 SHA-256。验收时检查 HAP 包含这三份库和来源说明，在全新安装中离线导入引用三类规则的本地 YAML，再检查到达所选节点的请求。
+Linux 和 Apple 平台构建内置代理需要 CMake 3.22 或更新版本、C/C++ 工具链和 libclang。HarmonyOS 使用 `DEVECO_SDK_HOME` 指向的 SDK，先运行 `pnpm harmony:prepare`，再用 Hvigor 组装 ARM64 HAP。GEOIP、GEOSITE 和 IP-ASN 数据库不再随 HarmonyOS 安装包预置，而是在导入引用相关规则的配置时由内核从默认来源按需下载并缓存到应用私有目录。
 
 保存后新请求使用新规则。播放可以继续使用已经缓冲的内容。会话检测到已知出口变化时会刷新播放地址。连接测试按草稿的选路规则发送请求，测试所用的内置代理实例与正式流量隔离。自动模式的测试结果显示本次使用的出口。VPN 和 TUN 由操作系统接管。
 

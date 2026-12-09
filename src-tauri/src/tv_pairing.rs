@@ -119,7 +119,7 @@ pub fn load_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> 
 pub fn save_json<T: Serialize>(path: &Path, data: &T) -> Result<(), String> {
     let dir = path
         .parent()
-        .expect("remote data lives in an application directory");
+        .ok_or_else(|| "remote data lives in an application directory".to_owned())?;
     fs::create_dir_all(dir).map_err(|err| err.to_string())?;
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|err| err.to_string())?;
     serde_json::to_writer(&mut file, data).map_err(|err| err.to_string())?;

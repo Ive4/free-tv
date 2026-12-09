@@ -265,12 +265,15 @@ async fn signed(
                 credential: credential.to_owned(),
             })
             .map_err(|err| err.to_string())?;
-            proof.as_object_mut().expect("Proof is an object").extend(
-                fields
-                    .as_object()
-                    .expect("request fields are an object")
-                    .clone(),
-            );
+            proof
+                .as_object_mut()
+                .ok_or_else(|| "proof must be an object".to_owned())?
+                .extend(
+                    fields
+                        .as_object()
+                        .ok_or_else(|| "request fields must be an object".to_owned())?
+                        .clone(),
+                );
             Ok(Bytes::from(proof.to_string()))
         },
     )
@@ -779,7 +782,10 @@ impl PhoneRemote {
                         return Ok(connected);
                     }
                 }
-                let session = client.session.as_ref().expect("connection established");
+                let session = client
+                    .session
+                    .as_ref()
+                    .ok_or_else(|| error("disconnected", "请先连接电视。"))?;
                 let connection_id = session.connection_id;
                 let result = session.request("/v1/state", None).await.and_then(decoded::<Value>);
                 match result {
@@ -835,7 +841,7 @@ impl PhoneRemote {
                         session.action(Action::CancelPlaybackHandoff { request_id }).await,
                     PhoneCommand::HandoffTransferSource { plugin_id, .. } =>
                         session.transfer(app, vec![plugin_id]).await,
-                    _ => unreachable!(),
+                    _ => return Err(error("invalid", "不支持的手机遥控命令。")),
                 };
                 if matches!(&result, Err(err) if err.code == "offline") {
                     client.drop_unreachable_session();

@@ -12,9 +12,11 @@ fn main() {
     type Result<T> = std::result::Result<T, Box<dyn Error>>;
     const WAIT: Duration = Duration::from_secs(20);
     fn eval(window: &WebviewWindow, js: &str) -> Result<String> {
-        let (send, recv) = mpsc::channel();
+        let (send, recv) = mpsc::sync_channel(1);
         window.eval_with_callback(js, move |value| {
-            let _ = send.send(value);
+            if send.send(value).is_err() {
+                eprintln!("eval callback receiver dropped");
+            }
         })?;
         Ok(recv.recv_timeout(WAIT)?)
     }
@@ -24,7 +26,7 @@ fn main() {
         let read = "[location.origin, document.cookie, localStorage.getItem('marker')]";
         let origin = "https://hppfixture.localhost";
         for label in ["host", "login-a", "login-b"] {
-            let (send, recv) = mpsc::channel();
+            let (send, recv) = mpsc::sync_channel(1);
             let start = Instant::now();
             let window =
                 WebviewWindowBuilder::new(app, label, WebviewUrl::External(origin.parse()?))
@@ -33,7 +35,9 @@ fn main() {
                     .visible(false)
                     .on_page_load(move |_, page| {
                         if matches!(page.event(), PageLoadEvent::Finished) {
-                            let _ = send.send(());
+                            if let Err(error) = send.try_send(()) {
+                                eprintln!("page load signal skipped: {error}");
+                            }
                         }
                     })
                     .build()?;
@@ -54,15 +58,22 @@ fn main() {
         }
         Ok(())
     }
-    let root = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .expect("pass a fresh temp directory path");
+    let Some(root) = std::env::args_os().nth(1).map(PathBuf::from) else {
+        eprintln!("pass a fresh temp directory path");
+        std::process::exit(1);
+    };
     let mut context = tauri::generate_context!();
     context.config_mut().app.windows.clear();
-    tauri::Builder::default()
-        .register_uri_scheme_protocol("hppfixture", |_, _| tauri::http::Response::builder()
-            .header("Content-Type", "text/html").body(b"<!doctype html><title>fixture</title>".to_vec()).unwrap())
+    let app = tauri::Builder::default()
+        .register_uri_scheme_protocol("hppfixture", |_, _| {
+            tauri::http::Response::builder()
+                .header("Content-Type", "text/html")
+                .body(b"<!doctype html><title>fixture</title>".to_vec())
+                .unwrap_or_else(|error| {
+                    eprintln!("failed to build fixture response: {error}");
+                    tauri::http::Response::new(Vec::new())
+                })
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             std::thread::spawn(move || match probe(&handle, root) {
@@ -71,7 +82,14 @@ fn main() {
             });
             Ok(())
         })
-        .run(context).expect("run WebView2 isolation fixture");
+        .build(context);
+    match app {
+        Ok(app) => app.run(|_, _| {}),
+        Err(error) => {
+            eprintln!("run WebView2 isolation fixture: {error}");
+            std::process::exit(1);
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]

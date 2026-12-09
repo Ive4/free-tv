@@ -60,6 +60,12 @@ pub enum Progress {
 
 static DOWNLOAD: Mutex<Progress> = Mutex::new(Progress::Idle);
 
+fn lock_download() -> std::sync::MutexGuard<'static, Progress> {
+    DOWNLOAD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CacheState {
@@ -68,7 +74,7 @@ pub struct CacheState {
 }
 
 pub fn cache(storage: &Path, clear: bool) -> Result<CacheState, String> {
-    let mut progress = DOWNLOAD.lock().unwrap();
+    let mut progress = lock_download();
     let busy = matches!(
         *progress,
         Progress::Downloading { .. } | Progress::Preparing
@@ -122,11 +128,11 @@ fn cache_files(storage: &Path, clear: bool) -> io::Result<u64> {
 }
 
 pub fn progress() -> Progress {
-    DOWNLOAD.lock().unwrap().clone()
+    lock_download().clone()
 }
 
 pub fn start(storage: PathBuf) -> Progress {
-    let mut state = DOWNLOAD.lock().unwrap();
+    let mut state = lock_download();
     if matches!(*state, Progress::Downloading { .. } | Progress::Preparing) {
         return state.clone();
     }
@@ -139,7 +145,7 @@ pub fn start(storage: PathBuf) -> Progress {
         let staging = storage.join(STAGING);
         let result = install(&storage, &staging).await;
         let cleanup = remove_directory(&staging).await;
-        *DOWNLOAD.lock().unwrap() = match result.and(cleanup.map_err(|error| error.to_string())) {
+        *lock_download() = match result.and(cleanup.map_err(|error| error.to_string())) {
             Ok(()) => Progress::Idle,
             Err(message) => Progress::Failed { message },
         };
@@ -197,7 +203,7 @@ async fn install(storage: &Path, staging: &Path) -> Result<(), String> {
         }
         digest.update(&chunk);
         file.write_all(&chunk).await.map_err(io_error)?;
-        *DOWNLOAD.lock().unwrap() = Progress::Downloading {
+        *lock_download() = Progress::Downloading {
             percent: (bytes * 100 / MODEL_ARCHIVE_BYTES) as u8,
         };
     }
@@ -206,7 +212,7 @@ async fn install(storage: &Path, staging: &Path) -> Result<(), String> {
     }
     file.flush().await.map_err(io_error)?;
     drop(file);
-    *DOWNLOAD.lock().unwrap() = Progress::Preparing;
+    *lock_download() = Progress::Preparing;
     let staged = staging.to_path_buf();
     tokio::task::spawn_blocking(move || unpack_model(&archive, &staged))
         .await
