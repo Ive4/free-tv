@@ -870,13 +870,23 @@ impl PluginManager {
             };
             (bytes, location.into())
         } else {
-            use std::io::Read;
-            let path = Path::new(location).canonicalize()?;
-            let mut bytes = vec![];
-            std::fs::File::open(&path)?
-                .take((limit + 1) as u64)
-                .read_to_end(&mut bytes)?;
-            (bytes, path.to_string_lossy().into_owned())
+            use tokio::io::AsyncReadExt;
+
+            let read = async {
+                let path = tokio::fs::canonicalize(location).await?;
+                let mut bytes = Vec::new();
+                tokio::fs::File::open(&path)
+                    .await?
+                    .take((limit + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .await?;
+                Ok::<_, std::io::Error>((bytes, path.to_string_lossy().into_owned()))
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                result = read => result?,
+            }
         };
         let name = kind.map_or("来源文件", ImportKind::label);
         if bytes.len() > limit {

@@ -291,6 +291,54 @@ async fn cancelling_directory_preview_stops_before_resolving_next_entry() {
     assert_eq!(reader.calls.load(Ordering::SeqCst), 1);
 }
 
+#[test]
+fn cancelling_local_manifest_preview_while_file_read_is_queued() {
+    use std::task::Poll;
+    use tokio::sync::oneshot;
+
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("manifest.json");
+    std::fs::write(&manifest, r#"{"plugins":[]}"#).unwrap();
+    let manager = PluginManager::open(dir.path().join("plugins")).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let (worker_started, started) = oneshot::channel();
+        let (release_worker, released) = oneshot::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            worker_started.send(()).unwrap();
+            let _ = released.blocking_recv();
+        });
+        started.await.unwrap();
+
+        let request_id = "cancel-local-manifest";
+        let preview = manager.preview_import(
+            ImportKind::Hpp,
+            vec![manifest.to_string_lossy().into_owned()],
+            request_id,
+        );
+        tokio::pin!(preview);
+        assert!(
+            futures_util::poll!(preview.as_mut()).is_pending(),
+            "Local file preview completed while the blocking worker was occupied"
+        );
+        manager.cancel(request_id).await;
+        let result = futures_util::poll!(preview.as_mut());
+
+        release_worker.send(()).unwrap();
+        worker.await.unwrap();
+
+        let Poll::Ready(Err(error)) = result else {
+            panic!("Local file preview did not return immediately after cancellation");
+        };
+        assert_eq!(error.code, "CANCELLED");
+    });
+}
+
 #[tokio::test]
 async fn local_manifest_selection_identity_failures_install_only_and_recovery() {
     let dir = tempfile::tempdir().unwrap();

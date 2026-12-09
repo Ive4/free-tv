@@ -163,8 +163,17 @@ fn execute(input: &[u8]) -> Result<Value, Value> {
     runtime.block_on(dispatch(request))
 }
 
+/// Executes a request and returns a Rust-allocated, NUL-terminated JSON reply.
+/// Release the reply once with [`hghub_remote_free`].
+///
+/// # Safety
+///
+/// `input` must be non-null and cover `len` initialized bytes in one allocation.
+/// The bytes must remain readable and unmodified until this call returns, and
+/// `len` must be at most `isize::MAX`.
 #[no_mangle]
 pub unsafe extern "C" fn hghub_remote_execute(input: *const u8, len: usize) -> *mut c_char {
+    // SAFETY: The caller keeps the input buffer readable for this call.
     let input = unsafe { slice::from_raw_parts(input, len) };
     let reply = match execute(input) {
         Ok(value) => json!({"ok":true,"value":value}),
@@ -174,7 +183,15 @@ pub unsafe extern "C" fn hghub_remote_execute(input: *const u8, len: usize) -> *
     CString::new(reply.to_string()).unwrap().into_raw()
 }
 
+/// Releases a reply allocated by [`hghub_remote_execute`].
+///
+/// # Safety
+///
+/// `reply` must be the original pointer to a live reply with its original C
+/// string length. This call consumes the allocation, so all other access must
+/// end before calling it.
 #[no_mangle]
 pub unsafe extern "C" fn hghub_remote_free(reply: *mut c_char) {
+    // SAFETY: The caller returns the original CString allocation for release.
     drop(unsafe { CString::from_raw(reply) });
 }
