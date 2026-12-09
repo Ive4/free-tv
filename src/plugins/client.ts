@@ -5,6 +5,8 @@ import type { PlaybackInfo, PlaybackServer, PluginFailure, PluginMeta, Codec, Me
 export interface SourceCheck {
   state: "available" | "review" | "unavailable";
   checkedAt: number;
+  durationMs?: number;
+  networkError?: boolean;
   reason?: string;
   evidence?: { label: string; message: string; ok: boolean }[];
   needsQuery?: boolean;
@@ -42,6 +44,7 @@ export interface InstalledPlugin {
   methods: string[]; error?: PluginFailure; endpoint: { id: string; label?: string; url: string } | null; revision: string;
   origin?: { kind: string; location: string; manifest?: string; manifestName?: string }; canRestore?: boolean;
   sourceCheck?: SourceCheck;
+  sourceCheckQuery?: string;
   sourceInvalid?: boolean;
   proxyMode: PluginProxyMode;
   defaultProxyEnabled: boolean;

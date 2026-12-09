@@ -59,7 +59,10 @@ pub(crate) struct Builtin {
     nodes: BTreeMap<String, String>,
     #[cfg(feature = "builtin-proxy")]
     #[serde(skip)]
-    engine: tokio::sync::OnceCell<embedded::Engine>,
+    engine: tokio::sync::OnceCell<Box<embedded::Engine>>,
+    #[cfg(feature = "builtin-proxy")]
+    #[serde(skip)]
+    persistent: std::sync::atomic::AtomicBool,
 }
 
 impl PartialEq for Builtin {
@@ -70,9 +73,14 @@ impl Eq for Builtin {}
 impl Builtin {
     #[cfg(feature = "builtin-proxy")]
     async fn engine(&self) -> Result<&embedded::Engine, String> {
-        self.engine
+        let engine = self
+            .engine
             .get_or_try_init(|| futures_util::FutureExt::boxed(embedded::Engine::build(self)))
-            .await
+            .await?;
+        if self.persistent.load(std::sync::atomic::Ordering::Acquire) {
+            engine.start_health_checks();
+        }
+        Ok(engine)
     }
 
     fn view(&self) -> Value {
@@ -91,7 +99,18 @@ impl Builtin {
             nodes,
             #[cfg(feature = "builtin-proxy")]
             engine: Default::default(),
+            #[cfg(feature = "builtin-proxy")]
+            persistent: std::sync::atomic::AtomicBool::new(
+                self.persistent.load(std::sync::atomic::Ordering::Acquire),
+            ),
         }
+    }
+
+    #[cfg(feature = "builtin-proxy")]
+    fn ephemeral(&self) -> Self {
+        let mut copy = self.with_nodes(self.nodes.clone());
+        copy.persistent = std::sync::atomic::AtomicBool::new(false);
+        copy
     }
 }
 
@@ -168,7 +187,7 @@ impl Route {
     pub(crate) fn builtin_revision(&self) -> u64 {
         match self {
             #[cfg(feature = "builtin-proxy")]
-            Self::Builtin(profile) => profile.engine.get().map_or(0, embedded::Engine::revision),
+            Self::Builtin(profile) => profile.engine.get().map_or(0, |e| embedded::Engine::revision(e)),
             Self::Auto(proxy, ..) => proxy.builtin_revision(),
             _ => 0,
         }
@@ -249,7 +268,16 @@ impl Config {
         if source == Source::Custom && url.is_empty() {
             return Self::default();
         }
-        let profile = serde_json::from_value(value["profile"].clone()).ok().flatten();
+        let mut profile: Option<Arc<Builtin>> =
+            serde_json::from_value(value["profile"].clone()).ok().flatten();
+        #[cfg(feature = "builtin-proxy")]
+        if let Some(ref mut p) = profile {
+            if let Some(inner) = Arc::get_mut(p) {
+                inner
+                    .persistent
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
         Self { source, policy, url, profile }
     }
 }
@@ -388,6 +416,9 @@ pub(crate) async fn save_options(input: &Value) -> Result<Value, String> {
     let config = options(&STATE.read().unwrap(), input)?;
     #[cfg(feature = "builtin-proxy")]
     if let Some(profile) = config.profile.as_ref().filter(|_| config.source == Source::Builtin) {
+        profile
+            .persistent
+            .store(true, std::sync::atomic::Ordering::Release);
         profile.engine().await?;
     }
     let mut state = STATE.write().unwrap();
@@ -412,6 +443,7 @@ pub async fn prepare(contents: String, name: String, subscription: Option<String
         let mut draft = Builtin {
             id: uuid::Uuid::new_v4().to_string(), name, contents, subscription, updated_at: None,
             groups: Vec::new(), nodes: BTreeMap::new(), engine: Default::default(),
+            persistent: Default::default(),
         };
         let engine = futures_util::FutureExt::boxed(embedded::Engine::build(&draft)).await?;
         if draft.subscription.is_some() { draft.updated_at = Some(crate::store::now()); }
@@ -536,18 +568,19 @@ pub async fn probe(source: Source, enabled: bool, url: &str, target: &str) -> Re
 
 pub(crate) async fn probe_options(network: &crate::network::Network, input: &Value, target: &str) -> Result<Value, String> {
     let mut config = options(&STATE.read().unwrap(), input)?;
+    #[cfg(feature = "builtin-proxy")]
     if config.source == Source::Builtin {
         let profile = config.profile.as_ref().expect("validated proxy profile");
-        config.profile = Some(Arc::new(profile.with_nodes(profile.nodes.clone())));
+        config.profile = Some(Arc::new(profile.ephemeral()));
     }
     let route = config.route(PluginMode::Default);
     let start = std::time::Instant::now();
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(12),
-        network.request_with_validator(
+        futures_util::FutureExt::boxed(network.request_with_validator(
             &route, target, reqwest::Method::GET, Default::default(), None, false, true,
             crate::network::Queue::Api, &tokio_util::sync::CancellationToken::new(), None,
-        ),
+        )),
     ).await;
     let ms = start.elapsed().as_millis() as u64;
     Ok(match response {

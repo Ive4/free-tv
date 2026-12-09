@@ -47,10 +47,10 @@ wt-discovery = { path = "../../vendor/torrent-player/engine-rs/crates/wt-discove
 wt-meta = { path = "../../vendor/torrent-player/engine-rs/crates/wt-meta" }
 wt-storage = { path = "../../vendor/torrent-player/engine-rs/crates/wt-storage" }
 
-meow-common = { git = "https://github.com/Ive4/meow-rs.git", rev = "898daaf6126e31b19cfba7e63245291870e5c2b3", optional = true }
-meow-config = { git = "https://github.com/Ive4/meow-rs.git", rev = "898daaf6126e31b19cfba7e63245291870e5c2b3", default-features = false, features = ["ss", "trojan", "vless", "vless-vision", "vmess", "hysteria2"], optional = true }
-meow-proxy = { git = "https://github.com/Ive4/meow-rs.git", rev = "898daaf6126e31b19cfba7e63245291870e5c2b3", default-features = false, optional = true }
-meow-tunnel = { git = "https://github.com/Ive4/meow-rs.git", rev = "898daaf6126e31b19cfba7e63245291870e5c2b3", optional = true }
+meow-common = { path = "../../../../meow-rs/crates/meow-common", optional = true }
+meow-config = { path = "../../../../meow-rs/crates/meow-config", default-features = false, features = ["ss", "trojan", "vless", "vless-vision", "vmess", "hysteria2"], optional = true }
+meow-proxy = { path = "../../../../meow-rs/crates/meow-proxy", default-features = false, optional = true }
+meow-tunnel = { path = "../../../../meow-rs/crates/meow-tunnel", optional = true }
 fast-socks5 = { version = "=1.0.0", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]

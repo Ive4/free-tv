@@ -62,7 +62,8 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await groupDetail.getByRole("button", { name: "复制地址", exact: true }).waitFor();
   await groupDetail.getByRole("button", { name: /^虚构好片库/ }).click();
   const pluginDetail = page.getByRole("region", { name: "插件详情" });
-  await pluginDetail.getByRole("button", { name: "检测来源", exact: true }).click();
+  assert.equal(await pluginDetail.getByRole("textbox", { name: "用于检测的片名", exact: true }).inputValue(), "的,a");
+  await pluginDetail.getByRole("button", { name: "测试", exact: true }).click();
   await pluginDetail.getByText("检测完成 1 / 1", { exact: true }).waitFor();
   await pluginDetail.getByRole("button", { name: "查看诊断", exact: true }).click();
   const diagnosis = pluginDetail.getByRole("list", { name: "播放诊断", exact: true });
@@ -74,7 +75,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await groupDetail.getByText("检测完成 2 / 2", { exact: true }).waitFor();
   assert.deepEqual(await checked(), ["fixture.health-gone", "fixture.health-good"]);
   await groupDetail.getByText(base + "/distribution/group.json", { exact: true }).waitFor();
-  await groupDetail.getByRole("button", { name: /虚构旧片库.*失效/ }).waitFor();
+  await groupDetail.getByRole("button", { name: /虚构旧片库.*无效/ }).waitFor();
   const collapseGroup = page.getByRole("button", { name: "收起 虚构 FreeTV 合集", exact: true });
   await collapseGroup.click();
   assert(await groupDetail.isVisible(), "Collapsing members keeps the group details open");
@@ -109,7 +110,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await singletonSwitch.click();
   await waitSwitch(singletonSwitch, true);
   await page.getByRole("button", { name: "一键检测", exact: true }).click();
-  await page.getByText(/2 抽查通过 · 0 待复测 · 1 确认失效/).waitFor();
+  await page.getByText(/2 可用 · 1 无效/).waitFor();
   const list = await host("list", {});
   assert.equal(list.find(p => p.meta.id === "fixture.health-gone").sourceCheck.state, "unavailable");
   const mark = page.getByRole("button", { name: "标记无效（1）", exact: true });
@@ -209,7 +210,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await openPluginCenter(page);
   await stateFilter.selectOption("invalid");
   await page.getByRole("button", { name: "查看 虚构旧片库 的设置与日志", exact: true }).click();
-  await pluginDetail.getByRole("button", { name: "复测来源", exact: true }).click();
+  await pluginDetail.getByRole("button", { name: "测试", exact: true }).click();
   const restore = pluginDetail.getByRole("button", { name: "恢复启用", exact: true });
   await restore.waitFor();
   assert.equal((await host("list", {})).find(p => p.meta.id === invalid.meta.id).sourceInvalid, true);
@@ -290,7 +291,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
     probes[0].end("available");
     await refilled;
     await page.getByRole("button", { name: "停止检测", exact: true }).click();
-    await page.getByText(/已停止 · 1 抽查通过 · 0 待复测 · 0 确认失效/).waitFor();
+    await page.getByText(/已停止 · 1 可用 · 0 无效/).waitFor();
     assert.equal(probes.length, 9, "Stopping leaves the tenth source queued");
     const saved = (await host("list", {})).filter(plugin => plugin.sourceCheck?.state === "available");
     assert.equal(saved.length, 1, "The completed check is retained in the real host after stopping");

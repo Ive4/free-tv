@@ -126,7 +126,7 @@ async fn serve(socket: TcpStream, tickets: &Tickets) {
     };
     let result = tokio::select! {
         _ = dial.cancel.cancelled() => return,
-        result = dial.connect() => result,
+        result = futures_util::FutureExt::boxed(dial.connect()) => result,
     };
     let Ok(mut upstream) = result else {
         let _ = session.reply_error(&ReplyError::HostUnreachable).await;

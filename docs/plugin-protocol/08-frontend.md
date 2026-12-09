@@ -307,7 +307,8 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 | `hpp_manage("proxy.prepare", { input })` / `hpp_manage("proxy.subscription.get", { draftId? })` | 读取配置或刷新订阅并返回草稿摘要。修改地址时单独读取完整订阅地址。刷新和修改可用 `draftId` 指定当前草稿 |
 | `hpp_manage("proxy.plugin.set", { id, mode })` | 保存单插件代理偏好。`mode` 接受 `default`、`direct`、`proxy`、`auto`，插件清单返回 `proxyMode` 和 `defaultProxyPolicy` |
 | `plugin_logs(id)` | 日志 |
-| `hpp_manage("source.check", { id, requestId, query?, timeoutSec? })` | 内部来源抽查，返回 `revision` 和 `check`。每个片源的检测时限默认 3 秒，可设为 1–60 秒。超时归为待复测。插件清单的 `sourceCheck` 提供当前检测结果 |
+| `hpp_manage("source.check", { id, requestId, query?, timeoutSec? })` | 内部来源抽查，返回 `revision` 和 `check`（含 `durationMs` 与 `networkError`）。每个片源的检测时限默认 12 秒，可设为 1–60 秒；失败（含超时、网络错误、媒体不可读）直接归为无效。支持单次传入或按插件已保存/全局默认测试词（多词逗号分隔回退）抽查搜索入口。插件清单的 `sourceCheck` 提供当前检测结果 |
+| `hpp_manage("source.setCheckQuery", { id, query? })` | 保存或清空单插件自定义搜索检测词（最多 200 字），插件清单以 `sourceCheckQuery` 返回 |
 | `hpp_manage("source.setAvailability", { mode, targets })` | 内部批量标记无效、恢复或撤销。以片源 ID 和修订核对检测结果，原子保存，清单以 `sourceInvalid` 返回标记 |
 | `plugin_retry_init(id)` | 重试初始化或在补齐必需能力后重新检查 |
 | `endpoint_list(id, refresh?)` / `endpoint_set(id, endpointId)` / `endpoint_probe(id)` | 站点线路 |

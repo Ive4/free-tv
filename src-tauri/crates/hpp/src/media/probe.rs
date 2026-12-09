@@ -3,8 +3,8 @@ use axum::body::to_bytes;
 use std::collections::{HashSet, VecDeque};
 
 const PLAYLIST_LIMIT: usize = 256 * 1024;
-const PREFIX_LIMIT: usize = 512;
-static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+const PREFIX_LIMIT: usize = 4096;
+static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 
 struct ProbeSession<'a>(&'a MediaSessions, &'a str);
 
@@ -22,23 +22,12 @@ impl PluginManager {
             .acquire()
             .await
             .map_err(|_| PluginError::cancelled())?;
-        let cancel = CancellationToken::new();
-        let (session, _transfer) = {
+        let session = {
             let sessions = self.sessions.sessions.lock().unwrap();
-            let session = sessions
+            sessions
                 .get(id)
                 .cloned()
-                .ok_or_else(PluginError::cancelled)?;
-            let busy = || PluginError::new("RATE_LIMITED", "播放占用媒体通道，稍后复测");
-            if self.sessions.foreground.load(Ordering::Acquire) > 0 {
-                return Err(busy());
-            }
-            let permit = MEDIA_TRANSFERS
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| busy())?;
-            *session.cache.cancel.lock().unwrap() = Some(cancel.clone());
-            (session, permit)
+                .ok_or_else(PluginError::cancelled)?
         };
         if session.expires_at.is_some_and(|at| at <= now()) {
             return Err(PluginError::new("AUTH_EXPIRED", "样本播放地址已过期"));
@@ -124,7 +113,6 @@ impl PluginManager {
         tokio::select! {
             biased;
             _ = session.cancel.cancelled() => Err(PluginError::cancelled()),
-            _ = cancel.cancelled() => Err(PluginError::new("RATE_LIMITED", "播放已接管媒体通道，稍后复测")),
             result = work => result,
         }
     }
@@ -151,26 +139,37 @@ impl PluginManager {
         let playlist = resource.kind == "playlist";
         let manifest = playlist || resource.kind == "dash";
         let key = resource.kind == "key";
-        let mut headers = HeaderMap::new();
-        if !manifest && !key {
-            headers.insert("range", "bytes=0-511".parse().unwrap());
-        }
         let route = session.providers[&resource.provider].0.proxy_route();
-        let response = proxy_upstream(
+        let limit = if manifest { PLAYLIST_LIMIT } else { MAX_RESOURCE };
+        let mut headers = HeaderMap::new();
+        let used_range = !manifest && !key;
+        if used_range {
+            headers.insert("range", format!("bytes=0-{}", PREFIX_LIMIT - 1).parse().unwrap());
+        }
+        let mut response = proxy_upstream(
             self,
             session,
             id,
-            resource,
+            resource.clone(),
             &route,
             Method::GET,
             headers,
-            if manifest {
-                PLAYLIST_LIMIT
-            } else {
-                MAX_RESOURCE
-            },
+            limit,
         )
         .await?;
+        if used_range && matches!(response.status().as_u16(), 400 | 405 | 416 | 501) {
+            response = proxy_upstream(
+                self,
+                session,
+                id,
+                resource,
+                &route,
+                Method::GET,
+                HeaderMap::new(),
+                limit,
+            )
+            .await?;
+        }
         let status = response.status();
         if !status.is_success() {
             let mut error =
@@ -199,29 +198,52 @@ impl PluginManager {
             let chunk = chunk.map_err(|_| PluginError::new("NETWORK", "媒体读取失败"))?;
             bytes.extend_from_slice(&chunk[..chunk.len().min(PREFIX_LIMIT - bytes.len())]);
         }
-        let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(32)]);
+        let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(64)]);
         let prefix = prefix.trim_start_matches('\u{feff}').trim_start();
         if bytes.is_empty()
             || mime.starts_with("text/html")
             || mime.starts_with("application/json")
-            || ((!key && !encrypted) && (prefix.starts_with('<') || prefix.starts_with('{')))
+            || (!encrypted && (prefix.starts_with('<') || prefix.starts_with('{')))
         {
             return Err(PluginError::new(
                 "UPSTREAM_CHANGED",
                 "媒体请求返回空响应或网页数据",
             ));
         }
-        let container = matches!(bytes.get(4..8), Some(b"ftyp" | b"styp" | b"moof" | b"moov"))
-            || bytes.starts_with(b"\x1a\x45\xdf\xa3")
-            || bytes.starts_with(b"OggS")
-            || bytes.starts_with(b"FLV")
-            || bytes.starts_with(b"ID3")
-            || (bytes.first() == Some(&0x47) && bytes.get(188) == Some(&0x47))
-            || bytes.starts_with(b"\x00\x00\x01\xba")
-            || (bytes.len() > 2 && bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0);
-        if !key && !encrypted && !container {
+        if key {
+            if bytes.len() > 64 {
+                return Err(PluginError::new("UPSTREAM_CHANGED", "媒体密钥响应异常"));
+            }
+            return Ok(bytes);
+        }
+        if !encrypted && !looks_like_media(&bytes) {
             return Err(PluginError::new("UNSUPPORTED", "样本未识别到媒体容器"));
         }
         Ok(bytes)
     }
+}
+
+fn looks_like_media(bytes: &[u8]) -> bool {
+    if matches!(bytes.get(4..8), Some(b"ftyp" | b"styp" | b"moof" | b"moov"))
+        || bytes.starts_with(b"\x1a\x45\xdf\xa3")
+        || bytes.starts_with(b"OggS")
+        || bytes.starts_with(b"FLV")
+        || bytes.starts_with(b"ID3")
+        || bytes.starts_with(b"\x00\x00\x01\xba")
+        || (bytes.len() > 2 && bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0)
+    {
+        return true;
+    }
+    // Match bare MPEG-TS or TS segments prefixed with disguised image headers (e.g. PNG/JPG/GIF).
+    if bytes.len() > 188 {
+        for offset in 0..=(bytes.len() - 189) {
+            if bytes[offset] == 0x47
+                && bytes[offset + 188] == 0x47
+                && (offset + 376 >= bytes.len() || bytes[offset + 376] == 0x47)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }

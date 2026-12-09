@@ -23,6 +23,10 @@ enum State {
 pub struct SourceCheck {
     state: State,
     checked_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    network_error: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
     #[serde(default)]
@@ -72,7 +76,8 @@ pub struct SourceTarget {
 }
 
 const FILE: &str = "source-check.json";
-const CHECK_VERSION: u8 = 2;
+const CHECK_VERSION: u8 = 3;
+const DEFAULT_SEARCH_QUERIES: &[&str] = &["的", "a"];
 
 pub(super) struct SavedCheck {
     code_hash: [u8; 32],
@@ -160,12 +165,30 @@ fn definite(error: &PluginError, content: bool) -> bool {
             && (status == Some(410) || (content && status == Some(404))))
 }
 
+fn is_network_error(error: &PluginError) -> bool {
+    matches!(error.code.as_str(), "TIMEOUT" | "NETWORK" | "RATE_LIMITED")
+}
+
+fn parse_queries(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split([',', '，', '\n']) {
+        let trimmed = part.trim();
+        if !trimmed.is_empty() && !out.iter().any(|item| item == trimmed) {
+            out.push(trimmed.to_owned());
+            if out.len() == 3 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 fn inconclusive(message: &str) -> PluginError {
     PluginError::new("UNSUPPORTED", message)
 }
 
 impl Samples {
-    fn result(mut self) -> Result<SourceCheck> {
+    fn result(mut self, duration_ms: u64) -> Result<SourceCheck> {
         if let Some(error) = self
             .entries
             .iter()
@@ -180,33 +203,24 @@ impl Samples {
             }
         }
         let passed = self.entries.iter().any(|(_, r, _)| r.is_ok());
-        let uncertain = self.entries.iter().find_map(|(_, r, content)| {
-            r.as_ref().err().filter(|error| !definite(error, *content))
-        });
-        let (state, reason) = if passed {
-            (State::Available, None)
-        } else if let Some(error) = uncertain {
-            (State::Review, Some(error.message.clone()))
-        } else if self.entries.is_empty() || self.items.len() == 1 {
-            (
-                State::Review,
-                Some(
-                    if self.items.is_empty() {
-                        "没有可验证的内容样本"
-                    } else {
-                        "只有一个失败的内容样本，无法判断整个片源"
-                    }
-                    .into(),
-                ),
-            )
+        let (state, reason, network_error) = if passed {
+            (State::Available, None, false)
         } else {
-            (
-                State::Unavailable,
-                self.entries
-                    .first()
-                    .and_then(|(_, r, _)| r.as_ref().err())
-                    .map(|error| error.message.clone()),
-            )
+            let primary = self
+                .entries
+                .iter()
+                .filter(|(_, _, content)| *content)
+                .find_map(|(_, r, _)| r.as_ref().err())
+                .or_else(|| self.entries.iter().find_map(|(_, r, _)| r.as_ref().err()));
+            let message = primary
+                .map(|error| error.message.clone())
+                .unwrap_or_else(|| "没有可验证的内容样本".into());
+            let all_network = !self.entries.is_empty()
+                && self
+                    .entries
+                    .iter()
+                    .all(|(_, r, _)| r.as_ref().is_err_and(is_network_error));
+            (State::Unavailable, Some(message), all_network)
         };
         let evidence = self
             .entries
@@ -226,6 +240,8 @@ impl Samples {
         Ok(SourceCheck {
             state,
             checked_at: store::now(),
+            duration_ms: Some(duration_ms),
+            network_error,
             reason: reason.map(|text| text.chars().take(240).collect()),
             evidence,
             needs_query: self.needs_query,
@@ -353,6 +369,36 @@ impl PluginManager {
         true
     }
 
+    pub async fn set_source_check_query(
+        &self,
+        id: &str,
+        query: Option<&str>,
+    ) -> Result<Option<String>> {
+        let normalized = query.map(str::trim).filter(|value| !value.is_empty());
+        if normalized.is_some_and(|value| value.chars().count() > 200) {
+            return Err(PluginError::invalid("检测片名不能超过 200 字"));
+        }
+        let _mutation = self.mutation.lock().await;
+        let plugin = self.get(id).await?;
+        let p = plugin.lock().await;
+        if p.entry.meta.kind == "resolver" {
+            return Err(PluginError::invalid("只能为内容源保存检测片名"));
+        }
+        let next = normalized.map(str::to_owned);
+        if p.entry.source_check_query == next {
+            return Ok(next);
+        }
+        let entry = IndexEntry {
+            source_check_query: next.clone(),
+            ..p.entry.clone()
+        };
+        drop(p);
+        let mut entries = BTreeMap::new();
+        entries.insert(id.to_owned(), entry);
+        self.commit_entries(entries).await?;
+        Ok(next)
+    }
+
     pub async fn check_source(
         self: &Arc<Self>,
         id: &str,
@@ -365,9 +411,10 @@ impl PluginManager {
         if query.is_some_and(|value| value.chars().count() > 200) {
             return Err(PluginError::invalid("检测片名不能超过 200 字"));
         }
-        let deadline = tokio::time::Instant::now() + timeout;
+        let started = tokio::time::Instant::now();
+        let deadline = started + timeout;
         let proxy_generation = crate::proxy::generation();
-        let (revision, mut route, methods, load_error) = {
+        let (revision, mut route, methods, load_error, saved_query) = {
             let plugin = self.get(id).await?;
             let mut p = plugin.lock().await;
             if !p.entry.effective_enabled() || p.entry.meta.kind == "resolver" {
@@ -380,8 +427,24 @@ impl PluginManager {
             };
             let info = self.info(&p);
             let error = if loaded.is_err() { Some(PluginError::timeout()) } else { info.error };
-            (info.revision, p.network.proxy_fingerprint(), info.methods, error)
+            (
+                info.revision,
+                p.network.proxy_fingerprint(),
+                info.methods,
+                error,
+                p.entry.source_check_query.clone(),
+            )
         };
+        let search_queries = query
+            .map(parse_queries)
+            .or_else(|| saved_query.as_deref().map(parse_queries))
+            .filter(|list| !list.is_empty())
+            .unwrap_or_else(|| {
+                DEFAULT_SEARCH_QUERIES
+                    .iter()
+                    .map(|item| (*item).to_owned())
+                    .collect()
+            });
         let mut rechecked = false;
         loop {
             let mut samples = Samples {
@@ -400,7 +463,7 @@ impl PluginManager {
                     biased;
                     _ = operation.cancel.cancelled() => return Err(PluginError::cancelled()),
                     result = tokio::time::timeout_at(deadline,
-                        self.sample_source(id, request_id, &methods, query, &mut samples)) => {
+                        self.sample_source(id, request_id, &methods, &search_queries, &mut samples)) => {
                         if result.is_err() {
                             samples.entries.push(("检测超时".into(), Err(PluginError::timeout()), false));
                         }
@@ -408,7 +471,8 @@ impl PluginManager {
                 }
             }
             let resolver_routes = std::mem::take(&mut samples.resolvers);
-            let mut check = samples.result()?;
+            let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            let check = samples.result(duration_ms)?;
             let _mutation = self.mutation.lock().await;
             if !self.check_resolver_routes(Some(&resolver_routes)).await {
                 return Err(PluginError::cancelled());
@@ -420,14 +484,10 @@ impl PluginManager {
                 return Err(PluginError::cancelled());
             }
             let current_route = p.network.proxy_fingerprint();
-            if current_route != route && check.state != State::Review {
-                if !rechecked && tokio::time::Instant::now() < deadline {
-                    route = current_route;
-                    rechecked = true;
-                    continue;
-                }
-                check.state = State::Review;
-                check.reason = Some("检测期间自动换路，当前路径待复测".into());
+            if current_route != route && !rechecked && tokio::time::Instant::now() < deadline {
+                route = current_route;
+                rechecked = true;
+                continue;
             }
             let fingerprint = p.source_health.fingerprint(&p.entry, &current_route);
             p.source_health
@@ -444,7 +504,7 @@ impl PluginManager {
         id: &str,
         request_id: &str,
         methods: &[String],
-        query: Option<&str>,
+        queries: &[String],
         samples: &mut Samples,
     ) {
         let call = |method, args| self.call(id, method, args, request_id.to_owned());
@@ -502,32 +562,21 @@ impl PluginManager {
                 return;
             }
         }
-        if let Some(query) = query.filter(|_| has("search.search") && samples.items.len() < 3) {
+        if has("search.search") && samples.items.len() < 3 {
             samples.needs_query = true;
-            let page = call("search.search", json!({"query":query,"limit":2})).await;
-            samples
-                .page(self, id, request_id, "搜索", Content::Video, page)
-                .await;
-        } else if has("search.search")
-            && samples.items.is_empty()
-            && samples.entries.iter().all(|(_, result, _)| {
-                result
-                    .as_ref()
-                    .is_err_and(|e| definite(e, false) || e.code == "UNSUPPORTED")
-            })
-            && (samples.entries.len() < 2
-                || samples.entries.iter().any(|(_, result, _)| {
-                    result
-                        .as_ref()
-                        .is_err_and(|error| http_status(error) != Some(410))
-                }))
-        {
-            samples.needs_query = true;
-            samples.entries.push((
-                "搜索抽样".into(),
-                Err(inconclusive("请在片源详情输入已知片名以检测搜索入口")),
-                false,
-            ));
+            for query in queries {
+                if samples.items.len() == 3 {
+                    break;
+                }
+                let page = call("search.search", json!({"query":query,"limit":2})).await;
+                let label = format!("搜索（{query}）");
+                if samples
+                    .page(self, id, request_id, &label, Content::Video, page)
+                    .await
+                {
+                    return;
+                }
+            }
         }
     }
 

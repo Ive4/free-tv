@@ -68,25 +68,55 @@ function SourceCheckProgressView({ progress }: { progress: SourceCheckProgress }
   </div>;
 }
 
-function SourceCheckAction({ scope, plugins, label, disabled, ownProgress, needsQuery }: {
-  scope: DetailSelection; plugins: InstalledPlugin[]; label: string; disabled: boolean; ownProgress: SourceCheckProgress | null; needsQuery?: boolean;
+function SourceCheckAction({ scope, plugins, label, disabled, ownProgress, showQuery, savedQuery, onSaveQuery }: {
+  scope: DetailSelection;
+  plugins: InstalledPlugin[];
+  label: string;
+  disabled: boolean;
+  ownProgress: SourceCheckProgress | null;
+  showQuery?: boolean;
+  savedQuery?: string;
+  onSaveQuery?: (query: string) => Promise<void>;
 }) {
-  const { sourceChecks: { progress, run, stop } } = useHost();
-  const [query, setQuery] = useState("");
+  const { prefs, sourceChecks: { progress, run, stop } } = useHost();
+  const initialQuery = savedQuery ?? prefs.sourceCheckDefaultQuery;
+  const [query, setQuery] = useState(initialQuery);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    setQuery(savedQuery ?? prefs.sourceCheckDefaultQuery);
+  }, [savedQuery, prefs.sourceCheckDefaultQuery]);
+
   if (ownProgress?.running) {
     return <button type="button" disabled={ownProgress.stopped} onClick={stop}
       aria-label={scope.kind === "group" ? "停止检测此组" : "停止检测此来源"}>
       {ownProgress.stopped ? "正在停止" : "停止检测"}
     </button>;
   }
-  if (needsQuery) return <form className="source-check-query" onSubmit={event => {
-    event.preventDefault();
-    void run(plugins, scope, query.trim());
-  }}>
-    <input aria-label="用于检测的片名" placeholder="输入已知片名" value={query} maxLength={200}
-      disabled={disabled || progress?.running} onChange={event => setQuery(event.target.value)}/>
-    <button className="primary" disabled={disabled || progress?.running || !query.trim()}>{label}</button>
-  </form>;
+  if (showQuery) {
+    const trimmed = query.trim();
+    const currentSaved = savedQuery?.trim() ?? "";
+    const isModified = trimmed !== (currentSaved || prefs.sourceCheckDefaultQuery.trim())
+      || (currentSaved !== "" && trimmed === "");
+    const handleSave = async () => {
+      if (!onSaveQuery || saving) return;
+      setSaving(true);
+      try {
+        await onSaveQuery(trimmed === prefs.sourceCheckDefaultQuery.trim() && !currentSaved ? trimmed : trimmed);
+      } finally {
+        setSaving(false);
+      }
+    };
+    return <form className="source-check-query" onSubmit={event => {
+      event.preventDefault();
+      void run(plugins, scope, trimmed || undefined);
+    }}>
+      <input aria-label="用于检测的片名" placeholder={prefs.sourceCheckDefaultQuery} value={query} maxLength={200}
+        disabled={disabled || saving || progress?.running} onChange={event => setQuery(event.target.value)}/>
+      <button type="submit" className="primary" disabled={disabled || saving || progress?.running}>测试</button>
+      {onSaveQuery && <button type="button" disabled={disabled || saving || progress?.running || !isModified}
+        onClick={() => void handleSave()}>{saving ? "保存中" : "保存"}</button>}
+    </form>;
+  }
   return <button type="button" className="primary" disabled={disabled || progress?.running}
     onClick={() => void run(plugins, scope)}>{label}</button>;
 }
@@ -118,7 +148,7 @@ function SourceGroupDetail({ group, onSelectPlugin, onClose, onMark, busy }: {
     {group.address && <SourceAddress key={group.address} address={group.address}/>}
     {ownProgress && <SourceCheckProgressView progress={ownProgress}/>}
     <dl className="source-group-check-summary">
-      {(["available", "review", "unavailable", "unchecked"] as const).map(state =>
+      {(counts.review > 0 ? (["available", "review", "unavailable", "unchecked"] as const) : (["available", "unavailable", "unchecked"] as const)).map(state =>
         <div key={state}>
           <dt>{labels[state]}</dt>
           <dd className="source-check-label" data-state={state}>{counts[state]}</dd>
@@ -323,10 +353,14 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
   const progress = sourceChecks.progress;
   const pluginProgress = progress?.scope.kind === "plugin" && progress.scope.id === selectedPlugin?.meta.id ? progress : null;
   const checkSummary = checkCounts.available + checkCounts.review + checkCounts.unavailable > 0
-    ? `${checkCounts.available} 抽查通过 · ${checkCounts.review} 待复测 · ${checkCounts.unavailable} 确认失效`
+    ? [
+      `${checkCounts.available} 可用`,
+      checkCounts.review > 0 ? `${checkCounts.review} 待复测` : "",
+      `${checkCounts.unavailable} 无效`,
+    ].filter(Boolean).join(" · ")
     : "";
   const scanStatus = progress?.running
-    ? `已检测 ${progress.completed} / ${progress.total} · 正在检测 ${progress.activeIds.size} 个`
+    ? `${progress.auto ? "自动检测中 · " : ""}已检测 ${progress.completed} / ${progress.total} · 正在检测 ${progress.activeIds.size} 个`
     : [progress?.stopped ? "已停止" : "", checkSummary].filter(Boolean).join(" · ");
   const hasPlugins = plugins.length > 0;
 
@@ -406,6 +440,8 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
         {(invalidCandidates.length > 0 || undoTargets.length > 0) && <div className="source-scan-actions">
           {invalidCandidates.length > 0 && <button type="button" disabled={busy || progress?.running}
             onClick={() => openMarkDialog(invalidCandidates)}>标记无效（{invalidCandidates.length}）</button>}
+          {invalidCandidates.length > 0 && <button type="button" disabled={busy || progress?.running}
+            onClick={() => void sourceChecks.run(invalidCandidates, { kind: "all" }, undefined, { includeInvalid: true })}>仅重测无效</button>}
           {undoTargets.length > 0 && <button type="button" disabled={busy || progress?.running}
             onClick={() => void changeAvailability("undo", undoTargets)}>撤销标记</button>}
         </div>}
@@ -474,8 +510,11 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
           </div>
           <div className="source-detail-check-actions">
             <SourceCheckAction key={selectedPlugin.meta.id} scope={{ kind: "plugin", id: selectedPlugin.meta.id }} plugins={[selectedPlugin]}
-              needsQuery={selectedPlugin.sourceCheck?.needsQuery || (selectedPlugin.methods.includes("search.search")
-                && !["catalog.list", "home.getSections", "feed.list", "live.listChannels", "articles.list"].some(method => selectedPlugin.methods.includes(method)))}
+              showQuery={selectedPlugin.methods.includes("search.search") || !!selectedPlugin.sourceCheck?.needsQuery}
+              savedQuery={selectedPlugin.sourceCheckQuery}
+              onSaveQuery={async nextQuery => {
+                await perform("source.setCheckQuery", { id: selectedPlugin.meta.id, query: nextQuery });
+              }}
               label={selectedPlugin.sourceCheck || selectedPlugin.sourceInvalid ? "复测来源" : "检测来源"}
               disabled={busy || !canCheckSource(selectedPlugin)} ownProgress={pluginProgress}/>
             {selectedPlugin.enabled && selectedPlugin.sourceInvalid && selectedPlugin.sourceCheck?.state === "available" &&
@@ -487,7 +526,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
         </div>
         {!!selectedPlugin.sourceCheck?.evidence?.length && <ul className="source-check-evidence" aria-label="检测证据">
           {selectedPlugin.sourceCheck.evidence.map((item, index) => <li key={index}>
-            <strong>{item.label}</strong><span className="source-check-label" data-state={item.ok ? "available" : "review"}>{item.message}</span>
+            <strong>{item.label}</strong><span className="source-check-label" data-state={item.ok ? "available" : "unavailable"}>{item.message}</span>
           </li>)}
         </ul>}
         {selectedPlugin.sourceCheck?.diagnosis && <PlaybackDiagnosisView

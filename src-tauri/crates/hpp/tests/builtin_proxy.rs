@@ -9,6 +9,8 @@ use std::sync::{
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+static PROXY_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn node(
     origin: std::net::SocketAddr,
     name: &'static str,
@@ -64,6 +66,7 @@ async fn node(
 
 #[tokio::test]
 async fn requests_go_through_meow_and_only_the_selected_plugin_uses_it() {
+    let _serial = PROXY_TEST_SERIAL.lock().await;
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin_addr = origin.local_addr().unwrap();
     let origin_task = tokio::spawn(async move {
@@ -236,7 +239,7 @@ export default hg => ({{
         "id":"fixture.builtin","requestId":"source-slow","query":"slow","timeoutSec":1,
     })).await.unwrap();
     assert_eq!(evidence.try_recv(), Ok("backup"));
-    assert_eq!(checked["check"]["state"], "review");
+    assert_eq!(checked["check"]["state"], "unavailable");
     assert_eq!(checked["check"]["evidence"][0]["label"], "检测超时");
     let plugins = dispatch(&manager, "list".into(), json!({})).await.unwrap();
     let plugin = plugins.as_array().unwrap().iter()
@@ -312,4 +315,174 @@ export default hg => ({{
     close_on_hello.abort();
     tls_primary.abort();
     tls_backup.abort();
+}
+
+#[tokio::test]
+async fn auto_group_wildcards_hedged_dial_and_share_links() {
+    let _serial = PROXY_TEST_SERIAL.lock().await;
+    use base64::{engine::general_purpose, Engine as _};
+
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let origin_task = tokio::spawn(async move {
+        let routes = axum::Router::new().fallback(|| async { "auto-ok" });
+        axum::serve(origin, routes).await.unwrap();
+    });
+
+    // Stalled node accepts TCP and holds the CONNECT handshake open without replying.
+    let stalled_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled_port = stalled_listener.local_addr().unwrap().port();
+    let (stalled_tx, mut stalled_rx) = tokio::sync::mpsc::unbounded_channel();
+    let stalled_task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = stalled_listener.accept().await {
+            let _ = stalled_tx.send(());
+            held.push(socket);
+        }
+    });
+
+    let (connected, mut evidence) = tokio::sync::mpsc::unbounded_channel();
+    let fast_status = Arc::new(AtomicU16::new(200));
+    let (fast_port, fast_task) = node(origin_addr, "fast", connected, fast_status).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+
+    let yaml = format!(
+        "mode: rule\nproxies:\n  - {{ name: Auto-1-Stalled, type: http, server: 127.0.0.1, port: {stalled_port} }}\n  - {{ name: Auto-2-Fast, type: http, server: 127.0.0.1, port: {fast_port} }}\n  - {{ name: Other, type: http, server: 127.0.0.1, port: {fast_port} }}\nproxy-groups:\n  - {{ name: AutoBest, type: auto, proxies: [\"Auto-1-*\", \"Auto-2-*\"], hedge-delay-ms: 150 }}\nrules: [ 'MATCH,AutoBest' ]\n"
+    );
+    let draft = dispatch(
+        &manager,
+        "proxy.prepare".into(),
+        json!({"input":{"kind":"yaml","name":"AutoYAML","yaml":yaml}}),
+    )
+    .await
+    .unwrap();
+    let groups = draft["profile"]["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["name"], "AutoBest");
+    assert_eq!(
+        groups[0]["nodes"],
+        json!(["Auto-1-Stalled", "Auto-2-Fast"]),
+        "wildcard Auto-1-* / Auto-2-* must expand matching proxies in tier order"
+    );
+
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"builtin","policy":"proxy","draftId":draft["draftId"]}),
+    )
+    .await
+    .unwrap();
+
+    // Install a plugin using the saved builtin AutoBest profile so requests share one Engine.
+    let plugin_code = format!(
+        r#"export const meta = {{id:'fixture.auto',name:'AutoFixture',version:'1.0.0',protocol:1,allowInsecureHttp:true}};
+export default hg => ({{
+    media: {{
+        getDetail({{id}}) {{
+            return {{id,title:'AutoFixture',playlists:[{{id:'main',episodes:[{{id:'1',index:1}}]}}]}};
+        }},
+        resolvePlayback() {{
+            return {{streams:[{{url:'http://{origin_addr}/file.mp4',format:'progressive'}}]}};
+        }},
+    }},
+    search: {{
+        async search() {{
+            const r = await hg.http.fetch({{url:'http://{origin_addr}/',cache:{{ttlSec:0}}}});
+            return {{items:[{{id:'result',title:r.data}}]}};
+        }},
+    }},
+}});"#
+    );
+    manager.import_code(plugin_code, None, false).await.unwrap();
+    dispatch(
+        &manager,
+        "proxy.plugin.set".into(),
+        json!({"id":"fixture.auto","mode":"proxy"}),
+    )
+    .await
+    .unwrap();
+
+    // Hedged dial must race Auto-2-Fast after ~150ms instead of waiting 4s on Auto-1-Stalled.
+    let started = std::time::Instant::now();
+    let res = manager
+        .call(
+            "fixture.auto",
+            "search.search",
+            json!({"query":"hedge"}),
+            "req-hedge".into(),
+        )
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(res["items"][0]["title"], "auto-ok");
+    assert!(
+        elapsed < std::time::Duration::from_millis(1500),
+        "hedged dial took too long: {elapsed:?}"
+    );
+    assert!(stalled_rx.try_recv().is_ok());
+    assert_eq!(evidence.try_recv(), Ok("fast"));
+
+    // Hard refusal on Auto-1-Stalled trips the circuit breaker immediately and switches to Auto-2-Fast.
+    stalled_task.abort();
+    let _ = stalled_task.await;
+    while stalled_rx.try_recv().is_ok() {}
+    let res1 = manager
+        .call(
+            "fixture.auto",
+            "search.search",
+            json!({"query":"trip"}),
+            "req-trip".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res1["items"][0]["title"], "auto-ok");
+    assert_eq!(evidence.try_recv(), Ok("fast"));
+
+    // Subsequent request on the same Engine goes straight to Auto-2-Fast via tripped circuit breaker.
+    let res2 = manager
+        .call(
+            "fixture.auto",
+            "search.search",
+            json!({"query":"after-trip"}),
+            "req-after-trip".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res2["items"][0]["title"], "auto-ok");
+    assert_eq!(evidence.try_recv(), Ok("fast"));
+
+    // Pinning Auto-1-Stalled must strictly enforce that node without failing over.
+    let pinned = dispatch(
+        &manager,
+        "proxy.test".into(),
+        json!({
+            "source":"builtin","policy":"proxy","nodes":{"AutoBest":"Auto-1-Stalled"},
+            "target":format!("http://{origin_addr}/pinned")
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pinned["ok"], false);
+    assert!(evidence.try_recv().is_err());
+
+    // Base64 share-link import still builds an adaptive GLOBAL group.
+    let links = "ss://YWVzLTEyOC1nY206cGFzcw==@127.0.0.1:8388#NodeA\nss://YWVzLTI1Ni1nY206c2VjcmV0@127.0.0.1:8389#NodeB\n";
+    let encoded = general_purpose::STANDARD.encode(links);
+    let link_draft = dispatch(
+        &manager,
+        "proxy.prepare".into(),
+        json!({"input":{"kind":"yaml","name":"Links","yaml":encoded}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        link_draft["profile"]["groups"],
+        json!([{"name":"GLOBAL","nodes":["NodeA","NodeB"]}])
+    );
+
+    fast_task.abort();
+    origin_task.abort();
 }

@@ -31,14 +31,15 @@ export function SourceTypeLabel({ type }: { type: SourceType }) {
 }
 
 export const sourceCheckLabels: Record<SourceCheck["state"], string> = {
-  available: "抽查通过",
+  available: "可用",
   review: "待复测",
-  unavailable: "确认失效",
+  unavailable: "无效",
 };
 
 export function SourceCheckLabel({ check }: { check: SourceCheck }) {
+  const latency = check.state === "available" && typeof check.durationMs === "number" ? ` · ${check.durationMs}ms` : "";
   return <span className="source-check-label" data-state={check.state} title={check.reason}>
-    {sourceCheckLabels[check.state]}
+    {sourceCheckLabels[check.state]}{latency}
   </span>;
 }
 

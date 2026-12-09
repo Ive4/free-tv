@@ -5,7 +5,19 @@ import { clearMetadataCache } from './metadataCache';
 import { emptyUpdateState, pendingUpdates, tickPluginUpdates, type UpdateState } from "./updateClient";
 import { usePluginImport } from "./usePluginImport";
 import { librarySyncEvent, syncLibrary, type LibrarySyncUpdate } from "./LibrarySync";
-import { DEFAULT_SOURCE_CHECK_CONCURRENCY, DEFAULT_SOURCE_CHECK_TIMEOUT, MAX_SOURCE_CHECK_CONCURRENCY, MAX_SOURCE_CHECK_TIMEOUT, useSourceChecks } from "./useSourceChecks";
+import {
+  canCheckSource,
+  DEFAULT_SOURCE_CHECK_AUTO_DAYS,
+  DEFAULT_SOURCE_CHECK_CONCURRENCY,
+  DEFAULT_SOURCE_CHECK_QUERY,
+  DEFAULT_SOURCE_CHECK_TIMEOUT,
+  MAX_SOURCE_CHECK_CONCURRENCY,
+  MAX_SOURCE_CHECK_TIMEOUT,
+  readLastAutoSourceCheckAt,
+  SOURCE_CHECK_AUTO_DAYS_OPTIONS,
+  useSourceChecks,
+  writeLastAutoSourceCheckAt,
+} from "./useSourceChecks";
 
 export interface LocalProgress { pluginId: string; mediaId: string; playlistId?: string; episodeId: string; positionSec: number; durationSec?: number; at: number }
 export interface LibraryEntry {
@@ -19,12 +31,12 @@ export interface LibraryEntry {
   trackingPlaylistId?: string;
   trackingUpdate?: { label: string; at: number };
 }
-export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; playbackFallback: boolean; backgroundPlayback: boolean; autoNext: boolean; homeAutoPlay: boolean; sourceCheckConcurrency: number; sourceCheckTimeoutSec: number }
+export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; playbackFallback: boolean; backgroundPlayback: boolean; autoNext: boolean; homeAutoPlay: boolean; sourceCheckConcurrency: number; sourceCheckTimeoutSec: number; sourceCheckAutoDays: number; sourceCheckDefaultQuery: string }
 export type PluginListState =
   | { kind: "loading" }
   | { kind: "ready"; refreshError: string }
   | { kind: "failed"; error: string };
-const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], mature: false, playbackFallback: true, backgroundPlayback: false, autoNext: true, homeAutoPlay: true, sourceCheckConcurrency: DEFAULT_SOURCE_CHECK_CONCURRENCY, sourceCheckTimeoutSec: DEFAULT_SOURCE_CHECK_TIMEOUT };
+const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], mature: false, playbackFallback: true, backgroundPlayback: false, autoNext: true, homeAutoPlay: true, sourceCheckConcurrency: DEFAULT_SOURCE_CHECK_CONCURRENCY, sourceCheckTimeoutSec: DEFAULT_SOURCE_CHECK_TIMEOUT, sourceCheckAutoDays: DEFAULT_SOURCE_CHECK_AUTO_DAYS, sourceCheckDefaultQuery: DEFAULT_SOURCE_CHECK_QUERY };
 function readPreferences(): Preferences {
   try {
     const raw = JSON.parse(localStorage.getItem("hpp.preferences") || "{}"), p = { ...defaults };
@@ -35,6 +47,10 @@ function readPreferences(): Preferences {
       p.sourceCheckConcurrency = raw.sourceCheckConcurrency;
     if (Number.isInteger(raw.sourceCheckTimeoutSec) && raw.sourceCheckTimeoutSec >= 1 && raw.sourceCheckTimeoutSec <= MAX_SOURCE_CHECK_TIMEOUT)
       p.sourceCheckTimeoutSec = raw.sourceCheckTimeoutSec;
+    if (typeof raw.sourceCheckAutoDays === "number" && (SOURCE_CHECK_AUTO_DAYS_OPTIONS as readonly number[]).includes(raw.sourceCheckAutoDays))
+      p.sourceCheckAutoDays = raw.sourceCheckAutoDays;
+    if (typeof raw.sourceCheckDefaultQuery === "string" && raw.sourceCheckDefaultQuery.trim().length > 0 && raw.sourceCheckDefaultQuery.trim().length <= 200)
+      p.sourceCheckDefaultQuery = raw.sourceCheckDefaultQuery.trim();
     p.mature = raw.mature === true; p.playbackFallback = raw.playbackFallback !== false; p.backgroundPlayback = raw.backgroundPlayback === true; p.autoNext = raw.autoNext !== false; p.homeAutoPlay = raw.homeAutoPlay !== false; return p;
   } catch { return defaults; }
 }
@@ -125,7 +141,26 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
   const pluginImport = usePluginImport(publishInstalled);
-  const sourceChecks = useSourceChecks(setPlugins, prefs.sourceCheckConcurrency, prefs.sourceCheckTimeoutSec, reload);
+  const sourceChecks = useSourceChecks(setPlugins, prefs.sourceCheckConcurrency, prefs.sourceCheckTimeoutSec, prefs.sourceCheckDefaultQuery, reload);
+  const autoCheckTriggered = useRef(false);
+  useEffect(() => {
+    if (autoCheckTriggered.current || pluginList.kind !== "ready" || prefs.sourceCheckAutoDays <= 0) return;
+    const candidates = plugins.filter(canCheckSource);
+    if (!candidates.length) return;
+    const lastAt = readLastAutoSourceCheckAt();
+    if (!lastAt) {
+      writeLastAutoSourceCheckAt(Date.now());
+      autoCheckTriggered.current = true;
+      return;
+    }
+    const intervalMs = prefs.sourceCheckAutoDays * 24 * 60 * 60 * 1000;
+    if (Date.now() - lastAt < intervalMs) return;
+    autoCheckTriggered.current = true;
+    const timer = window.setTimeout(() => {
+      void sourceChecks.run(candidates, { kind: "all" }, undefined, { auto: true });
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [pluginList.kind, plugins, prefs.sourceCheckAutoDays, sourceChecks]);
   useEffect(() => {
     void reload(); void refreshLibrary().catch(e => setError(pluginError(e)));
     const changed = () => { clearMetadataCache(); void reload(); void refreshLibrary().catch(e => setError(pluginError(e))); };

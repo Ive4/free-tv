@@ -2413,7 +2413,6 @@ dependencies = [
 [[package]]
 name = "meow-common"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2439,7 +2438,6 @@ dependencies = [
 [[package]]
 name = "meow-config"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2475,9 +2473,10 @@ dependencies = [
 [[package]]
 name = "meow-dns"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "async-trait",
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
  "dashmap",
  "futures",
  "hickory-proto",
@@ -2486,7 +2485,6 @@ dependencies = [
  "lru",
  "maxminddb",
  "meow-common",
- "meow-transport",
  "meow-trie",
  "parking_lot",
  "rand 0.9.5",
@@ -2494,16 +2492,16 @@ dependencies = [
  "serde_json",
  "smallvec",
  "smol_str 0.3.7",
+ "system-configuration-sys",
  "thiserror 2.0.21",
  "tokio",
- "tokio-boring",
  "tracing",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
 name = "meow-proxy"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "aes 0.8.4",
  "async-trait",
@@ -2539,7 +2537,6 @@ dependencies = [
 [[package]]
 name = "meow-rules"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "ipnet",
  "maxminddb",
@@ -2555,7 +2552,6 @@ dependencies = [
 [[package]]
 name = "meow-transport"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "aes-gcm 0.10.3",
  "async-trait",
@@ -2587,12 +2583,10 @@ dependencies = [
 [[package]]
 name = "meow-trie"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 
 [[package]]
 name = "meow-tunnel"
 version = "0.30.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=898daaf6126e31b19cfba7e63245291870e5c2b3#898daaf6126e31b19cfba7e63245291870e5c2b3"
 dependencies = [
  "async-trait",
  "bytes",

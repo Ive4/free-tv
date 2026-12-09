@@ -24,6 +24,14 @@ pub async fn dispatch(
     action: String,
     params: Value,
 ) -> Result<Value> {
+    futures_util::FutureExt::boxed(dispatch_inner(manager, action, params)).await
+}
+
+async fn dispatch_inner(
+    manager: &Arc<PluginManager>,
+    action: String,
+    params: Value,
+) -> Result<Value> {
     let p = &params;
     if let Some(action) = action.strip_prefix("download.") {
         return crate::downloads::Downloads::operation(manager, action, p).await;
@@ -252,14 +260,20 @@ pub async fn dispatch(
                 .await?
         }
         "source.check" => {
-            let query = p.get("query").map(|value| {
+            let query = p.get("query").and_then(|v| (!v.is_null()).then_some(v)).map(|value| {
                 value.as_str().ok_or_else(|| PluginError::invalid("检测片名必须是文本"))
             }).transpose()?;
             let timeout = p.get("timeoutSec").map(|value| {
                 value.as_u64().filter(|seconds| (1..=60).contains(seconds))
                     .ok_or_else(|| PluginError::invalid("检测超时必须为 1 至 60 秒的整数"))
-            }).transpose()?.unwrap_or(3);
+            }).transpose()?.unwrap_or(12);
             json!(manager.check_source(text(p, "id")?, text(p, "requestId")?, query, std::time::Duration::from_secs(timeout)).await?)
+        }
+        "source.setCheckQuery" => {
+            let query = p.get("query").and_then(|v| (!v.is_null()).then_some(v)).map(|value| {
+                value.as_str().ok_or_else(|| PluginError::invalid("检测片名必须是文本"))
+            }).transpose()?;
+            json!(manager.set_source_check_query(text(p, "id")?, query).await?)
         }
         "source.setAvailability" => {
             let mode = serde_json::from_value(p["mode"].clone())

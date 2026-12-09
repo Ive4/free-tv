@@ -64,6 +64,8 @@ struct IndexEntry {
     group_disabled: bool,
     #[serde(default)]
     source_invalid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_check_query: Option<String>,
     source: Option<String>,
     #[serde(default)]
     origin: Option<PluginOrigin>,
@@ -99,6 +101,8 @@ pub struct PluginInfo {
     pub configured_enabled: bool,
     pub group_enabled: bool,
     pub source_invalid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_check_query: Option<String>,
     pub source: Option<String>,
     pub origin: Option<PluginOrigin>,
     pub can_restore: bool,
@@ -341,6 +345,7 @@ impl PluginManager {
                 enabled: configuration.enabled,
                 group_disabled: configuration.group_disabled,
                 source_invalid: configuration.source_invalid,
+                source_check_query: configuration.source_check_query,
                 settings: configuration.settings,
                 endpoint: configuration.endpoint,
                 proxy_mode: configuration.proxy_mode,
@@ -657,6 +662,7 @@ impl PluginManager {
             configured_enabled: p.entry.enabled,
             group_enabled: !p.entry.group_disabled,
             source_invalid: p.entry.source_invalid,
+            source_check_query: p.entry.source_check_query.clone(),
             source: p.entry.source.clone(),
             origin: p.entry.origin.clone(),
             can_restore: false,
@@ -816,6 +822,7 @@ impl PluginManager {
         let mut endpoint = Value::Null;
         let mut was_enabled = true;
         let mut source_invalid = false;
+        let mut source_check_query = None;
         let mut proxy_mode = crate::proxy::PluginMode::Default;
         let mut previous = None;
         if let Some(p) = &existing {
@@ -832,6 +839,7 @@ impl PluginManager {
             endpoint = p.entry.endpoint.clone();
             was_enabled = p.entry.enabled;
             source_invalid = p.entry.source_invalid;
+            source_check_query = p.entry.source_check_query.clone();
             proxy_mode = p.entry.proxy_mode;
             if !restoring && p.entry.usable {
                 previous = Some(distribution::Snapshot {
@@ -878,6 +886,7 @@ impl PluginManager {
             enabled: enabled.unwrap_or(was_enabled),
             group_disabled: false,
             source_invalid,
+            source_check_query,
             source,
             origin,
             usable: false,

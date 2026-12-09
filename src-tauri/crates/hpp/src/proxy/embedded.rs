@@ -1,13 +1,18 @@
 use super::{Builtin, ConnectAction};
 use base64::{engine::general_purpose, Engine as _};
 use futures_util::{stream::FuturesUnordered, StreamExt};
-use meow_common::{AdapterType, MeowError, Metadata, ProxyAdapter, ProxyConn};
+use meow_common::{AdapterType, HealthCheckSpec, MeowError, Metadata, ProxyAdapter, ProxyConn};
 use meow_config::{
     proxy_provider::ProxyProvider,
     raw::{RawConfig, RawGeoDataConfig},
     Config,
 };
-use meow_proxy::SelectorGroup;
+use meow_proxy::{
+    group::quality::{
+        is_exempt_member, FailureKind, MemberQualityStore, ObservedConn,
+    },
+    AutoGroup, AutoGroupOptions,
+};
 use meow_tunnel::{tunnel::RouteTable, Tunnel};
 use std::{
     borrow::Cow,
@@ -15,7 +20,7 @@ use std::{
     error::Error,
     io,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Once},
     time::Duration,
 };
 use tokio::time::Instant;
@@ -107,7 +112,11 @@ async fn install_link_group(
     }
     config.proxies.insert(
         LINK_GROUP.into(),
-        Arc::new(SelectorGroup::new(LINK_GROUP, nodes)),
+        Arc::new(AutoGroup::new(
+            LINK_GROUP,
+            nodes,
+            AutoGroupOptions::default(),
+        )),
     );
     Ok(())
 }
@@ -122,13 +131,21 @@ struct Choices {
 
 struct Candidate {
     adapter: Arc<dyn ProxyAdapter>,
+    last_delay: u16,
     members: Vec<(String, String)>,
+    observers: Vec<(Arc<MemberQualityStore>, String)>,
+    hedge: Option<(Arc<MemberQualityStore>, String, Option<u64>)>,
 }
+
+type HedgeOptions = BTreeMap<String, (bool, Option<u64>)>;
 
 pub(super) struct Engine {
     tunnel: Tunnel,
     dns: bool,
     pub(super) groups: Vec<serde_json::Value>,
+    health_checks: Vec<HealthCheckSpec>,
+    health_started: Once,
+    hedge_options: HedgeOptions,
     ingress: tokio::sync::OnceCell<Arc<super::ingress::Ingress>>,
     choices: Arc<Mutex<Choices>>,
 }
@@ -163,10 +180,104 @@ impl Dial {
             *state = DialState::Started;
             index
         };
-        let mut last = MeowError::NoProxyAvailable;
+        if start == 0 && self.candidates.len() >= 2 {
+            if let Some((store, member, override_ms)) = self.candidates[0].hedge.clone() {
+                if !rejected(self.candidates[0].adapter.as_ref())
+                    && !rejected(self.candidates[1].adapter.as_ref())
+                {
+                    return self.connect_hedged(store, member, override_ms).await;
+                }
+            }
+        }
+        self.connect_sequential(start, None).await
+    }
+
+    async fn connect_hedged(
+        &self,
+        store: Arc<MemberQualityStore>,
+        member: String,
+        override_ms: Option<u64>,
+    ) -> Result<Box<dyn ProxyConn>, MeowError> {
+        let delay = store.hedge_delay(&member, override_ms, self.candidates[0].last_delay);
+        let deadline_0 = self.deadline - Duration::from_secs(4);
+        let started = Instant::now();
+        let mut fut0 = Box::pin(self.dial_candidate(0, deadline_0));
+        let sleep = tokio::time::sleep(delay);
+        tokio::pin!(sleep);
+
+        let (next_idx, last) = tokio::select! {
+            res0 = &mut fut0 => match res0 {
+                Ok(conn) => return Ok(self.finish_connect(0, conn)),
+                Err(err) if retryable(&err) => {
+                    self.fail_candidate(0, &err);
+                    (1, Some(err))
+                }
+                Err(err) => {
+                    self.fail_candidate(0, &err);
+                    *self.state.lock().unwrap() = DialState::Failed;
+                    return Err(err);
+                }
+            },
+            () = &mut sleep => {
+                let mut fut1 = Box::pin(self.dial_candidate(1, self.deadline));
+                tokio::select! {
+                    res0 = &mut fut0 => match res0 {
+                        Ok(conn) => return Ok(self.finish_connect(0, conn)),
+                        Err(err0) => {
+                            self.fail_candidate(0, &err0);
+                            if !retryable(&err0) {
+                                *self.state.lock().unwrap() = DialState::Failed;
+                                return Err(err0);
+                            }
+                            match fut1.await {
+                                Ok(conn) => return Ok(self.finish_connect(1, conn)),
+                                Err(err1) => {
+                                    self.fail_candidate(1, &err1);
+                                    if !retryable(&err1) {
+                                        *self.state.lock().unwrap() = DialState::Failed;
+                                        return Err(err1);
+                                    }
+                                    (2, Some(err1))
+                                }
+                            }
+                        }
+                    },
+                    res1 = &mut fut1 => match res1 {
+                        Ok(conn) => {
+                            if !is_exempt_adapter(self.candidates[0].adapter.as_ref()) {
+                                store.record_slow_hedge_loss(&member, started.elapsed());
+                            }
+                            return Ok(self.finish_connect(1, conn));
+                        }
+                        Err(err1) => {
+                            self.fail_candidate(1, &err1);
+                            match fut0.await {
+                                Ok(conn) => return Ok(self.finish_connect(0, conn)),
+                                Err(err0) => {
+                                    self.fail_candidate(0, &err0);
+                                    if !retryable(&err0) {
+                                        *self.state.lock().unwrap() = DialState::Failed;
+                                        return Err(err0);
+                                    }
+                                    (2, Some(if retryable(&err1) { err0 } else { err1 }))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        self.connect_sequential(next_idx, last).await
+    }
+
+    async fn connect_sequential(
+        &self,
+        start: usize,
+        mut last: Option<MeowError>,
+    ) -> Result<Box<dyn ProxyConn>, MeowError> {
         for (index, candidate) in self.candidates.iter().enumerate().skip(start) {
-            let adapter = &candidate.adapter;
-            if rejected(adapter.as_ref()) {
+            if rejected(candidate.adapter.as_ref()) {
                 return Err(MeowError::Proxy(
                     "destination rejected by the selected group".into(),
                 ));
@@ -176,24 +287,54 @@ impl Dial {
             } else {
                 self.deadline
             };
-            let dial = self.dial_addresses(adapter.as_ref());
-            match tokio::time::timeout_at(deadline, dial)
-                .await
-                .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into()))
-            {
-                Ok(conn) => {
-                    *self.state.lock().unwrap() = DialState::Tunneled(index);
-                    return Ok(conn);
-                }
+            match self.dial_candidate(index, deadline).await {
+                Ok(conn) => return Ok(self.finish_connect(index, conn)),
                 Err(error) if retryable(&error) => {
-                    self.record(&candidate.members, false);
-                    last = error;
+                    self.fail_candidate(index, &error);
+                    last = Some(error);
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    self.fail_candidate(index, &error);
+                    return Err(error);
+                }
             }
         }
         *self.state.lock().unwrap() = DialState::Failed;
-        Err(last)
+        Err(last.unwrap_or(MeowError::NoProxyAvailable))
+    }
+
+    async fn dial_candidate(
+        &self,
+        index: usize,
+        deadline: Instant,
+    ) -> Result<Box<dyn ProxyConn>, MeowError> {
+        let adapter = &self.candidates[index].adapter;
+        let dial = self.dial_addresses(adapter.as_ref());
+        tokio::time::timeout_at(deadline, dial)
+            .await
+            .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into()))
+    }
+
+    fn finish_connect(&self, index: usize, mut conn: Box<dyn ProxyConn>) -> Box<dyn ProxyConn> {
+        let candidate = &self.candidates[index];
+        if !is_exempt_adapter(candidate.adapter.as_ref()) {
+            for (store, member) in &candidate.observers {
+                store.record_dial_success(member);
+                conn = ObservedConn::wrap(conn, store.clone(), member.as_str().into());
+            }
+        }
+        *self.state.lock().unwrap() = DialState::Tunneled(index);
+        conn
+    }
+
+    fn fail_candidate(&self, index: usize, error: &MeowError) {
+        let candidate = &self.candidates[index];
+        self.record(&candidate.members, false);
+        if !is_exempt_adapter(candidate.adapter.as_ref()) {
+            for (store, member) in &candidate.observers {
+                store.record_dial_failure(member, error);
+            }
+        }
     }
 
     pub(super) fn connect_action(&self, error: &reqwest::Error) -> ConnectAction {
@@ -204,7 +345,13 @@ impl Dial {
         match *state {
             DialState::Failed => ConnectAction::SwitchRoute,
             DialState::Tunneled(index) if error.is_timeout() || peer_closed(error) => {
-                self.record(&self.candidates[index].members, false);
+                let candidate = &self.candidates[index];
+                self.record(&candidate.members, false);
+                if error.is_timeout() && !is_exempt_adapter(candidate.adapter.as_ref()) {
+                    for (store, member) in &candidate.observers {
+                        store.record_soft_fault(member, FailureKind::TtfbStall);
+                    }
+                }
                 let next = index + 1;
                 if next < self.candidates.len() && Instant::now() < self.deadline {
                     *state = DialState::Ready(next);
@@ -231,6 +378,7 @@ impl Dial {
                 AdapterType::Selector
                     | AdapterType::Fallback
                     | AdapterType::UrlTest
+                    | AdapterType::Auto
                     | AdapterType::LoadBalance
                     | AdapterType::Relay
             )
@@ -337,6 +485,18 @@ fn retryable(error: &MeowError) -> bool {
     }
 }
 
+fn is_exempt_adapter(adapter: &dyn ProxyAdapter) -> bool {
+    matches!(
+        adapter.adapter_type(),
+        AdapterType::Direct
+            | AdapterType::Compatible
+            | AdapterType::Reject
+            | AdapterType::RejectDrop
+            | AdapterType::Pass
+            | AdapterType::PassRule
+    )
+}
+
 fn rejected(adapter: &dyn ProxyAdapter) -> bool {
     matches!(adapter.name(), "REJECT" | "REJECT-DROP")
 }
@@ -348,55 +508,182 @@ fn selectable(adapter: &dyn ProxyAdapter) -> bool {
             AdapterType::Selector
                 | AdapterType::Fallback
                 | AdapterType::UrlTest
+                | AdapterType::Auto
                 | AdapterType::LoadBalance
         )
 }
 
+struct CandidateContext<'a> {
+    table: &'a RouteTable,
+    metadata: &'a Metadata,
+    pins: &'a BTreeMap<String, String>,
+    choices: &'a Choices,
+    hedge_options: &'a HedgeOptions,
+    max_candidates: usize,
+    path: Vec<(String, String)>,
+    observers: Vec<(Arc<MemberQualityStore>, String)>,
+    hedge: Option<(Arc<MemberQualityStore>, String, Option<u64>)>,
+}
+
 fn collect_candidates(
     adapter: Arc<dyn ProxyAdapter>,
-    table: &RouteTable,
-    pins: &BTreeMap<String, String>,
-    choices: &Choices,
-    path: &mut Vec<(String, String)>,
+    ctx: &mut CandidateContext<'_>,
     candidates: &mut Vec<Candidate>,
 ) {
     if !selectable(adapter.as_ref()) {
+        let last_delay = ctx
+            .table
+            .proxies
+            .get(adapter.name())
+            .map_or(0, |p| p.last_delay());
         candidates.push(Candidate {
             adapter,
-            members: path.clone(),
+            last_delay,
+            members: ctx.path.clone(),
+            observers: ctx.observers.clone(),
+            hedge: ctx.hedge.clone(),
         });
         return;
     }
     let group = adapter.name();
-    let Some(mut names) = table.proxies.get(group).and_then(|group| group.members()) else {
+    let Some(group_proxy) = ctx.table.proxies.get(group).cloned() else {
         return;
     };
-    if let Some(pinned) = pins.get(group) {
+    group_proxy.record_use(ctx.metadata);
+    let Some(mut names) = group_proxy.members() else {
+        return;
+    };
+    let mut group_quality: Option<Arc<MemberQualityStore>> = None;
+    let mut group_hedge: Option<(bool, Option<u64>)> = None;
+
+    if let Some(pinned) = ctx.pins.get(group) {
         names.retain(|name| name == pinned);
     } else if adapter.adapter_type() == AdapterType::LoadBalance {
         candidates.push(Candidate {
             adapter,
-            members: path.clone(),
+            last_delay: group_proxy.last_delay(),
+            members: ctx.path.clone(),
+            observers: ctx.observers.clone(),
+            hedge: ctx.hedge.clone(),
         });
         return;
-    } else {
-        let preferred = choices.winners.get(group).map(|(node, _)| node.as_str());
-        names.sort_by_key(|node| {
-            let failed = choices
-                .failed
-                .get(&(group.to_owned(), node.clone()))
-                .is_some_and(|(_, retry_after)| *retry_after > Instant::now());
-            (failed, preferred.is_some_and(|selected| selected != node))
+    } else if let Some(auto_group) = group_proxy
+        .as_any()
+        .and_then(|any| any.downcast_ref::<AutoGroup>())
+    {
+        ctx.max_candidates = ctx.max_candidates.max(3);
+        let now = Instant::now();
+        let std_now = std::time::Instant::now();
+        let primary = auto_group.unwrap_proxy(ctx.metadata, false);
+        let primary_name = primary.as_ref().map(|p| p.name().to_owned());
+        let store = Arc::clone(auto_group.quality_store());
+        let preferred = ctx
+            .choices
+            .winners
+            .get(group)
+            .map(|(node, _)| node.as_str());
+        names.sort_by(|a, b| {
+            let rank = |node: &String| {
+                let failed = ctx
+                    .choices
+                    .failed
+                    .get(&(group.to_owned(), node.clone()))
+                    .is_some_and(|(_, retry_after)| *retry_after > now);
+                let member = ctx.table.proxies.get(node.as_str());
+                let unavailable = member.is_none_or(|m| !m.alive())
+                    || (!member.is_some_and(is_exempt_member)
+                        && !store.is_available_at(node, std_now));
+                let not_primary = primary_name.as_deref().is_some_and(|p| p != node);
+                let cost = member
+                    .and_then(|m| store.effective_cost_ms_at(node, m.last_delay(), std_now))
+                    .unwrap_or(f64::INFINITY);
+                let not_winner = preferred.is_some_and(|selected| selected != node);
+                (failed, unavailable, not_primary, cost, not_winner)
+            };
+            let ra = rank(a);
+            let rb = rank(b);
+            (ra.0, ra.1, ra.2)
+                .cmp(&(rb.0, rb.1, rb.2))
+                .then_with(|| ra.3.total_cmp(&rb.3))
+                .then_with(|| ra.4.cmp(&rb.4))
         });
+        group_hedge = ctx.hedge_options.get(group).copied().or(Some((true, None)));
+        group_quality = Some(store);
+    } else {
+        let now = Instant::now();
+        let preferred = ctx
+            .choices
+            .winners
+            .get(group)
+            .map(|(node, _)| node.as_str());
+        let current = group_proxy.current();
+        if adapter.adapter_type() == AdapterType::UrlTest {
+            let current_probed = current
+                .as_deref()
+                .and_then(|name| ctx.table.proxies.get(name))
+                .is_some_and(|m| m.last_delay() > 0);
+            names.sort_by_key(|node| {
+                let failed = ctx
+                    .choices
+                    .failed
+                    .get(&(group.to_owned(), node.clone()))
+                    .is_some_and(|(_, retry_after)| *retry_after > now);
+                let member = ctx.table.proxies.get(node.as_str());
+                let dead = member.is_none_or(|m| !m.alive());
+                let target = if current_probed {
+                    current.as_deref()
+                } else {
+                    preferred.or(current.as_deref())
+                };
+                let not_preferred = target.is_some_and(|selected| selected != node);
+                let delay = member
+                    .map(|m| m.last_delay())
+                    .filter(|&d| d > 0)
+                    .unwrap_or(u16::MAX);
+                (failed, dead, not_preferred, delay)
+            });
+        } else {
+            names.sort_by_key(|node| {
+                let failed = ctx
+                    .choices
+                    .failed
+                    .get(&(group.to_owned(), node.clone()))
+                    .is_some_and(|(_, retry_after)| *retry_after > now);
+                let target = preferred.or_else(|| {
+                    (adapter.adapter_type() == AdapterType::Fallback)
+                        .then_some(current.as_deref())
+                        .flatten()
+                });
+                (failed, target.is_some_and(|selected| selected != node))
+            });
+        }
     }
     for name in names {
-        if candidates.len() == 2 || path.iter().any(|(group, _)| group == &name) {
+        if candidates.len() >= ctx.max_candidates
+            || ctx.path.iter().any(|(parent, _)| parent == &name)
+        {
             break;
         }
-        if let Some(member) = table.proxies.get(name.as_str()) {
-            path.push((group.to_owned(), name));
-            collect_candidates(member.clone(), table, pins, choices, path, candidates);
-            path.pop();
+        if let Some(member) = ctx.table.proxies.get(name.as_str()) {
+            ctx.path.push((group.to_owned(), name.clone()));
+            let pushed_observer = if let Some(ref store) = group_quality {
+                ctx.observers.push((Arc::clone(store), name.clone()));
+                true
+            } else {
+                false
+            };
+            let prev_hedge = ctx.hedge.take();
+            if let (Some(ref store), Some((true, override_ms))) = (&group_quality, group_hedge) {
+                ctx.hedge = Some((Arc::clone(store), name, override_ms));
+            } else {
+                ctx.hedge = prev_hedge.clone();
+            }
+            collect_candidates(member.clone(), ctx, candidates);
+            ctx.hedge = prev_hedge;
+            if pushed_observer {
+                ctx.observers.pop();
+            }
+            ctx.path.pop();
         }
     }
 }
@@ -434,7 +721,16 @@ impl Engine {
         self.choices.lock().unwrap().revision
     }
 
-    pub(super) async fn build(profile: &Builtin) -> Result<Self, String> {
+    pub(super) fn start_health_checks(&self) {
+        if self.health_checks.is_empty() {
+            return;
+        }
+        self.health_started.call_once(|| {
+            self.tunnel.reconcile_health_checks(&self.health_checks);
+        });
+    }
+
+    pub(super) async fn build(profile: &Builtin) -> Result<Box<Self>, String> {
         #[cfg(target_env = "ohos")]
         {
             static INIT: std::sync::Once = std::sync::Once::new();
@@ -527,7 +823,7 @@ impl Engine {
                 return Err("内置代理的 ECH 节点需要在 YAML 中提供 ECH 配置".into());
             }
         }
-        let mut config = meow_config::build_config(raw, None)
+        let mut config = futures_util::FutureExt::boxed(meow_config::build_config(raw, None))
             .await
             .map_err(|_| "配置包含不支持的节点或规则，请检查配置")?;
         // Meow can build an inactive GeoSite rule or DNS filter when a download fails.
@@ -536,10 +832,55 @@ impl Engine {
         {
             return Err("未能下载配置所需的地理规则库，请检查网络后重试".into());
         }
+        let has_share_links = share_links.is_some();
         if let Some((links, count)) = share_links {
             install_link_group(&mut config, &links, count).await?;
             groups.push(LINK_GROUP.into());
         }
+        let mut hedge_options = HedgeOptions::new();
+        let mut health_checks = if has_share_links {
+            hedge_options.insert(LINK_GROUP.into(), (true, None));
+            vec![HealthCheckSpec {
+                group_name: LINK_GROUP.into(),
+                url: "https://www.gstatic.com/generate_204".into(),
+                interval_secs: 180,
+                timeout_ms: meow_common::health_check::DEFAULT_DELAY_TEST_TIMEOUT_MS,
+                lazy: true,
+            }]
+        } else {
+            let raw_groups = config.raw.proxy_groups.as_deref().unwrap_or(&[]);
+            for g in raw_groups {
+                match g.group_type.as_str() {
+                    "auto" => {
+                        hedge_options.insert(
+                            g.name.clone(),
+                            (g.hedge_dial.unwrap_or(true), g.hedge_delay_ms),
+                        );
+                    }
+                    "url-test" | "fallback" => {
+                        hedge_options.insert(
+                            g.name.clone(),
+                            (g.hedge_dial.unwrap_or(false), g.hedge_delay_ms),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            let mut specs = meow_config::extract_health_check_specs(
+                raw_groups,
+                config.raw.default_delay_timeout(),
+            );
+            for spec in &mut specs {
+                if let Some(raw_group) = raw_groups.iter().rev().find(|g| g.name == spec.group_name)
+                {
+                    if raw_group.lazy.is_none() {
+                        spec.lazy = true;
+                    }
+                }
+            }
+            specs
+        };
+        health_checks.retain(|spec| config.proxies.contains_key(spec.group_name.as_str()));
         let groups = groups
             .into_iter()
             .filter_map(|name| {
@@ -552,6 +893,7 @@ impl Engine {
             })
             .collect();
         let tunnel = Tunnel::new(config.dns.resolver.clone());
+        tunnel.set_dialer_registry(config.provider_dialer_registry);
         tunnel.set_mode(config.general.mode);
         tunnel.set_resolver(config.dns.resolver, dns_enabled);
         tunnel.set_dns_outbound_cell(config.provider_dns_cell);
@@ -561,13 +903,16 @@ impl Engine {
             config.sub_rules,
             config.dialer_registry,
         );
-        Ok(Self {
+        Ok(Box::new(Self {
             tunnel,
             dns: dns_enabled,
             groups,
+            health_checks,
+            health_started: Once::new(),
+            hedge_options,
             ingress: Default::default(),
             choices: Default::default(),
-        })
+        }))
     }
 
     pub(super) async fn resolve(
@@ -644,15 +989,19 @@ impl Engine {
         let (sequence, candidates) = {
             let mut choices = self.choices.lock().unwrap();
             choices.sequence = choices.sequence.wrapping_add(1);
-            let mut candidates = Vec::with_capacity(2);
-            collect_candidates(
-                selected.adapter,
-                &selected.route,
-                &profile.nodes,
-                &choices,
-                &mut Vec::new(),
-                &mut candidates,
-            );
+            let mut candidates = Vec::with_capacity(3);
+            let mut ctx = CandidateContext {
+                table: &selected.route,
+                metadata: &metadata,
+                pins: &profile.nodes,
+                choices: &choices,
+                hedge_options: &self.hedge_options,
+                max_candidates: 2,
+                path: Vec::new(),
+                observers: Vec::new(),
+                hedge: None,
+            };
+            collect_candidates(selected.adapter, &mut ctx, &mut candidates);
             (choices.sequence, candidates)
         };
         if candidates

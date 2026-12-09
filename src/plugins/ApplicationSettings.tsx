@@ -15,7 +15,7 @@ import { BrowseFrame, Notice } from "./BrowsePages";
 import { pluginError } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import { pendingUpdates, type UpdatePolicy } from "./updateClient";
-import { MAX_SOURCE_CHECK_CONCURRENCY, MAX_SOURCE_CHECK_TIMEOUT } from "./useSourceChecks";
+import { DEFAULT_SOURCE_CHECK_QUERY, MAX_SOURCE_CHECK_CONCURRENCY, MAX_SOURCE_CHECK_TIMEOUT, SOURCE_CHECK_AUTO_DAYS_OPTIONS } from "./useSourceChecks";
 import { Setting } from "./Setting";
 import "./cinema-management.css";
 export default function ApplicationSettings({ onBack, managePlugins, setDesktopTvMode, changingTvMode }: {
@@ -95,6 +95,24 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
             onChange={event => host.setPrefs({ sourceCheckTimeoutSec: Number(event.target.value) })}>
             {Array.from({ length: MAX_SOURCE_CHECK_TIMEOUT }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1} 秒</option>)}
           </select>
+        </Setting>
+        <Setting icon={<IRefresh size={16}/>} title="自动检测周期" description="到期自动检测片源并同步无效与恢复状态。">
+          <select className="settings-select" aria-label="自动检测周期" value={host.prefs.sourceCheckAutoDays}
+            onChange={event => host.setPrefs({ sourceCheckAutoDays: Number(event.target.value) })}>
+            {SOURCE_CHECK_AUTO_DAYS_OPTIONS.map(days => (
+              <option key={days} value={days}>{days === 0 ? "关闭" : `每 ${days} 天`}</option>
+            ))}
+          </select>
+        </Setting>
+        <Setting icon={<ISource size={16}/>} title="默认搜索测试词" description="逗号分隔，依次回退。单插件可单独覆盖。">
+          <input className="settings-select" type="text" aria-label="默认搜索测试词" maxLength={200}
+            value={host.prefs.sourceCheckDefaultQuery}
+            placeholder={DEFAULT_SOURCE_CHECK_QUERY}
+            onChange={event => host.setPrefs({ sourceCheckDefaultQuery: event.target.value })}
+            onBlur={event => {
+              const trimmed = event.target.value.trim();
+              if (!trimmed) host.setPrefs({ sourceCheckDefaultQuery: DEFAULT_SOURCE_CHECK_QUERY });
+            }}/>
         </Setting>
         <Setting icon={<IRefresh size={16}/>} title="启动时自动检查插件更新" description="同一地址的自动检查至少间隔 24 小时"><Toggle label="启动时自动检查插件更新" on={host.updates.policy.checkOnStartup} disabled={clearing} onChange={checkOnStartup=>void updatePolicy({checkOnStartup})}/></Setting>
         <Setting icon={<IDownload size={16}/>} title="自动安装插件更新" description="在当前播放结束后安装更高版本"><Toggle label="自动安装插件更新" on={host.updates.policy.autoInstall} disabled={clearing} onChange={autoInstall=>void updatePolicy({autoInstall})}/></Setting>

@@ -131,7 +131,7 @@ async fn dash_diagnosis_checks_media_after_the_manifest() {
         .replace(r#"format:"progressive""#, r#"format:"dash""#);
     manager.import_code(code, None, false).await.unwrap();
     let result = check(&manager, "dash-diagnosis").await;
-    assert_eq!(result["check"]["state"], "review");
+    assert_eq!(result["check"]["state"], "unavailable");
     assert_eq!(result["check"]["diagnosis"]["steps"][2], json!({"stage":"media","status":"failed","message":"请求返回 HTTP 403"}));
     server.abort();
 }
@@ -152,7 +152,9 @@ async fn source_detection_timeout_is_configurable_and_requests_review() {
     let short = dispatch(&manager, "source.check".into(), json!({
         "id": "fixture.slow", "requestId": "timeout-one", "timeoutSec": 1,
     })).await.unwrap();
-    assert_eq!(short["check"]["state"], "review");
+    assert_eq!(short["check"]["state"], "unavailable");
+    assert_eq!(short["check"]["networkError"], true);
+    assert!(short["check"]["durationMs"].as_u64().is_some());
     assert_eq!(short["check"]["evidence"][0]["label"], "检测超时");
     let invalid = dispatch(&manager, "source.check".into(), json!({
         "id": "fixture.slow", "requestId": "timeout-invalid", "timeoutSec": 0,
@@ -230,16 +232,16 @@ async fn checks_require_real_content_and_retain_only_current_results_across_rest
     let movie = r#"return {items:[{id:"one", title:"影片", type:"movie"}]};"#;
     let cases = [
         ("gone", changed, "unavailable"),
-        ("empty", "return {items:[]};", "review"),
+        ("empty", "return {items:[]};", "unavailable"),
         (
             "timeout",
             r#"throw new hg.PluginError("TIMEOUT", "接口超时");"#,
-            "review",
+            "unavailable",
         ),
         (
             "login",
             r#"throw new hg.PluginError("AUTH_REQUIRED", "需要登录");"#,
-            "review",
+            "unavailable",
         ),
     ];
     for (id, listing, state) in cases {
@@ -343,9 +345,9 @@ export default () => ({{
         )
     };
     let blank = check("").await.unwrap();
-    assert_eq!(blank["check"]["state"], "review");
+    assert_eq!(blank["check"]["state"], "unavailable");
     assert_eq!(blank["check"]["needsQuery"], true);
-    assert_eq!(check("missing").await.unwrap()["check"]["state"], "review");
+    assert_eq!(check("missing").await.unwrap()["check"]["state"], "unavailable");
     let failed = check("fixture").await.unwrap();
     assert_eq!(failed["check"]["state"], "unavailable");
     assert!(failed["check"]["reason"].as_str().unwrap().contains("410"));
@@ -431,5 +433,102 @@ async fn tvbox_probe_marks_http_gone_and_recovers_the_same_source() {
     apply("restore").await.unwrap();
     let list = dispatch(&manager, "list".into(), json!({})).await.unwrap();
     assert_eq!(list[0]["sourceInvalid"], false);
+    server.abort();
+}
+
+#[tokio::test]
+async fn probe_falls_back_from_range_rejection_and_accepts_disguised_ts() {
+    let mut disguised = b"\x89PNG\r\n\x1a\nfakeheader000000".to_vec();
+    let ts_offset = disguised.len();
+    disguised.resize(ts_offset + 188 * 3, 0);
+    disguised[ts_offset] = 0x47;
+    disguised[ts_offset + 188] = 0x47;
+    disguised[ts_offset + 376] = 0x47;
+    let payload = Arc::new(disguised);
+    let router = Router::new().route(
+        "/segment.png",
+        get({
+            let payload = payload.clone();
+            move |headers: axum::http::HeaderMap| {
+                let payload = payload.clone();
+                async move {
+                    if headers.contains_key(header::RANGE) {
+                        return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+                    }
+                    ([(header::CONTENT_TYPE, "image/png")], payload.as_slice().to_vec()).into_response()
+                }
+            }
+        }),
+    );
+    let (origin, server) = serve(router).await;
+    let directory = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(directory.path().into(), Some(false)).unwrap());
+    let code = source("disguised", r#"return {items:[{id:"one",title:"影片",type:"movie"}]};"#)
+        .replace("https://media.example/item.mp4", &format!("{origin}/segment.png"));
+    manager.import_code(code, None, false).await.unwrap();
+    let checked = check(&manager, "disguised").await;
+    assert_eq!(checked["check"]["state"], "available");
+    assert!(checked["check"]["durationMs"].as_u64().is_some());
+    server.abort();
+}
+
+#[tokio::test]
+async fn saved_check_query_and_multi_query_fallback() {
+    let (origin, server) = serve(Router::new().route("/clip.mp4", get(mp4_prefix))).await;
+    let directory = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(directory.path().into(), Some(false)).unwrap());
+    let code = format!(
+        r#"export const meta = {{id:"fixture.query",name:"Query fixture",version:"1.0.0",protocol:1,allowInsecureHttp:true}};
+export default () => ({{
+    search: {{search({{query}}) {{
+        return {{items: (query === "saved-hit" || query === "a") ? [{{id:"one",title:"Hit"}}] : []}};
+    }}}},
+    media: {{
+        getDetail({{id}}) {{ return {{id,title:id,playlists:[{{id:"main",episodes:[{{id:"ep",index:1}}]}}]}}; }},
+        resolvePlayback() {{ return {{streams:[{{url:"{origin}/clip.mp4",format:"progressive"}}]}}; }},
+    }},
+}});"#
+    );
+    manager.import_code(code, None, false).await.unwrap();
+    // Default fallback ["的", "a"] hits on the second query.
+    let default_checked = check(&manager, "query").await;
+    assert_eq!(default_checked["check"]["state"], "available");
+
+    // Save custom query on plugin.
+    let saved = dispatch(
+        &manager,
+        "source.setCheckQuery".into(),
+        json!({"id":"fixture.query","query":"saved-hit"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved, "saved-hit");
+
+    // One-off query overrides without changing saved query.
+    let one_off = dispatch(
+        &manager,
+        "source.check".into(),
+        json!({"id":"fixture.query","requestId":"one-off","query":"miss"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(one_off["check"]["state"], "unavailable");
+
+    // Persists across restart and is used when query is omitted.
+    drop(manager);
+    let reopened = Arc::new(PluginManager::with_mode(directory.path().into(), Some(false)).unwrap());
+    let list = dispatch(&reopened, "list".into(), json!({})).await.unwrap();
+    assert_eq!(list[0]["sourceCheckQuery"], "saved-hit");
+    assert_eq!(check(&reopened, "query").await["check"]["state"], "available");
+
+    // Clearing custom query reverts to default fallback.
+    let cleared = dispatch(
+        &reopened,
+        "source.setCheckQuery".into(),
+        json!({"id":"fixture.query","query":""}),
+    )
+    .await
+    .unwrap();
+    assert!(cleared.is_null());
     server.abort();
 }
