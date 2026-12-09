@@ -11,6 +11,10 @@ napi_value OpenSpeechModel(napi_env env, napi_callback_info info);
 napi_value OpenSpeechStream(napi_env env, napi_callback_info info);
 
 namespace {
+constexpr size_t MaxRequestBytes = 96 * 1024;
+// JSON can escape each byte of a 2 MiB proxy file as a six-byte sequence.
+constexpr size_t MaxProxyImportBytes = MaxRequestBytes + 6 * 2 * 1024 * 1024;
+
 struct Command {
     napi_async_work work{};
     napi_deferred receiver{};
@@ -37,12 +41,13 @@ void Complete(napi_env env, napi_status status, void *data) {
     napi_delete_async_work(env, command->work);
 }
 
+template <size_t MaxBytes>
 napi_value Execute(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1];
     size_t size;
     if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 1 ||
-        napi_get_value_string_utf8(env, args[0], nullptr, 0, &size) != napi_ok || size > 96 * 1024) {
+        napi_get_value_string_utf8(env, args[0], nullptr, 0, &size) != napi_ok || size > MaxBytes) {
         napi_throw_type_error(env, nullptr, "鸿蒙遥控请求格式无效。");
         return nullptr;
     }
@@ -66,7 +71,8 @@ napi_value Execute(napi_env env, napi_callback_info info) {
 
 napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor properties[] = {
-        {"execute", nullptr, Execute, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"execute", nullptr, Execute<MaxRequestBytes>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"prepareProxyImport", nullptr, Execute<MaxProxyImportBytes>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"openSpeechModel", nullptr, OpenSpeechModel, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"openSpeechStream", nullptr, OpenSpeechStream, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"transcribe", nullptr, Transcribe, nullptr, nullptr, nullptr, napi_default, nullptr},

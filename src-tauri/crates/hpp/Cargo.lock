@@ -1697,6 +1697,7 @@ dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
  "argon2",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "cbc",

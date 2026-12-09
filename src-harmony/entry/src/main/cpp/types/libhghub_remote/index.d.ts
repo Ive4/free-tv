@@ -1,6 +1,7 @@
 import { resourceManager } from '@kit.LocalizationKit';
 
 export const execute: (request: string) => Promise<string>;
+export const prepareProxyImport: (request: string) => Promise<string>;
 export interface SpeechProgress {
   text: string;
   endpoint: boolean;

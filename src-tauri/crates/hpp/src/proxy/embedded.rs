@@ -2,7 +2,11 @@ use super::{Builtin, ConnectAction};
 use base64::{engine::general_purpose, Engine as _};
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use meow_common::{AdapterType, MeowError, Metadata, ProxyAdapter, ProxyConn};
-use meow_config::{proxy_provider::ProxyProvider, raw::RawConfig, Config};
+use meow_config::{
+    proxy_provider::ProxyProvider,
+    raw::{RawConfig, RawGeoDataConfig},
+    Config,
+};
 use meow_proxy::SelectorGroup;
 use meow_tunnel::{tunnel::RouteTable, Tunnel};
 use std::{
@@ -397,12 +401,50 @@ fn collect_candidates(
     }
 }
 
+#[cfg(target_env = "ohos")]
+struct HarmonyAppNetwork;
+
+#[cfg(target_env = "ohos")]
+impl meow_common::SocketProtector for HarmonyAppNetwork {
+    fn protect(&self, _fd: std::os::fd::RawFd) -> io::Result<()> {
+        // FreeTV's embedded engine uses the application's system routing.
+        Ok(())
+    }
+}
+
+#[cfg(target_env = "ohos")]
+#[async_trait::async_trait]
+impl meow_common::HostResolver for HarmonyAppNetwork {
+    async fn resolve(&self, host: &str) -> io::Result<std::net::IpAddr> {
+        self.resolve_all(host)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Proxy host has no addresses"))
+    }
+
+    async fn resolve_all(&self, host: &str) -> io::Result<Vec<std::net::IpAddr>> {
+        let addresses = tokio::net::lookup_host((host, 0)).await?;
+        Ok(addresses.map(|address| address.ip()).collect())
+    }
+}
+
 impl Engine {
     pub(super) fn revision(&self) -> u64 {
         self.choices.lock().unwrap().revision
     }
 
     pub(super) async fn build(profile: &Builtin) -> Result<Self, String> {
+        #[cfg(target_env = "ohos")]
+        {
+            static INIT: std::sync::Once = std::sync::Once::new();
+            INIT.call_once(|| {
+                let network = Arc::new(HarmonyAppNetwork);
+                meow_common::set_socket_protector(network.clone());
+                meow_common::set_bootstrap_host_resolver(network);
+            });
+        }
+
         let (raw, share_links) = match meow_config::parse_raw_yaml(&profile.contents) {
             Ok(raw) => (raw, None),
             Err(_) => {
@@ -422,54 +464,7 @@ impl Engine {
         {
             return Err("请导入节点和规则均在文件内的 YAML，内置代理不读取外部 provider".into());
         }
-        let needs_geo = |rule: &String| {
-            rule.split(',').any(|token| {
-                matches!(
-                    token
-                        .trim_matches(|c: char| c.is_whitespace() || c == '(' || c == ')')
-                        .to_ascii_uppercase()
-                        .as_str(),
-                    "GEOIP" | "SRC-GEOIP" | "GEOSITE" | "IP-ASN" | "SRC-IP-ASN"
-                )
-            })
-        };
-        if raw.rules.iter().flatten().any(needs_geo)
-            || raw
-                .sub_rules
-                .iter()
-                .flat_map(|rules| rules.values().flatten())
-                .any(needs_geo)
-        {
-            return Err("该配置依赖外部地理规则库，请导入自包含的规则".into());
-        }
         let dns_enabled = raw.dns.as_ref().and_then(|dns| dns.enable).unwrap_or(false);
-        if let Some(dns) = raw.dns.as_ref().filter(|_| dns_enabled) {
-            let geodata_policy = dns
-                .nameserver_policy
-                .iter()
-                .chain(&dns.proxy_server_nameserver_policy)
-                .flat_map(|policy| policy.keys().map(String::as_str))
-                .chain(
-                    dns.response_rules
-                        .iter()
-                        .flatten()
-                        .map(|rule| rule.matcher.as_str()),
-                )
-                .flat_map(|key| key.split(','))
-                .any(|key| key.trim().to_ascii_lowercase().starts_with("geosite:"));
-            let geoip_fallback = dns
-                .fallback
-                .as_ref()
-                .is_some_and(|servers| !servers.is_empty())
-                && dns
-                    .fallback_filter
-                    .as_ref()
-                    .and_then(|filter| filter.geoip)
-                    .unwrap_or(true);
-            if geodata_policy || geoip_fallback {
-                return Err("DNS 配置依赖外部地理规则库，请导入自包含的规则".into());
-            }
-        }
         let dns = raw.dns.map(|mut dns| {
             dns.listen = None;
             dns.nftset = None;
@@ -484,6 +479,21 @@ impl Engine {
             .flatten()
             .map(|group| group.name.clone())
             .collect::<Vec<_>>();
+        let geodata_dir = super::STATE
+            .read()
+            .unwrap()
+            .path
+            .as_ref()
+            .ok_or("代理设置尚未初始化")?
+            .with_file_name("proxy-geodata");
+        let geodata_path = |name| {
+            geodata_dir
+                .join(name)
+                .into_os_string()
+                .into_string()
+                .map(Some)
+                .map_err(|_| "无法使用应用的地理规则库目录")
+        };
         let mut raw = RawConfig {
             mode: raw.mode,
             strict: Some(true),
@@ -493,6 +503,12 @@ impl Engine {
             rules: raw.rules,
             sub_rules: raw.sub_rules,
             dns,
+            geodata: Some(RawGeoDataConfig {
+                mmdb_path: geodata_path("Country.mmdb")?,
+                asn_path: geodata_path("ASN.mmdb")?,
+                geosite_path: geodata_path("geosite.dat")?,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         // Adapter interface and socket marks belong to whole-system proxying.
@@ -514,6 +530,12 @@ impl Engine {
         let mut config = meow_config::build_config(raw, None)
             .await
             .map_err(|_| "配置包含不支持的节点或规则，请检查配置")?;
+        // Meow can build an inactive GeoSite rule or DNS filter when a download fails.
+        if (config.geo_needs.geosite && !meow_config::geosite_db_present(&config.geodata))
+            || (config.geo_needs.mmdb && !geodata_dir.join("Country.mmdb").is_file())
+        {
+            return Err("未能下载配置所需的地理规则库，请检查网络后重试".into());
+        }
         if let Some((links, count)) = share_links {
             install_link_group(&mut config, &links, count).await?;
             groups.push(LINK_GROUP.into());

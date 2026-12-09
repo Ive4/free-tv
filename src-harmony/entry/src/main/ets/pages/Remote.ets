@@ -55,8 +55,10 @@ interface SavedConnection { saved: boolean }
 interface ProxyFileInput { kind: string; name: string; yaml: string }
 interface ProxyFileParams { input: ProxyFileInput }
 const webdavAlias = new util.TextEncoder().encodeInto('webdav-connection');
+const geoDataFiles: string[] = ['Country.mmdb', 'ASN.mmdb', 'geosite.dat'];
 
 class Bridge {
+  private static geoDataReady?: Promise<void>;
   private discovering?: Promise<RemoteDevice[]>;
   private context: common.UIAbilityContext;
 
@@ -188,13 +190,45 @@ class Bridge {
     }
   }
 
-  private async native<Params>(command: Invocation<Params>, refresh: boolean = false): Promise<string> {
+  private async native<Params>(command: Invocation<Params>, refresh: boolean = false,
+    execute: (request: string) => Promise<string> = remote.execute): Promise<string> {
+    if (command.name === 'hpp_manage') {
+      if (!Bridge.geoDataReady) {
+        Bridge.geoDataReady = this.installGeoData().catch((cause: Error) => {
+          console.error(`无法读取安装包中的地理规则库：${cause.message}`);
+        });
+      }
+      await Bridge.geoDataReady;
+    }
     const result: Discovery = refresh ? await this.discover() : { Ok: [] };
     const request: Request<Params> = {
       platform: { storage: this.context.filesDir, name: deviceInfo.marketName || deviceInfo.productModel, discovery: result },
       command,
     };
-    return await remote.execute(JSON.stringify(request));
+    return await execute(JSON.stringify(request));
+  }
+
+  private async installGeoData(): Promise<void> {
+    const dir = `${this.context.filesDir}/proxy-geodata`;
+    if (!await fileIo.access(dir)) await fileIo.mkdir(dir);
+    for (const name of geoDataFiles) {
+      const destination = `${dir}/${name}`;
+      if (await fileIo.access(destination)) continue;
+      const bytes = await this.context.resourceManager.getRawFileContent(`proxy-geodata/${name}`);
+      const temporary = `${destination}.tmp`;
+      try {
+        const file = await fileIo.open(temporary, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+        try {
+          const data = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+          if (await fileIo.write(file.fd, data) !== bytes.byteLength) throw new Error(`未能完整写入 ${name}`);
+        } finally {
+          await fileIo.close(file);
+        }
+        await fileIo.rename(temporary, destination);
+      } finally {
+        if (await fileIo.access(temporary)) await fileIo.unlink(temporary);
+      }
+    }
   }
 
   private async pickProxyYaml(): Promise<string> {
@@ -220,7 +254,7 @@ class Bridge {
     return await this.native<ProxyFileParams>({
       name: 'hpp_manage',
       args: { action: 'proxy.prepare', params: { input: { kind: 'yaml', name: '本地代理文件', yaml } } },
-    });
+    }, false, remote.prepareProxyImport);
   }
 
   private async pickFiles(): Promise<string[]> {
