@@ -67,6 +67,8 @@ pub enum AvailabilityChange {
     Invalid,
     Restore,
     Undo,
+    ManualInvalid,
+    ManualUndo,
 }
 
 #[derive(Deserialize)]
@@ -95,7 +97,7 @@ impl SavedCheck {
     }
 
     fn fingerprint(&self, entry: &IndexEntry, route: &str) -> String {
-        let config = json!([entry.settings, entry.endpoint, route]).to_string();
+        let config = json!([entry.settings, entry.endpoint, entry.site_override, route]).to_string();
         format!(
             "{:x}",
             Sha256::new()
@@ -130,6 +132,11 @@ impl SavedCheck {
         store::atomic_write(&dir.join(FILE), &bytes)?;
         self.record = Some(record);
         Ok(())
+    }
+
+    fn clear(&mut self, dir: &Path) {
+        self.record = None;
+        let _ = std::fs::remove_file(dir.join(FILE));
     }
 }
 
@@ -322,6 +329,7 @@ impl PluginManager {
         }
         let _mutation = self.mutation.lock().await;
         let mut entries = BTreeMap::new();
+        let mut clear_stale_available = Vec::new();
         for target in targets {
             let plugin = self.get(&target.id).await?;
             let p = plugin.lock().await;
@@ -331,32 +339,53 @@ impl PluginManager {
             {
                 return Err(PluginError::invalid("片源已变化，请刷新插件列表"));
             }
-            let invalid = matches!(mode, AvailabilityChange::Invalid);
+            let invalid = matches!(
+                mode,
+                AvailabilityChange::Invalid | AvailabilityChange::ManualInvalid
+            );
             if p.entry.source_invalid == invalid {
                 continue;
             }
             let expected = match mode {
-                AvailabilityChange::Restore => State::Available,
-                AvailabilityChange::Invalid | AvailabilityChange::Undo => State::Unavailable,
+                AvailabilityChange::Restore => Some(State::Available),
+                AvailabilityChange::Invalid | AvailabilityChange::Undo => Some(State::Unavailable),
+                AvailabilityChange::ManualInvalid | AvailabilityChange::ManualUndo => None,
             };
-            if !p
-                .source_health
-                .current(&p.entry, &p.network.proxy_fingerprint())
-                .is_some_and(|check| check.state == expected)
-            {
-                return Err(PluginError::invalid(
-                    "片源检测结果已变化，请重新检测后再操作",
-                ));
-            }
-            let resolver_routes = p.source_health.resolver_routes().cloned();
+            let resolver_routes = if let Some(expected) = expected {
+                if !p
+                    .source_health
+                    .current(&p.entry, &p.network.proxy_fingerprint())
+                    .is_some_and(|check| check.state == expected)
+                {
+                    return Err(PluginError::invalid(
+                        "片源检测结果已变化，请重新检测后再操作",
+                    ));
+                }
+                p.source_health.resolver_routes().cloned()
+            } else {
+                if matches!(mode, AvailabilityChange::ManualInvalid)
+                    && p.source_health
+                        .current(&p.entry, &p.network.proxy_fingerprint())
+                        .is_some_and(|check| check.state == State::Available)
+                {
+                    clear_stale_available.push(target.id.clone());
+                }
+                None
+            };
             let entry = IndexEntry { source_invalid: invalid, ..p.entry.clone() };
             drop(p);
-            if !self.check_resolver_routes(resolver_routes.as_ref()).await {
+            if expected.is_some() && !self.check_resolver_routes(resolver_routes.as_ref()).await {
                 return Err(PluginError::invalid("解析器代理已变化，请重新检测后再操作"));
             }
             entries.insert(target.id, entry);
         }
-        self.commit_entries(entries).await
+        self.commit_entries(entries).await?;
+        for id in clear_stale_available {
+            if let Ok(plugin) = self.get(&id).await {
+                plugin.lock().await.source_health.clear(&self.root.join(&id));
+            }
+        }
+        Ok(())
     }
 
     async fn check_resolver_routes(&self, expected: Option<&BTreeMap<String, String>>) -> bool {
@@ -414,7 +443,7 @@ impl PluginManager {
         let started = tokio::time::Instant::now();
         let deadline = started + timeout;
         let proxy_generation = crate::proxy::generation();
-        let (revision, mut route, methods, load_error, saved_query) = {
+        let (revision, mut route, mut site_override, methods, load_error, saved_query) = {
             let plugin = self.get(id).await?;
             let mut p = plugin.lock().await;
             if !p.entry.effective_enabled() || p.entry.meta.kind == "resolver" {
@@ -430,11 +459,13 @@ impl PluginManager {
             (
                 info.revision,
                 p.network.proxy_fingerprint(),
+                p.entry.site_override.clone(),
                 info.methods,
                 error,
                 p.entry.source_check_query.clone(),
             )
         };
+        let mut revision = revision;
         let search_queries = query
             .map(parse_queries)
             .or_else(|| saved_query.as_deref().map(parse_queries))
@@ -446,6 +477,7 @@ impl PluginManager {
                     .collect()
             });
         let mut rechecked = false;
+        let mut site_rechecked = false;
         loop {
             let mut samples = Samples {
                 entries: vec![],
@@ -478,9 +510,22 @@ impl PluginManager {
                 return Err(PluginError::cancelled());
             }
             let mut p = self.get(id).await?.lock_owned().await;
-            if p.revision != revision || !p.entry.effective_enabled() || operation.cancel.is_cancelled()
+            if !p.entry.effective_enabled() || operation.cancel.is_cancelled()
                 || crate::proxy::generation() != proxy_generation
             {
+                return Err(PluginError::cancelled());
+            }
+            if p.revision != revision {
+                if p.entry.site_override != site_override
+                    && p.entry.site_override.as_ref().is_some_and(|ov| ov.auto)
+                    && !site_rechecked
+                    && tokio::time::Instant::now() < deadline
+                {
+                    revision = p.revision.clone();
+                    site_override = p.entry.site_override.clone();
+                    site_rechecked = true;
+                    continue;
+                }
                 return Err(PluginError::cancelled());
             }
             let current_route = p.network.proxy_fingerprint();

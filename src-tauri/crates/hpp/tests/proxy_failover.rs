@@ -11,8 +11,11 @@ use std::sync::{
 };
 use tokio::net::TcpListener;
 
+static PROXY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn redirect_connection_failover_works_without_http_retries() {
+    let _proxy_guard = PROXY_LOCK.lock().await;
     let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let failed = format!("http://{}/target", dead.local_addr().unwrap());
     let retry_dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -132,4 +135,595 @@ async fn redirect_connection_failover_works_without_http_retries() {
     );
     origin_task.abort();
     proxy_task.abort();
+}
+
+#[tokio::test]
+async fn auto_proxy_caches_http_playlists_and_video_by_egress() {
+    use axum::{body::Body, http::HeaderMap};
+    let _proxy_guard = PROXY_LOCK.lock().await;
+
+    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_base = format!("http://{}", dead.local_addr().unwrap());
+    drop(dead);
+
+    let direct_hits = Arc::new(AtomicUsize::new(0));
+    let direct_counter = direct_hits.clone();
+    let direct_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let direct_base = format!("http://{}", direct_listener.local_addr().unwrap());
+    let direct_task = tokio::spawn(async move {
+        axum::serve(
+            direct_listener,
+            Router::new().fallback(move |uri: Uri| {
+                let direct_counter = direct_counter.clone();
+                async move {
+                    if uri.path() == "/direct.json" {
+                        direct_counter.fetch_add(1, Ordering::SeqCst);
+                        return axum::http::Response::builder()
+                            .status(StatusCode::OK)
+                            .header("cache-control", "public, max-age=60")
+                            .body(Body::from("direct-ok"))
+                            .unwrap();
+                    }
+                    axum::http::Response::builder()
+                        .status(StatusCode::NOT_FOUND)
+                        .body(Body::empty())
+                        .unwrap()
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    });
+
+    let p1_api = Arc::new(AtomicUsize::new(0));
+    let p1_direct = Arc::new(AtomicUsize::new(0));
+    let p1_hls = Arc::new(AtomicUsize::new(0));
+    let p1_mp4 = Arc::new(AtomicUsize::new(0));
+    let mp4_bytes: Vec<u8> = (0..128).map(|i| (i % 97) as u8).collect();
+    let p1_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p1_url = format!("http://{}", p1_listener.local_addr().unwrap());
+    let p1_task = {
+        let (api_c, dir_c, hls_c, mp4_c, mp4) = (
+            p1_api.clone(),
+            p1_direct.clone(),
+            p1_hls.clone(),
+            p1_mp4.clone(),
+            mp4_bytes.clone(),
+        );
+        tokio::spawn(async move {
+            axum::serve(
+                p1_listener,
+                Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
+                    let (api_c, dir_c, hls_c, mp4_c, mp4) = (
+                        api_c.clone(),
+                        dir_c.clone(),
+                        hls_c.clone(),
+                        mp4_c.clone(),
+                        mp4.clone(),
+                    );
+                    async move {
+                        match uri.path() {
+                            "/auto.json" => {
+                                api_c.fetch_add(1, Ordering::SeqCst);
+                                axum::http::Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("cache-control", "public, max-age=60")
+                                    .body(Body::from("p1-auto"))
+                                    .unwrap()
+                            }
+                            "/direct.json" => {
+                                dir_c.fetch_add(1, Ordering::SeqCst);
+                                axum::http::Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("cache-control", "public, max-age=60")
+                                    .body(Body::from("p1-override"))
+                                    .unwrap()
+                            }
+                            "/auto.m3u8" => {
+                                hls_c.fetch_add(1, Ordering::SeqCst);
+                                axum::http::Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("content-type", "application/vnd.apple.mpegurl")
+                                    .header("cache-control", "public, max-age=60")
+                                    .body(Body::from("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.ts\n#EXT-X-ENDLIST\n"))
+                                    .unwrap()
+                            }
+                            "/seg.ts" => axum::http::Response::builder()
+                                .status(StatusCode::OK)
+                                .header("cache-control", "public, max-age=60")
+                                .body(Body::from("p1-seg"))
+                                .unwrap(),
+                            "/auto.mp4" => {
+                                mp4_c.fetch_add(1, Ordering::SeqCst);
+                                assert!(headers.contains_key("range"));
+                                axum::http::Response::builder()
+                                    .status(StatusCode::PARTIAL_CONTENT)
+                                    .header("content-type", "video/mp4")
+                                    .header("content-range", "bytes 0-127/128")
+                                    .header("content-length", "128")
+                                    .header("etag", "\"p1-v1\"")
+                                    .header("cache-control", "public, max-age=60")
+                                    .body(Body::from(mp4))
+                                    .unwrap()
+                            }
+                            other => panic!("unexpected p1 path: {other}"),
+                        }
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        })
+    };
+
+    let p2_api = Arc::new(AtomicUsize::new(0));
+    let p2_hls = Arc::new(AtomicUsize::new(0));
+    let p2_mp4 = Arc::new(AtomicUsize::new(0));
+    let p2_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p2_url = format!("http://{}", p2_listener.local_addr().unwrap());
+    let p2_task = {
+        let (api_c, hls_c, mp4_c, mp4) = (p2_api.clone(), p2_hls.clone(), p2_mp4.clone(), mp4_bytes.clone());
+        tokio::spawn(async move {
+            axum::serve(
+                p2_listener,
+                Router::new().fallback(move |uri: Uri| {
+                    let (api_c, hls_c, mp4_c, mp4) = (api_c.clone(), hls_c.clone(), mp4_c.clone(), mp4.clone());
+                    async move {
+                        match uri.path() {
+                            "/auto.json" => {
+                                api_c.fetch_add(1, Ordering::SeqCst);
+                                axum::http::Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("cache-control", "public, max-age=60")
+                                    .body(Body::from("p2-auto"))
+                                    .unwrap()
+                            }
+                            "/auto.m3u8" => {
+                                hls_c.fetch_add(1, Ordering::SeqCst);
+                                axum::http::Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("content-type", "application/vnd.apple.mpegurl")
+                                    .header("cache-control", "public, max-age=60")
+                                    .body(Body::from("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.ts\n#EXT-X-ENDLIST\n"))
+                                    .unwrap()
+                            }
+                            "/auto.mp4" => {
+                                mp4_c.fetch_add(1, Ordering::SeqCst);
+                                axum::http::Response::builder()
+                                    .status(StatusCode::PARTIAL_CONTENT)
+                                    .header("content-type", "video/mp4")
+                                    .header("content-range", "bytes 0-127/128")
+                                    .header("content-length", "128")
+                                    .header("etag", "\"p2-v1\"")
+                                    .header("cache-control", "public, max-age=60")
+                                    .body(Body::from(mp4))
+                                    .unwrap()
+                            }
+                            other => panic!("unexpected p2 path: {other}"),
+                        }
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        })
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"custom","policy":"auto","url":p1_url}),
+    )
+    .await
+    .unwrap();
+    let code = format!(
+        "export const meta={{id:'fixture.cache',name:'Cache',version:'1.0.0',protocol:1,allowInsecureHttp:true}};
+        export default hg=>({{
+          media:{{
+            getDetail(){{}},
+            resolvePlayback({{episodeId}}){{
+              if (episodeId==='hls') return {{streams:[{{url:'{dead_base}/auto.m3u8',format:'hls'}}]}};
+              return {{streams:[{{url:'{dead_base}/auto.mp4',format:'progressive'}}]}};
+            }}
+          }},
+          search:{{
+            async search({{query}}){{
+              const url = query==='direct' ? '{direct_base}/direct.json' : '{dead_base}/auto.json';
+              const r = await hg.http.fetch({{url, cache:{{ttlSec:60}}}});
+              return {{items:[{{id: r.fromCache ? 'hit' : 'miss', title: r.data}}]}};
+            }}
+          }}
+        }});"
+    );
+    manager.import_code(code, None, false).await.unwrap();
+
+    // Direct egress on auto caches HTTP response and reports cache usage.
+    let d1 = manager.call("fixture.cache", "search.search", json!({"query":"direct"}), "d1".into()).await.unwrap();
+    assert_eq!(d1["items"][0]["id"], "miss");
+    assert_eq!(d1["items"][0]["title"], "direct-ok");
+    let d2 = manager.call("fixture.cache", "search.search", json!({"query":"direct"}), "d2".into()).await.unwrap();
+    assert_eq!(d2["items"][0]["id"], "hit");
+    assert_eq!(direct_hits.load(Ordering::SeqCst), 1);
+
+    // Dead origin fails over to proxy1 under auto and caches HTTP response by proxy1 egress.
+    let a1 = manager.call("fixture.cache", "search.search", json!({"query":"auto"}), "a1".into()).await.unwrap();
+    assert_eq!(a1["items"][0]["id"], "miss");
+    assert_eq!(a1["items"][0]["title"], "p1-auto");
+    let a2 = manager.call("fixture.cache", "search.search", json!({"query":"auto"}), "a2".into()).await.unwrap();
+    assert_eq!(a2["items"][0]["id"], "hit");
+    assert_eq!(p1_api.load(Ordering::SeqCst), 1);
+    let cache_state = dispatch(&manager, "cache.state".into(), json!({})).await.unwrap();
+    assert!(cache_state["http"]["usedBytes"].as_u64().is_some_and(|n| n > 0));
+
+    // HLS playlist and MP4 disk cache are active under remembered auto->proxy1 egress across sessions.
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let hls1 = manager
+        .prepare_media("fixture.cache", json!({"mediaId":"v","playlistId":"main","episodeId":"hls","reason":"play"}), 0, None, "h1".into())
+        .await
+        .unwrap();
+    let _ = client.get(&hls1.url).send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
+    let hls2 = manager
+        .prepare_media("fixture.cache", json!({"mediaId":"v","playlistId":"main","episodeId":"hls","reason":"play"}), 0, None, "h2".into())
+        .await
+        .unwrap();
+    let _ = client.get(&hls2.url).send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
+    assert_eq!(p1_hls.load(Ordering::SeqCst), 1);
+
+    let mp4_1 = manager
+        .prepare_media("fixture.cache", json!({"mediaId":"v","playlistId":"main","episodeId":"mp4","reason":"play"}), 0, None, "m1".into())
+        .await
+        .unwrap();
+    let res1 = client.get(&mp4_1.url).header("range", "bytes=0-").send().await.unwrap();
+    assert_eq!(res1.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res1.bytes().await.unwrap().len(), 128);
+    let cache_state = dispatch(&manager, "cache.state".into(), json!({})).await.unwrap();
+    assert!(cache_state["video"]["usedBytes"].as_u64().is_some_and(|n| n > 0));
+    let mp4_2 = manager
+        .prepare_media("fixture.cache", json!({"mediaId":"v","playlistId":"main","episodeId":"mp4","reason":"play"}), 0, None, "m2".into())
+        .await
+        .unwrap();
+    let res2 = client.get(&mp4_2.url).header("range", "bytes=0-").send().await.unwrap();
+    assert_eq!(res2.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res2.bytes().await.unwrap().len(), 128);
+    assert_eq!(p1_mp4.load(Ordering::SeqCst), 1);
+
+    // Switching explicit policy to proxy prevents reusing the direct HTTP cache entry.
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"custom","policy":"proxy","url":p1_url}),
+    )
+    .await
+    .unwrap();
+    let d3 = manager.call("fixture.cache", "search.search", json!({"query":"direct"}), "d3".into()).await.unwrap();
+    assert_eq!(d3["items"][0]["id"], "miss");
+    assert_eq!(d3["items"][0]["title"], "p1-override");
+    assert_eq!(p1_direct.load(Ordering::SeqCst), 1);
+
+    // Switching auto to proxy2 isolates HTTP, HLS playlist, and video disk caches by egress.
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"custom","policy":"auto","url":p2_url}),
+    )
+    .await
+    .unwrap();
+    let a3 = manager.call("fixture.cache", "search.search", json!({"query":"auto"}), "a3".into()).await.unwrap();
+    assert_eq!(a3["items"][0]["id"], "miss");
+    assert_eq!(a3["items"][0]["title"], "p2-auto");
+    assert_eq!(p2_api.load(Ordering::SeqCst), 1);
+    let hls3 = manager
+        .prepare_media("fixture.cache", json!({"mediaId":"v","playlistId":"main","episodeId":"hls","reason":"play"}), 0, None, "h3".into())
+        .await
+        .unwrap();
+    let _ = client.get(&hls3.url).send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
+    assert_eq!(p2_hls.load(Ordering::SeqCst), 1);
+    let mp4_3 = manager
+        .prepare_media("fixture.cache", json!({"mediaId":"v","playlistId":"main","episodeId":"mp4","reason":"play"}), 0, None, "m3".into())
+        .await
+        .unwrap();
+    let res3 = client.get(&mp4_3.url).header("range", "bytes=0-").send().await.unwrap();
+    assert_eq!(res3.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res3.bytes().await.unwrap().len(), 128);
+    assert_eq!(p2_mp4.load(Ordering::SeqCst), 1);
+
+    direct_task.abort();
+    p1_task.abort();
+    p2_task.abort();
+}
+
+#[tokio::test]
+async fn session_foreground_ring_cache_serves_hls_and_mp4_after_park_and_reactivate() {
+    use axum::{body::Body, http::HeaderMap};
+    use std::sync::Mutex;
+    let _proxy_guard = PROXY_LOCK.lock().await;
+
+    const MP4_LEN: usize = 2 * 1024 * 1024 + 4096;
+    let mp4_body: Arc<Vec<u8>> = Arc::new((0..MP4_LEN).map(|i| (i % 251) as u8).collect());
+    let hls_hits = Arc::new(AtomicUsize::new(0));
+    let key_hits = Arc::new(AtomicUsize::new(0));
+    let seg_hits = Arc::new(AtomicUsize::new(0));
+    let mp4_ranges: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let key_bytes = [0x11u8; 16];
+    let server_task = {
+        let (mp4_body, hls_hits, key_hits, seg_hits, mp4_ranges) = (
+            mp4_body.clone(),
+            hls_hits.clone(),
+            key_hits.clone(),
+            seg_hits.clone(),
+            mp4_ranges.clone(),
+        );
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
+                    let (mp4_body, hls_hits, key_hits, seg_hits, mp4_ranges) = (
+                        mp4_body.clone(),
+                        hls_hits.clone(),
+                        key_hits.clone(),
+                        seg_hits.clone(),
+                        mp4_ranges.clone(),
+                    );
+                    async move {
+                        match uri.path() {
+                            "/signed.m3u8" => {
+                                hls_hits.fetch_add(1, Ordering::SeqCst);
+                                axum::http::Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("content-type", "application/vnd.apple.mpegurl")
+                                    .header("cache-control", "no-store")
+                                    .body(Body::from("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"/key.bin?token=abc\",IV=0x00000000000000000000000000000001\n#EXTINF:4,\n/seg.ts?token=abc\n#EXT-X-ENDLIST\n"))
+                                    .unwrap()
+                            }
+                            "/key.bin" => {
+                                key_hits.fetch_add(1, Ordering::SeqCst);
+                                axum::http::Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("cache-control", "no-store")
+                                    .body(Body::from(key_bytes.to_vec()))
+                                    .unwrap()
+                            }
+                            "/seg.ts" => {
+                                seg_hits.fetch_add(1, Ordering::SeqCst);
+                                axum::http::Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("cache-control", "no-store")
+                                    .body(Body::from("segment-bytes-ok"))
+                                    .unwrap()
+                            }
+                            "/video.mp4" => {
+                                let raw_range = headers
+                                    .get("range")
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("")
+                                    .to_owned();
+                                mp4_ranges.lock().unwrap().push(raw_range.clone());
+                                let spec = raw_range.strip_prefix("bytes=").unwrap();
+                                let (start_str, end_str) = spec.split_once('-').unwrap();
+                                let start: usize = start_str.parse().unwrap();
+                                let end = if end_str.is_empty() {
+                                    MP4_LEN - 1
+                                } else {
+                                    end_str.parse::<usize>().unwrap().min(MP4_LEN - 1)
+                                };
+                                let slice = mp4_body[start..=end].to_vec();
+                                axum::http::Response::builder()
+                                    .status(StatusCode::PARTIAL_CONTENT)
+                                    .header("content-range", format!("bytes {start}-{end}/{MP4_LEN}"))
+                                    .header("content-length", slice.len().to_string())
+                                    .header("etag", "\"mp4-v1\"")
+                                    .header("cache-control", "no-store")
+                                    .body(Body::from(slice))
+                                    .unwrap()
+                            }
+                            other => panic!("unexpected path: {other}"),
+                        }
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        })
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"system","policy":"direct"}),
+    )
+    .await
+    .unwrap();
+    let code = format!(
+        "export const meta={{id:'fixture.ring',name:'Ring',version:'1.0.0',protocol:1,allowInsecureHttp:true}};
+        export default ()=>({{
+          media:{{
+            getDetail(){{}},
+            resolvePlayback({{episodeId}}){{
+              const now=Date.now();
+              if (episodeId==='hls') return {{expiresAt: now+600_000, streams:[{{url:'{base}/signed.m3u8?token=abc',format:'hls'}}]}};
+              if (episodeId==='expiring') return {{expiresAt: now+4_000, streams:[{{url:'{base}/video.mp4?token=abc',format:'progressive'}}]}};
+              return {{expiresAt: now+600_000, streams:[{{url:'{base}/video.mp4?token=abc',format:'progressive'}}]}};
+            }}
+          }}
+        }});"
+    );
+    manager.import_code(code, None, false).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Expiring signed VOD HLS: foreground fetches are captured into Session.cache.
+    let hls = manager
+        .prepare_media("fixture.ring", json!({"mediaId":"v","playlistId":"main","episodeId":"hls","reason":"play"}), 0, None, "r-hls".into())
+        .await
+        .unwrap();
+    dispatch(&manager, "media.activity".into(), json!({"sessionId":hls.session_id,"version":hls.version,"playing":true})).await.unwrap();
+    assert!(manager.sessions.has_playback());
+    let playlist = client.get(&hls.url).send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
+    let key_url = playlist
+        .lines()
+        .find_map(|line| line.split("URI=\"").nth(1)?.split('"').next())
+        .unwrap()
+        .to_owned();
+    let seg_url = playlist.lines().find(|line| line.starts_with("http://")).unwrap().to_owned();
+    assert_eq!(client.get(&key_url).send().await.unwrap().bytes().await.unwrap().as_ref(), &key_bytes);
+    assert_eq!(client.get(&seg_url).send().await.unwrap().text().await.unwrap(), "segment-bytes-ok");
+    assert_eq!((hls_hits.load(Ordering::SeqCst), key_hits.load(Ordering::SeqCst), seg_hits.load(Ordering::SeqCst)), (1, 1, 1));
+
+    // Park (playing: false -> !has_playback()), reactivate, and verify zero upstream hits.
+    dispatch(&manager, "media.activity".into(), json!({"sessionId":hls.session_id,"version":hls.version,"playing":false})).await.unwrap();
+    assert!(!manager.sessions.has_playback());
+    dispatch(&manager, "media.activity".into(), json!({"sessionId":hls.session_id,"version":hls.version,"playing":true})).await.unwrap();
+    assert!(manager.sessions.has_playback());
+    assert_eq!(client.get(&hls.url).send().await.unwrap().text().await.unwrap(), playlist);
+    assert_eq!(client.get(&key_url).send().await.unwrap().bytes().await.unwrap().as_ref(), &key_bytes);
+    assert_eq!(client.get(&seg_url).send().await.unwrap().text().await.unwrap(), "segment-bytes-ok");
+    assert_eq!((hls_hits.load(Ordering::SeqCst), key_hits.load(Ordering::SeqCst), seg_hits.load(Ordering::SeqCst)), (1, 1, 1));
+
+    // Cache-Control: no-cache bypasses preload::cached and re-hits upstream.
+    let _ = client.get(&hls.url).header("cache-control", "no-cache").send().await.unwrap().error_for_status().unwrap();
+    assert_eq!(hls_hits.load(Ordering::SeqCst), 2);
+    dispatch(&manager, "media.release".into(), json!({"sessionId":hls.session_id})).await.unwrap();
+
+    // 2. Expiring MP4: start prefix & seek range cached, tail beyond 2 MiB splices upstream.
+    let mp4 = manager
+        .prepare_media("fixture.ring", json!({"mediaId":"v","playlistId":"main","episodeId":"mp4","reason":"play"}), 0, None, "r-mp4".into())
+        .await
+        .unwrap();
+    dispatch(&manager, "media.activity".into(), json!({"sessionId":mp4.session_id,"version":mp4.version,"playing":true})).await.unwrap();
+    let full = client.get(&mp4.url).header("range", "bytes=0-").send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(full.as_ref(), mp4_body.as_slice());
+    let seek = client.get(&mp4.url).header("range", "bytes=2100000-").send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(seek.as_ref(), &mp4_body[2100000..]);
+    assert_eq!(mp4_ranges.lock().unwrap().len(), 2);
+
+    dispatch(&manager, "media.activity".into(), json!({"sessionId":mp4.session_id,"version":mp4.version,"playing":false})).await.unwrap();
+    assert!(!manager.sessions.has_playback());
+    dispatch(&manager, "media.activity".into(), json!({"sessionId":mp4.session_id,"version":mp4.version,"playing":true})).await.unwrap();
+
+    let head = client.get(&mp4.url).header("range", "bytes=0-1048575").send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(head.as_ref(), &mp4_body[..1048576]);
+    let seek_cached = client.get(&mp4.url).header("range", "bytes=2100000-2100100").send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(seek_cached.as_ref(), &mp4_body[2100000..=2100100]);
+    assert_eq!(mp4_ranges.lock().unwrap().len(), 2);
+
+    let spliced = client.get(&mp4.url).header("range", "bytes=0-").send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(spliced.as_ref(), mp4_body.as_slice());
+    let ranges = mp4_ranges.lock().unwrap().clone();
+    assert_eq!(ranges.len(), 3);
+    assert_eq!(ranges[2], format!("bytes=2097152-{}", MP4_LEN - 1));
+
+    // 3. media.activity(playing: true) validation errors: wrong version, released, near-expiry.
+    let bad_ver = dispatch(&manager, "media.activity".into(), json!({"sessionId":mp4.session_id,"version":mp4.version + 99,"playing":true})).await;
+    assert!(bad_ver.is_err());
+    dispatch(&manager, "media.release".into(), json!({"sessionId":mp4.session_id})).await.unwrap();
+    let released_err = dispatch(&manager, "media.activity".into(), json!({"sessionId":mp4.session_id,"version":mp4.version,"playing":true})).await;
+    assert!(released_err.is_err());
+
+    let expiring = manager
+        .prepare_media("fixture.ring", json!({"mediaId":"v","playlistId":"main","episodeId":"expiring","reason":"play"}), 0, None, "r-exp".into())
+        .await
+        .unwrap();
+    let expiring_err = dispatch(&manager, "media.activity".into(), json!({"sessionId":expiring.session_id,"version":expiring.version,"playing":true})).await;
+    assert!(expiring_err.is_err());
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn auto_proxy_content_snapshots_survive_restart_and_isolate_proxy_changes() {
+    use axum::body::Body;
+    let _proxy_guard = PROXY_LOCK.lock().await;
+
+    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_base = format!("http://{}", dead.local_addr().unwrap());
+    drop(dead);
+
+    let p1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p1_url = format!("http://{}", p1.local_addr().unwrap());
+    let p1_task = tokio::spawn(async move {
+        axum::serve(
+            p1,
+            Router::new().fallback(|uri: Uri| async move {
+                let body = match uri.path() {
+                    "/search.json" => r#"{"title":"代理一搜索"}"#,
+                    "/detail.json" => r#"{"title":"代理一详情"}"#,
+                    other => panic!("unexpected proxy1 request: {other}"),
+                };
+                axum::http::Response::builder()
+                    .status(StatusCode::OK)
+                    .header("cache-control", "public, max-age=60")
+                    .body(Body::from(body))
+                    .unwrap()
+            }),
+        )
+        .await
+        .unwrap();
+    });
+
+    let p2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p2_url = format!("http://{}", p2.local_addr().unwrap());
+    let p2_task = tokio::spawn(async move {
+        axum::serve(
+            p2,
+            Router::new().fallback(|_: Uri| async move { axum::http::Response::new(Body::from("{}")) }),
+        )
+        .await
+        .unwrap();
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        proxy::bind(dir.path());
+        Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap())
+    };
+    let manager = open();
+    dispatch(&manager, "proxy.set".into(), json!({"source":"custom","policy":"auto","url":p1_url})).await.unwrap();
+    let code = format!(
+        "export const meta={{id:'fixture.auto-snap',name:'AutoSnap',version:'1.0.0',protocol:1,allowInsecureHttp:true}};
+        export default hg=>({{
+          search:{{async search({{query}}){{const r=await hg.http.fetch({{url:'{dead_base}/search.json'}});return {{items:[{{id:'i1',title:JSON.parse(r.data).title}}]}};}}}},
+          media:{{async getDetail({{id}}){{const r=await hg.http.fetch({{url:'{dead_base}/detail.json'}});return {{id,title:JSON.parse(r.data).title,playlists:[{{id:'main',episodes:[{{id:'ep1',index:1}}]}}]}};}},resolvePlayback(){{return {{streams:[]}};}}}}
+        }});"
+    );
+    manager.import_code(code, None, false).await.unwrap();
+
+    for (method, args) in [
+        ("media.getDetail", json!({"id":"d1"})),
+        ("search.search", json!({"query":"q","filters":{},"limit":40})),
+    ] {
+        dispatch(
+            &manager,
+            "call".into(),
+            json!({"id":"fixture.auto-snap","method":method,"args":args,"requestId":format!("req-{method}"),"saveSnapshot":true}),
+        )
+        .await
+        .unwrap();
+    }
+
+    drop(manager);
+    let restarted = open();
+
+    let detail = dispatch(&restarted, "content.snapshot".into(), json!({"id":"fixture.auto-snap","method":"media.getDetail","args":{"id":"d1"},"withMeta":true})).await.unwrap();
+    assert_eq!(detail["fresh"], true);
+    assert_eq!(detail["value"]["title"], "代理一详情");
+
+    let search = dispatch(&restarted, "content.snapshot".into(), json!({"id":"fixture.auto-snap","method":"search.search","args":{"query":"q","filters":{},"limit":40},"withMeta":true})).await.unwrap();
+    assert_eq!(search["fresh"], true);
+    assert_eq!(search["value"]["items"][0]["title"], "代理一搜索");
+
+    // Changing proxy URL isolates persistent snapshot scope.
+    dispatch(&restarted, "proxy.set".into(), json!({"source":"custom","policy":"auto","url":p2_url})).await.unwrap();
+    assert_eq!(dispatch(&restarted, "content.snapshot".into(), json!({"id":"fixture.auto-snap","method":"media.getDetail","args":{"id":"d1"},"withMeta":true})).await.unwrap(), serde_json::Value::Null);
+    assert_eq!(dispatch(&restarted, "content.snapshot".into(), json!({"id":"fixture.auto-snap","method":"search.search","args":{"query":"q","filters":{},"limit":40},"withMeta":true})).await.unwrap(), serde_json::Value::Null);
+
+    p1_task.abort();
+    p2_task.abort();
 }

@@ -13,6 +13,7 @@ import PluginDistribution, { type RemoteImport } from "../plugins/PluginDistribu
 import { PlaybackDiagnosisView } from "../plugins/PlaybackDiagnosisView";
 import PluginListFeedback from "../plugins/PluginListFeedback";
 import PluginConfigSync from "../plugins/PluginConfigSync";
+import PluginRepairPanel from "../plugins/PluginRepairPanel";
 import { useHost } from "../plugins/HostContext";
 import { isMobile } from "../environment";
 import { registerBackHandler } from "../back";
@@ -115,7 +116,7 @@ function SourceCheckAction({ scope, plugins, label, disabled, ownProgress, showQ
       event.preventDefault();
       void run(plugins, scope, trimmed || undefined);
     }}>
-      <GlassInput aria-label="用于检测的片名" placeholder={prefs.sourceCheckDefaultQuery} value={query} maxLength={200}
+      <GlassInput size="sm" className="source-check-query-input" aria-label="用于检测的片名" placeholder={prefs.sourceCheckDefaultQuery} value={query} maxLength={200}
         disabled={disabled || saving || progress?.running} onValueChange={setQuery}/>
       <Button variant="primary" size="sm" type="submit" disabled={disabled || saving || progress?.running}>测试</Button>
       {onSaveQuery && <Button size="sm" disabled={disabled || saving || progress?.running || !isModified}
@@ -391,6 +392,8 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
           {kind === "source" && <SourceStateLabel plugin={p}/>}
           {checking ? <span className="source-check-label" data-state="running">检测中</span>
             : check ? <SourceCheckLabel check={check}/> : <span>v{p.meta.version} · {kind==="resolver"?"解析器":"内容源"}</span>}
+          {kind === "source" && p.detectedSiteChange && <span className="source-check-label" data-state="review">站点变更</span>}
+          {p.imageDiagnostics?.recentFailure && <span className="source-check-label" data-state="review">图片异常</span>}
           {p.groupEnabled === false && configuredEnabled && <span className="hpp-muted">随组停用</span>}
           {showType && <SourceTypeLabel type={sourceType(p)}/>}
           {!check && !checking && (kind === "resolver" || p.status === "failed" || p.status === "incompatible") &&
@@ -561,20 +564,91 @@ function PluginOptions({ plugin: p, reload, children }: { plugin: InstalledPlugi
   const request = usePluginRequests();
   const [settings, setSettings] = useState<Record<string, unknown>>({}), [endpoints, setEndpoints] = useState<Endpoint[]>([]), [logs, setLogs] = useState<unknown[]>([]), [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [probes, setProbes] = useState<{id:string;url:string;ok:boolean;latencyMs:number;status?:number;error?:string}[]>([]);
+  const [probes, setProbes] = useState<{id:string;url:string;ok:boolean;latencyMs:number;status?:number;error?:string;finalUrl?:string;redirectedOrigin?:string;redirectStatus?:number}[]>([]);
+  const [siteProbe, setSiteProbe] = useState<{url:string;ok:boolean;latencyMs:number;status?:number;error?:string;redirectedOrigin?:string;redirectStatus?:number;applied?:boolean} | null>(null);
+  const effectiveSite = p.siteOverride?.url || p.endpoint?.url || p.siteBaseUrl || "";
+  const [siteUrl, setSiteUrl] = useState(effectiveSite);
+  const [siteFrom, setSiteFrom] = useState(p.siteOverride?.fromOrigin || p.siteBaseUrl || "");
   const [settingsLoaded, setSettingsLoaded] = useState(false), [notice, setNotice] = useState("");
   const canUseEndpoints = p.enabled && p.methods.includes("endpoints.list");
+  const isSource = p.meta.kind !== "resolver";
+  const needsOriginHint = !p.siteBaseUrl && !p.siteOverride?.fromOrigin && !p.methods.includes("endpoints.list");
+  useEffect(() => {
+    setSiteUrl(p.siteOverride?.url || p.endpoint?.url || p.siteBaseUrl || "");
+    setSiteFrom(p.siteOverride?.fromOrigin || p.siteBaseUrl || "");
+  }, [p.siteOverride?.url, p.siteOverride?.fromOrigin, p.endpoint?.url, p.siteBaseUrl]);
   useEffect(() => {
     void request<Record<string, unknown>>("settings.get", { id: p.meta.id }).then(values => { setSettings(values); setSettingsLoaded(true); }).catch(e => setError(pluginError(e)));
   }, [p.meta.id]);
   useEffect(() => {
     if (canUseEndpoints) void request<Endpoint[]>("endpoint.list", { id: p.meta.id, refresh: false }).then(setEndpoints).catch(e => setError(pluginError(e)));
   }, [p.meta.id, canUseEndpoints, request]);
-  const update = async (action: string, data: Record<string, unknown>) => {
-    setBusy(true); setError(""); setNotice(""); try { await request(action, { id: p.meta.id, ...data }); await reload(); setNotice("设置已保存"); } catch (e) { setError(pluginError(e)); } finally { setBusy(false); }
+  const update = async (action: string, data: Record<string, unknown>, message = "设置已保存") => {
+    setBusy(true); setError(""); setNotice(""); setSiteProbe(null);
+    try { await request(action, { id: p.meta.id, ...data }); await reload(); setNotice(message); }
+    catch (e) { setError(pluginError(e)); }
+    finally { setBusy(false); }
   };
   return <div className="hpp-options"><ErrorMessage error={error} />
     <div className="plugin-forms-column"><PluginForms plugin={p} /></div><div className="plugin-options-column">
+    {isSource && <section className="plugin-site-section" aria-label="站点地址">
+      <div className="plugin-site-header">
+        <h3>站点地址</h3>
+        {p.siteOverride && <span className="source-type-label">{p.siteOverride.auto ? "自动调整" : "自定义"}</span>}
+        {p.detectedSiteChange && <span className="source-check-label" data-state="review">检测到变化</span>}
+      </div>
+      {p.detectedSiteChange && <div className="plugin-site-change" role="status">
+        <div>
+          <strong>检测到站点变更（HTTP {p.detectedSiteChange.status}）</strong>
+          <p>{p.detectedSiteChange.fromOrigin} → {p.detectedSiteChange.toOrigin}{p.detectedSiteChange.finalStatus && (p.detectedSiteChange.finalStatus < 200 || p.detectedSiteChange.finalStatus >= 300) ? ` · 目标 HTTP ${p.detectedSiteChange.finalStatus}` : ""}</p>
+        </div>
+        <div className="plugin-site-actions">
+          <Button variant="primary" size="sm" disabled={busy} onClick={() => void update("site.applyDetected", {}, "已应用新站点")}>应用新站点</Button>
+          <Button size="sm" disabled={busy} onClick={() => void update("site.dismissDetected", {}, "已忽略本次变更")}>忽略</Button>
+        </div>
+      </div>}
+      {canUseEndpoints && !!endpoints.length && <label className="hpp-setting">站点线路<GlassNativeSelect value={p.endpoint?.id || ""} disabled={busy} onChange={e => void update("endpoint.set", { endpointId: e.target.value })}>{endpoints.map(e => <option value={e.id} key={e.id}>{e.label || e.id} · {e.url}</option>)}</GlassNativeSelect></label>}
+      {canUseEndpoints && <div className="hpp-distribution-buttons"><Button size="sm" disabled={busy} onClick={() => {
+        setBusy(true); setError(""); setNotice(""); void request<Endpoint[]>("endpoint.list", {id:p.meta.id,refresh:true}).then(async r=>{setEndpoints(r);setProbes([]);await reload();}).catch(e=>setError(pluginError(e))).finally(()=>setBusy(false));
+      }}>刷新站点线路</Button><Button size="sm" disabled={busy} onClick={() => {
+        setBusy(true); setError(""); setNotice(""); void request<typeof probes>("endpoint.probe", {id:p.meta.id}).then(async r => { setProbes(r); await reload(); }).catch(e=>setError(pluginError(e))).finally(()=>setBusy(false));
+      }}>探测站点线路</Button></div>}
+      {!!probes.length && <ul className="hpp-probes">{probes.map(result=><li key={result.id}>{endpoints.find(e=>e.id===result.id)?.label||result.id} · {result.ok?`可达 · ${result.latencyMs} ms`:result.error||`HTTP ${result.status}`}{result.redirectedOrigin ? ` · 跳转至 ${result.redirectedOrigin} (${result.redirectStatus})` : ""}</li>)}</ul>}
+      <form className="plugin-site-form" onSubmit={event => {
+        event.preventDefault();
+        const trimmed = siteUrl.trim();
+        if (!trimmed || busy) return;
+        void update("site.set", { url: trimmed, ...(needsOriginHint && siteFrom.trim() ? { fromOrigin: siteFrom.trim() } : {}) }, "站点地址已保存");
+      }}>
+        {needsOriginHint && <GlassInput size="sm" className="plugin-site-input" type="url" aria-label="原站点地址" placeholder="原站点，如 https://old.example"
+          value={siteFrom} disabled={busy} onValueChange={setSiteFrom}/>}
+        <GlassInput size="sm" className="plugin-site-input" type="url" aria-label="站点地址" placeholder={p.siteBaseUrl || "https://example.com"}
+          value={siteUrl} disabled={busy} onValueChange={setSiteUrl}/>
+        <div className="plugin-site-actions">
+          <Button variant="primary" size="sm" type="submit" disabled={busy || !siteUrl.trim()}>保存站点</Button>
+          <Button size="sm" disabled={busy || !effectiveSite} onClick={() => {
+            setBusy(true); setError(""); setNotice("");
+            void request<NonNullable<typeof siteProbe>>("site.detect", { id: p.meta.id })
+              .then(async res => { setSiteProbe(res); await reload(); })
+              .catch(e => setError(pluginError(e)))
+              .finally(() => setBusy(false));
+          }}>检测站点</Button>
+          {p.siteOverride && <Button size="sm" disabled={busy} onClick={() => void update("site.reset", {}, "已恢复默认站点")}>恢复默认</Button>}
+        </div>
+      </form>
+      {p.siteBaseUrl && p.siteOverride && <p className="plugin-site-base">默认：{p.siteBaseUrl}</p>}
+      {siteProbe && <p className="hpp-muted" role="status">{siteProbe.redirectedOrigin
+        ? (siteProbe.applied
+          ? `检测到跳转至 ${siteProbe.redirectedOrigin}（HTTP ${siteProbe.redirectStatus}），已自动调整`
+          : `检测到跳转至 ${siteProbe.redirectedOrigin}（HTTP ${siteProbe.redirectStatus}）`)
+        : (siteProbe.ok ? `站点可达 · ${siteProbe.latencyMs} ms` : siteProbe.error || `HTTP ${siteProbe.status}`)}</p>}
+      <div className="plugin-site-auto">
+        <span>站点变化时自动调整</span>
+        <Switch size="sm" theme={theme} color="#30d158" checked={!!p.siteAutoAdjust} ariaLabel="检测到站点变化时自动调整" disabled={busy}
+          onChange={next => void update("site.setAutoAdjust", { enabled: next }, next ? "已开启站点自动调整" : "已关闭站点自动调整")}/>
+      </div>
+    </section>}
+    <PluginRepairPanel key={p.meta.id} plugin={p} reload={reload} />
     <label className="hpp-setting">代理访问
       <GlassNativeSelect value={p.proxyMode} disabled={busy} onChange={e => void update("proxy.plugin.set", { mode: e.target.value })}>
         <option value="default">跟随应用（{p.defaultProxyPolicy === "auto" ? "自动" : p.defaultProxyEnabled ? "使用默认代理" : "直连"}）</option>
@@ -585,13 +659,6 @@ function PluginOptions({ plugin: p, reload, children }: { plugin: InstalledPlugi
     </label>
     {p.meta.settings?.map(s => <div className="hpp-setting" key={s.key}><label htmlFor={`setting-${s.key}`}>{s.label}<small>{s.description}</small></label><SettingInput setting={s} theme={theme} value={settings[s.key]} disabled={busy || !settingsLoaded} onChange={v => setSettings(old => ({ ...old, [s.key]: v }))} /><Button size="sm" disabled={busy || !settingsLoaded} onClick={() => void update("settings.set", { key: s.key, value: settings[s.key] })}>保存</Button></div>)}
     {notice && <p role="status" className="hpp-muted">{notice}</p>}
-    {canUseEndpoints && !!endpoints.length && <label className="hpp-setting">站点线路<GlassNativeSelect value={p.endpoint?.id || ""} disabled={busy} onChange={e => void update("endpoint.set", { endpointId: e.target.value })}>{endpoints.map(e => <option value={e.id} key={e.id}>{e.label || e.id} · {e.url}</option>)}</GlassNativeSelect></label>}
-    {canUseEndpoints && <div className="hpp-distribution-buttons"><Button size="sm" disabled={busy} onClick={() => {
-      setBusy(true); setError(""); void request<Endpoint[]>("endpoint.list", {id:p.meta.id,refresh:true}).then(async r=>{setEndpoints(r);setProbes([]);await reload();}).catch(e=>setError(pluginError(e))).finally(()=>setBusy(false));
-    }}>刷新站点线路</Button><Button size="sm" disabled={busy} onClick={() => {
-      setBusy(true);setError("");void request<typeof probes>("endpoint.probe", {id:p.meta.id}).then(setProbes).catch(e=>setError(pluginError(e))).finally(()=>setBusy(false));
-    }}>探测站点线路</Button></div>}
-    {!!probes.length && <ul className="hpp-probes">{probes.map(result=><li key={result.id}>{endpoints.find(e=>e.id===result.id)?.label||result.id} · {result.ok?`可达 · ${result.latencyMs} ms`:result.error||`HTTP ${result.status}`}</li>)}</ul>}
     <Button size="sm" onClick={() => void request<unknown[]>("logs", { id: p.meta.id }).then(setLogs).catch(e => setError(pluginError(e)))}><IFileText size={16}/>读取运行日志</Button>
     {!!logs.length && <pre className="hpp-logs">{logs.map(x => JSON.stringify(x)).join("\n")}</pre>}{children}</div>
   </div>;
@@ -600,5 +667,5 @@ function SettingInput({ setting: s, theme, value, disabled, onChange }: { settin
   const id = `setting-${s.key}`;
   if (s.type === "switch") return <Checkbox id={id} size="sm" theme={theme} disabled={disabled} checked={value === true} onChange={onChange} />;
   if (s.type === "select") return <GlassNativeSelect id={id} disabled={disabled} value={String(value ?? "")} onChange={e => onChange(e.target.value)}>{s.options?.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</GlassNativeSelect>;
-  return <GlassInput id={id} type={s.type === "number" ? "number" : s.type === "password" ? "password" : "text"} disabled={disabled} placeholder={s.placeholder} min={s.min} max={s.max} value={String(value ?? "")} onValueChange={v => onChange(s.type === "number" ? Number(v) : v)} />;
+  return <GlassInput id={id} size="sm" className="hpp-setting-input" type={s.type === "number" ? "number" : s.type === "password" ? "password" : "text"} disabled={disabled} placeholder={s.placeholder} min={s.min} max={s.max} value={String(value ?? "")} onValueChange={v => onChange(s.type === "number" ? Number(v) : v)} />;
 }

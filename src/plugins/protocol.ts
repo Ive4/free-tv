@@ -25,7 +25,8 @@ export type Codec = "h264" | "hevc" | "av1";
 export type MediaFormat = "hls" | "dash" | "progressive";
 export type PlaybackReason = "play" | "preload" | "refresh";
 export type ResourceTransform = { type: "aes-cbc"; key: string; iv: string; padding?: "pkcs7" | "none" } | { type: "plugin"; name: string; state?: Json };
-export interface ResourceRef { url: string; headers?: Record<string, string>; transform?: ResourceTransform }
+export interface ResourceCandidate { url: string; headers?: Record<string, string>; transform?: ResourceTransform }
+export interface ResourceRef extends ResourceCandidate { fallbacks?: (string | ResourceCandidate)[] }
 export type ImageRef = string | ResourceRef;
 export interface Author { id: string; name: string; avatar?: ImageRef; description?: string; followers?: number }
 export interface MediaItem {

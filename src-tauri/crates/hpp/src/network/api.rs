@@ -55,6 +55,7 @@ pub(super) struct BufferedResponse {
     pub headers: HeaderMap,
     pub bytes: Vec<u8>,
     pub anonymous: bool,
+    pub egress_path: Option<String>,
 }
 
 impl BufferedResponse {
@@ -71,7 +72,14 @@ impl BufferedResponse {
                 }
             }
         }
-        Self { status: self.status, url: self.url.clone(), headers, bytes: self.bytes.clone(), anonymous: true }
+        Self {
+            status: self.status,
+            url: self.url.clone(),
+            headers,
+            bytes: self.bytes.clone(),
+            anonymous: true,
+            egress_path: response.egress_path.clone().or_else(|| self.egress_path.clone()),
+        }
     }
 
     pub(super) fn cache_size(&self) -> usize {
@@ -83,7 +91,75 @@ pub(super) struct Flight {
     pub(super) result: watch::Sender<Option<Result<Arc<BufferedResponse>>>>,
 }
 
+fn is_asset_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [
+        ".mp4", ".m3u8", ".mpd", ".ts", ".mkv", ".webm", ".flv", ".mp3", ".aac", ".jpg", ".jpeg",
+        ".png", ".webp", ".gif", ".svg", ".ico", ".css", ".js", ".woff", ".woff2", ".pdf", ".zip",
+        ".torrent",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+fn norm_site_path(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() { "/" } else { trimmed }
+}
+
 impl Network {
+    fn maybe_record_site_redirect(
+        &self,
+        initial_url: &Url,
+        final_url: &Url,
+        status: u16,
+        final_status: u16,
+    ) {
+        if initial_url.scheme() == "https" && final_url.scheme() != "https" {
+            return;
+        }
+        let initial_origin = initial_url.origin().ascii_serialization();
+        let final_origin = final_url.origin().ascii_serialization();
+        if initial_origin == final_origin || self.target(&final_origin).is_err() {
+            return;
+        }
+        if is_asset_path(initial_url.path()) || is_asset_path(final_url.path()) {
+            return;
+        }
+        let active = self.active_site_origin.lock().unwrap().clone();
+        if let Some(expected) = active.as_deref() {
+            if initial_origin != expected {
+                return;
+            }
+        } else if !matches!(status, 301 | 308) {
+            return;
+        }
+        let init_path = norm_site_path(initial_url.path());
+        let final_path = norm_site_path(final_url.path());
+        let path_matches = match status {
+            301 | 308 => init_path == final_path || final_path == "/",
+            302 | 307 => init_path == final_path,
+            _ => false,
+        };
+        if !path_matches {
+            return;
+        }
+        let mut slot = self.detected_redirect.lock().unwrap();
+        if slot
+            .as_ref()
+            .is_some_and(|cur| matches!(cur.status, 301 | 308) && !matches!(status, 301 | 308))
+        {
+            return;
+        }
+        *slot = Some(crate::DetectedSiteChange {
+            from_origin: initial_origin,
+            to_origin: final_origin,
+            status,
+            final_status: Some(final_status),
+            detected_at: crate::store::now(),
+        });
+    }
+
     pub(super) fn outgoing(
         &self,
         route: Route,
@@ -161,11 +237,17 @@ impl Network {
         cancel: &CancellationToken,
     ) -> Result<Response> {
         let Route::Auto(proxy, generation, plan) = outgoing.route.clone() else {
-            return self.send_once(outgoing, queue, cancel).await.map_err(|failure| failure.error);
+            return self
+                .send_once(outgoing, queue, cancel, Duration::from_secs(10))
+                .await
+                .map_err(|failure| failure.error);
         };
         let Some(proxy) = crate::proxy::auto::concrete_proxy(&proxy, &outgoing.target) else {
             outgoing.route = Route::Direct;
-            return self.send_once(outgoing, queue, cancel).await.map_err(|failure| failure.error);
+            return self
+                .send_once(outgoing, queue, cancel, Duration::from_secs(10))
+                .await
+                .map_err(|failure| failure.error);
         };
         let origin = outgoing.target.origin().ascii_serialization();
         let (sequence, recent) = self.auto_routes.lock().unwrap().start(&origin, generation);
@@ -176,8 +258,14 @@ impl Network {
         };
         let may_switch = matches!(outgoing.method, Method::GET | Method::HEAD) && outgoing.body.is_none();
         loop {
+            let can_switch = may_switch && plan.lock().unwrap().switched.is_none();
+            let connect_timeout = if can_switch {
+                Duration::from_secs(3)
+            } else {
+                Duration::from_secs(10)
+            };
             outgoing.route = if use_proxy { proxy.clone() } else { Route::Direct };
-            let result = self.send_once(outgoing.clone(), queue, cancel).await;
+            let result = self.send_once(outgoing.clone(), queue, cancel, connect_timeout).await;
             match result {
                 Ok(response) => {
                     if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
@@ -200,7 +288,7 @@ impl Network {
     }
 
     async fn send_once(
-        &self, outgoing: Outgoing, queue: Queue, cancel: &CancellationToken,
+        &self, outgoing: Outgoing, queue: Queue, cancel: &CancellationToken, connect_timeout: Duration,
     ) -> std::result::Result<Response, SendFailure> {
         if cancel.is_cancelled() {
             return Err(PluginError::cancelled().into());
@@ -215,7 +303,7 @@ impl Network {
             None
         };
         self.check_cooldown(host)?;
-        let (client, receipt) = self.client(&outgoing.route, &outgoing.target, cancel).await.map_err(|error| {
+        let (client, receipt) = self.client(&outgoing.route, &outgoing.target, connect_timeout, cancel).await.map_err(|error| {
             // These values come from the host's DNS boundary before any HTTP request.
             let connection = matches!(error.message.as_str(),
                 "DNS 解析超时" | "DNS 解析失败" | "内置代理 DNS 查询失败" | "内置代理 DNS 没有返回地址");
@@ -336,8 +424,11 @@ impl Network {
         max: usize,
         cancel: &CancellationToken,
         validator: Option<(&'static str, HeaderValue)>,
+        detect_site: bool,
     ) -> Result<Arc<BufferedResponse>> {
-        let initial = target.origin();
+        let initial_url = target.clone();
+        let initial = initial_url.origin();
+        let mut first_redirect_status = None;
         for hop in 0..=5 {
             target.set_fragment(None);
             if target.origin() != initial {
@@ -361,8 +452,23 @@ impl Network {
             if let Some(next) =
                 self.redirect(&target, response.status, &response.headers, follow, hop)?
             {
+                if first_redirect_status.is_none() {
+                    first_redirect_status = Some(response.status.as_u16());
+                }
                 target = next;
             } else {
+                if detect_site && follow {
+                    if let Some(status) = first_redirect_status {
+                        if response.url.origin() != initial_url.origin() {
+                            self.maybe_record_site_redirect(
+                                &initial_url,
+                                &response.url,
+                                status,
+                                response.status.as_u16(),
+                            );
+                        }
+                    }
+                }
                 return Ok(response);
             }
         }
@@ -397,6 +503,10 @@ impl Network {
             anonymous: response.extensions().get::<RedactedSetCookie>().is_none()
                 && response.extensions().get::<super::CredentialedResponse>().is_none()
                 && !response.headers().contains_key("set-cookie"),
+            egress_path: response
+                .extensions()
+                .get::<super::Egress>()
+                .and_then(|egress| egress.path.clone()),
         }))
     }
 
@@ -408,14 +518,17 @@ impl Network {
         cancel: &CancellationToken,
     ) -> Result<Arc<BufferedResponse>> {
         self.check_cooldown(outgoing.target.host_str().unwrap())?;
-        if !outgoing.route.stable() || outgoing.method != Method::GET
+        if outgoing.method != Method::GET
             || outgoing.headers.contains_key("authorization")
             || outgoing.headers.contains_key("cookie")
         {
             return self.read_hop(outgoing, follow, max, cancel).await;
         }
+        let Some(route_key) = self.cache_route_key(&outgoing.route, &outgoing.target).await else {
+            return self.read_hop(outgoing, follow, max, cancel).await;
+        };
         let key = json!([
-            outgoing.route.cache_key(),
+            route_key,
             self.strict(),
             outgoing.target.as_str(),
             outgoing

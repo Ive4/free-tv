@@ -31,12 +31,16 @@ impl Routes {
         format!("{}:{}", self.id, self.revision)
     }
 
+    pub(crate) fn known(&self, origin: &str, generation: u64) -> Option<bool> {
+        self.recent
+            .iter()
+            .find(|(site, version, _, _)| site == origin && *version == generation)
+            .map(|(_, _, _, proxy)| *proxy)
+    }
+
     pub(crate) fn start(&mut self, origin: &str, generation: u64) -> (u64, bool) {
         self.sequence = self.sequence.wrapping_add(1);
-        let proxy = self
-            .recent
-            .iter()
-            .any(|(site, version, _, proxy)| site == origin && *version == generation && *proxy);
+        let proxy = self.known(origin, generation).unwrap_or(false);
         (self.sequence, proxy)
     }
 
@@ -87,16 +91,23 @@ pub(crate) fn concrete_proxy(route: &Route, target: &Url) -> Option<Route> {
 
 pub(crate) fn connect_failed(error: &reqwest::Error) -> bool {
     use std::error::Error;
-    if !error.is_connect() {
-        return false;
-    }
     if error.is_timeout() {
         return true;
+    }
+    if !error.is_connect() {
+        return false;
     }
     let mut current = error.source();
     while let Some(cause) = current {
         if let Some(io) = cause.downcast_ref::<std::io::Error>() {
-            if socket_failed(io.kind()) {
+            if socket_failed(io.kind())
+                || matches!(
+                    io.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::UnexpectedEof
+                )
+            {
                 return true;
             }
         }

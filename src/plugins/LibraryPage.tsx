@@ -3,7 +3,7 @@ import { Notice, type OpenMedia } from "./BrowsePages";
 import { useHost, libraryKey, type LibraryEntry } from "./HostContext";
 import { pluginCommand, pluginError } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
-import { useAssetUrls } from "./MediaCards";
+import { usePreparedAssets } from "./MediaCards";
 import CoverImage from "../components/CoverImage";
 import { syncTracking } from "./tracking";
 import { LibrarySyncPanel, LibrarySyncTrigger, useLibrarySync } from "./LibrarySync";
@@ -258,13 +258,14 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
 function LibraryCard({entry,open,history,fail,selection}:{entry:LibraryEntry;open:OpenMedia;history:boolean;fail:(error:string)=>void;selection?:{checked:boolean;disabled:boolean;change:(checked:boolean)=>void}}) {
   const { theme } = useGlassPreferences();
   const host=useHost(),plugin=host.sources.find(p=>p.meta.id===entry.pluginId),installed=host.plugins.find(p=>p.meta.id===entry.pluginId);
-  const urls=useAssetUrls(entry.pluginId,plugin&&entry.item.cover?[entry.item.cover]:[]),progress=entry.lastProgress;
+  const { urls, pending } = usePreparedAssets(entry.pluginId, plugin && entry.item.cover ? [entry.item.cover] : []);
+  const progress = entry.lastProgress;
   const update = plugin && entry.trackingUpdate ? `更新至${entry.trackingUpdate.label}` : undefined;
   return <article className={"hpp-local-entry" + (selection?.checked ? " is-selected" : "")}>
     {selection && <div className="history-selection"><Checkbox size="sm" theme={theme} ariaLabel={"选择历史 · "+entry.item.title} label="选择" checked={selection.checked} disabled={selection.disabled} onChange={selection.change}/></div>}
-    <button type="button" className="hpp-library-cover" aria-label={history ? "继续观看" : "查看作品"} disabled={!plugin?.methods.includes("media.getDetail")} onClick={()=>open(entry.pluginId,entry.mediaId)}>
+    <button type="button" className="hpp-library-cover" aria-label={history ? "继续观看" : "查看作品"} disabled={!plugin?.methods.includes("media.getDetail")} onClick={()=>open(entry.pluginId,entry.mediaId,entry.item)}>
       <div className="hpp-poster">
-        <CoverImage src={urls[0]} loading="lazy"/>
+        <CoverImage src={urls[0]} pending={pending} loading="lazy"/>
         <small className={update ? "library-update-badge" : undefined} title={update}>{!plugin ? "来源不可用" : update || (history ? "继续观看" : entry.tracking ? "追更中" : "已收藏")}</small>
         {progress?.durationSec ? <>
           <div className="library-poster-progress" aria-hidden="true">
@@ -300,6 +301,6 @@ function AssociatedSources({ entry, open }: { entry: LibraryEntry; open: OpenMed
   }, [expanded, entry.pluginId, entry.mediaId, request]);
   return <div className="library-associated-sources"><button type="button" className="library-menu-item" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>关联来源</button>{expanded && <div className="library-associated-list"><Notice error={error}/>{sources.filter(e => host.prefs.mature || !host.plugins.find(p => p.meta.id === e.pluginId)?.meta.mature).map(source => {
     const plugin = host.sources.find(p => p.meta.id === source.pluginId);
-    return <button type="button" className="library-menu-item" key={libraryKey(source.pluginId, source.mediaId)} disabled={!plugin?.methods.includes("media.getDetail")} onClick={() => open(source.pluginId, source.mediaId)}>{source.item.title} · {plugin?.meta.name || source.pluginId}{plugin ? (source.trackingUpdate ? ` · 更新至${source.trackingUpdate.label}` : "") : " · 来源不可用"}</button>;
+    return <button type="button" className="library-menu-item" key={libraryKey(source.pluginId, source.mediaId)} disabled={!plugin?.methods.includes("media.getDetail")} onClick={() => open(source.pluginId, source.mediaId, source.item)}>{source.item.title} · {plugin?.meta.name || source.pluginId}{plugin ? (source.trackingUpdate ? ` · 更新至${source.trackingUpdate.label}` : "") : " · 来源不可用"}</button>;
   })}{!sources.length && !error && <p className="hpp-muted">尚未关联其他来源</p>}</div>}</div>;
 }

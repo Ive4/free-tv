@@ -216,29 +216,89 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await page.getByRole("button",{name:"全屏",exact:true}).click();await page.waitForFunction(()=>!!document.fullscreenElement);
   await page.getByRole("button",{name:"退出全屏",exact:true}).click();
   await page.getByRole("button",{name:"返回",exact:true}).click();
+  let releaseAssets, releaseImages;
+  const assetsGate = new Promise(resolve => { releaseAssets = resolve; });
+  const imageGate = new Promise(resolve => { releaseImages = resolve; });
+  const delayAssets = async route => {
+    if (route.request().postDataJSON()?.action === "assets.prepare") await assetsGate;
+    await route.fallback();
+  };
+  const delayImages = async route => {
+    await imageGate;
+    await route.fallback();
+  };
   const undecodableCover = page.waitForResponse(response => response.ok()
     && response.request().resourceType() === "image"
     && response.headers()["content-type"] === "application/octet-stream");
-  await rail.getByRole("button",{name:"分类",exact:true}).click();
-  await page.locator(".category-listing").first().waitFor();
-  await undecodableCover;
-  await page.waitForFunction(() => {
-    const image = document.querySelector(".category-listing .hpp-media-card img");
-    return image?.naturalWidth > 0 && new URL(image.currentSrc).origin !== location.origin;
-  });
-  const cards = page.locator(".category-listing .hpp-media-card");
-  const missingCover = cards.nth(1).locator("img");
-  assert.equal(await missingCover.count(), 1, "A card without a cover displays the built-in artwork");
-  const defaultCover = await missingCover.evaluate(async image => {
-    await image.decode();
-    return image.currentSrc;
-  });
-  assert.equal(new URL(defaultCover).origin, new URL(page.url()).origin);
-  await page.waitForFunction(fallback => {
-    const image = document.querySelectorAll(".category-listing .hpp-media-card")[2]?.querySelector("img");
-    return image?.currentSrc === fallback && image.naturalWidth > 0;
-  }, defaultCover);
-  report.passed.push("Category cards show the bundled artwork for both missing and undecodable covers and keep valid covers");
+  await page.route(ipc, delayAssets);
+  await page.route("**/hpp/**", delayImages);
+  let defaultCover;
+  try {
+    await rail.getByRole("button",{name:"分类",exact:true}).click();
+    await page.locator(".category-listing .hpp-media-card").nth(2).waitFor();
+    const cards = page.locator(".category-listing .hpp-media-card");
+    const missingCover = cards.nth(1).locator("img");
+    assert.equal(await missingCover.count(), 1, "A card without a cover displays the built-in artwork");
+    await page.waitForFunction(() => {
+      const image = document.querySelectorAll(".category-listing .hpp-media-card")[1]?.querySelector("img");
+      return image?.dataset.coverState === "fallback" && image.naturalWidth > 0;
+    });
+    defaultCover = await missingCover.evaluate(async image => {
+      await image.decode();
+      return image.currentSrc;
+    });
+    assert.equal(new URL(defaultCover).origin, new URL(page.url()).origin);
+
+    for (const index of [0, 2]) {
+      const preparingState = await cards.nth(index).locator("img").evaluate(image => {
+        const rect = image.getBoundingClientRect();
+        return {
+          state: image.dataset.coverState,
+          srcAttr: image.getAttribute("src"),
+          backgroundImage: getComputedStyle(image).backgroundImage,
+          width: rect.width,
+          height: rect.height,
+        };
+      });
+      assert.equal(preparingState.state, "loading");
+      assert.equal(preparingState.srcAttr, null);
+      assert.notEqual(preparingState.backgroundImage, "none");
+      assert(preparingState.width > 0 && preparingState.height > 0);
+    }
+
+    releaseAssets();
+    await page.waitForFunction(() => {
+      const cards = document.querySelectorAll(".category-listing .hpp-media-card");
+      return [0, 2].every(index => cards[index]?.querySelector("img")?.getAttribute("src")?.includes("/hpp/"));
+    });
+    for (const index of [0, 2]) {
+      const fetchingState = await cards.nth(index).locator("img").evaluate(image => ({
+        state: image.dataset.coverState,
+        currentSrc: image.currentSrc,
+        backgroundImage: getComputedStyle(image).backgroundImage,
+      }));
+      assert.equal(fetchingState.state, "loading");
+      assert.notEqual(fetchingState.currentSrc, defaultCover);
+      assert.notEqual(fetchingState.backgroundImage, "none");
+    }
+
+    releaseImages();
+    await undecodableCover;
+    await page.waitForFunction(() => {
+      const image = document.querySelector(".category-listing .hpp-media-card img");
+      return image?.dataset.coverState === "loaded" && image.naturalWidth > 0 && new URL(image.currentSrc).origin !== location.origin;
+    });
+    await page.waitForFunction(fallback => {
+      const image = document.querySelectorAll(".category-listing .hpp-media-card")[2]?.querySelector("img");
+      return image?.dataset.coverState === "fallback" && image.currentSrc === fallback && image.naturalWidth > 0;
+    }, defaultCover);
+  } finally {
+    releaseAssets();
+    releaseImages();
+    await page.unroute("**/hpp/**", delayImages);
+    await page.unroute(ipc, delayAssets);
+  }
+  report.passed.push("Category cards show the loading artwork while preparing and fetching, switch to real covers on success, and fall back to bundled artwork when missing or undecodable");
   await page.screenshot({animations:"disabled",path:join(output,"restored-desktop-category.png")});
   await page.locator(".category-listing .hpp-media-card").first().click();
   assert.equal(await page.locator("video:visible").count(),0);

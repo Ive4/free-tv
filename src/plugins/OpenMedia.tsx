@@ -67,7 +67,7 @@ export default function OpenMedia({ active, onBack }: { active: boolean; onBack:
       if (address.trim()) void begin(requestId => pluginCommand("media.open_input", { url: address, requestId }));
     }}>
       <label htmlFor={inputId}>媒体地址</label>
-      <GlassInput id={inputId} value={address} onValueChange={setAddress} onClear={() => setAddress("")} placeholder="磁力、MP4、HLS 或 DASH 地址" />
+      <GlassInput id={inputId} className="w-full max-w-[560px]" value={address} onValueChange={setAddress} onClear={() => setAddress("")} placeholder="磁力、MP4、HLS 或 DASH 地址" />
       <Button variant="primary" size="sm" type="submit" disabled={busy || !address.trim()}>播放</Button>
       <Button size="sm" disabled={busy} onClick={() => void begin(requestId => invoke("media_open_file", { requestId }))}>选择本地文件</Button>
       {busy && <Button size="sm" onClick={() => { cancel(); setBusy(false); }}>取消</Button>}

@@ -532,3 +532,162 @@ export default () => ({{
     assert!(cleared.is_null());
     server.abort();
 }
+
+#[tokio::test]
+async fn manual_invalidation_works_without_prior_check_and_supports_undo() {
+    let (origin, server) = serve(Router::new().route("/clip.mp4", get(mp4_prefix))).await;
+    let directory = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(directory.path().into(), Some(false)).unwrap());
+    let unchecked_code = source(
+        "manual-unchecked",
+        r#"throw new hg.PluginError("UPSTREAM_CHANGED", "分类不可用");"#,
+    );
+    let checked_code = source(
+        "manual-checked",
+        r#"return {items:[{id:"one",title:"影片",type:"movie"}]};"#,
+    )
+    .replace("https://media.example/item.mp4", &format!("{origin}/clip.mp4"));
+    manager.import_code(unchecked_code, None, false).await.unwrap();
+    manager.import_code(checked_code, None, false).await.unwrap();
+
+    let list = dispatch(&manager, "list".into(), json!({})).await.unwrap();
+    let unchecked = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["meta"]["id"] == "fixture.manual-unchecked")
+        .unwrap();
+    let unchecked_rev = unchecked["revision"].as_str().unwrap().to_owned();
+
+    // Probe-verified invalidation still rejects an unchecked plugin.
+    assert!(dispatch(
+        &manager,
+        "source.setAvailability".into(),
+        json!({"mode":"invalid","targets":[{"id":"fixture.manual-unchecked","revision":unchecked_rev}]}),
+    )
+    .await
+    .is_err());
+
+    // Manual invalidation succeeds without any source.check and persists across restart.
+    dispatch(
+        &manager,
+        "source.setAvailability".into(),
+        json!({"mode":"manualInvalid","targets":[{"id":"fixture.manual-unchecked","revision":unchecked_rev}]}),
+    )
+    .await
+    .unwrap();
+    drop(manager);
+
+    let reopened = Arc::new(PluginManager::with_mode(directory.path().into(), Some(false)).unwrap());
+    let list = dispatch(&reopened, "list".into(), json!({})).await.unwrap();
+    let unchecked = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["meta"]["id"] == "fixture.manual-unchecked")
+        .unwrap();
+    assert_eq!(unchecked["sourceInvalid"], true);
+    assert_eq!(unchecked["enabled"], true);
+    let unchecked_rev = unchecked["revision"].as_str().unwrap().to_owned();
+
+    // Stale revision is rejected for manualUndo, keeping sourceInvalid true.
+    assert!(dispatch(
+        &reopened,
+        "source.setAvailability".into(),
+        json!({"mode":"manualUndo","targets":[{"id":"fixture.manual-unchecked","revision":"obsolete"}]}),
+    )
+    .await
+    .is_err());
+    let list = dispatch(&reopened, "list".into(), json!({})).await.unwrap();
+    assert_eq!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["meta"]["id"] == "fixture.manual-unchecked")
+            .unwrap()["sourceInvalid"],
+        true
+    );
+
+    // Current revision succeeds for manualUndo.
+    dispatch(
+        &reopened,
+        "source.setAvailability".into(),
+        json!({"mode":"manualUndo","targets":[{"id":"fixture.manual-unchecked","revision":unchecked_rev}]}),
+    )
+    .await
+    .unwrap();
+    let list = dispatch(&reopened, "list".into(), json!({})).await.unwrap();
+    assert_eq!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["meta"]["id"] == "fixture.manual-unchecked")
+            .unwrap()["sourceInvalid"],
+        false
+    );
+
+    // Manual invalidation clears a prior Available check so restore requires re-testing.
+    let checked = check(&reopened, "manual-checked").await;
+    assert_eq!(checked["check"]["state"], "available");
+    let checked_rev = checked["revision"].as_str().unwrap().to_owned();
+    dispatch(
+        &reopened,
+        "source.setAvailability".into(),
+        json!({"mode":"manualInvalid","targets":[{"id":"fixture.manual-checked","revision":checked_rev}]}),
+    )
+    .await
+    .unwrap();
+    let list = dispatch(&reopened, "list".into(), json!({})).await.unwrap();
+    let checked_entry = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["meta"]["id"] == "fixture.manual-checked")
+        .unwrap();
+    assert_eq!(checked_entry["sourceInvalid"], true);
+    assert!(checked_entry.get("sourceCheck").is_none());
+    assert!(dispatch(
+        &reopened,
+        "source.setAvailability".into(),
+        json!({"mode":"restore","targets":[{"id":"fixture.manual-checked","revision":checked_rev}]}),
+    )
+    .await
+    .is_err());
+
+    let rechecked = check(&reopened, "manual-checked").await;
+    assert_eq!(rechecked["check"]["state"], "available");
+    dispatch(
+        &reopened,
+        "source.setAvailability".into(),
+        json!({"mode":"restore","targets":[{"id":"fixture.manual-checked","revision":rechecked["revision"]}]}),
+    )
+    .await
+    .unwrap();
+    let list = dispatch(&reopened, "list".into(), json!({})).await.unwrap();
+    assert_eq!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["meta"]["id"] == "fixture.manual-checked")
+            .unwrap()["sourceInvalid"],
+        false
+    );
+
+    // Disabled plugins cannot be manually marked invalid.
+    dispatch(
+        &reopened,
+        "enable".into(),
+        json!({"id":"fixture.manual-unchecked","enabled":false}),
+    )
+    .await
+    .unwrap();
+    let disabled_err = dispatch(
+        &reopened,
+        "source.setAvailability".into(),
+        json!({"mode":"manualInvalid","targets":[{"id":"fixture.manual-unchecked","revision":unchecked_rev}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(disabled_err.code, "INVALID_ARGUMENT");
+    server.abort();
+}

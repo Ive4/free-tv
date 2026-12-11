@@ -43,8 +43,8 @@ function animateDetailExit(dialog: HTMLDialogElement, duration: number, transfor
 }
 
 /** The same decision surface is used by discovery, search and the library. */
-export default function MediaDetailSheet({ item, poster, source, favorite, onFavorite, onClose, onPlay, playLabel, busy, error, onRetry, children }: {
-  item: MediaDetail | MediaItem | null; poster?: string; source: string; favorite: boolean;
+export default function MediaDetailSheet({ item, poster, posterPending, source, favorite, onFavorite, onClose, onPlay, playLabel, busy, error, onRetry, children }: {
+  item: MediaDetail | MediaItem | null; poster?: string; posterPending?: boolean; source: string; favorite: boolean;
   onFavorite: () => void; onClose: () => void; onPlay: () => void; playLabel: string;
   busy: boolean; error: string; onRetry: () => void; children: ReactNode;
 }) {
@@ -89,7 +89,7 @@ export default function MediaDetailSheet({ item, poster, source, favorite, onFav
         </IconButton>
       </div></header>
       <div className="hg-detail-scroll">
-        <div className="hg-detail-hero"><div className="hg-detail-cover"><CoverImage src={poster}/></div>
+        <div className="hg-detail-hero"><div className="hg-detail-cover"><CoverImage src={poster} pending={posterPending}/></div>
           <div><h1>{item?.title || "正在读取作品…"}</h1><p>{[item?.year,
             item?.totalEpisodes !== undefined ? `共 ${item.totalEpisodes} 集` : undefined,
             item?.episodeCount !== undefined && item.episodeCount !== item.totalEpisodes ? `已更新 ${item.episodeCount} 集` : undefined,

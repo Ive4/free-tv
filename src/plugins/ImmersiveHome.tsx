@@ -11,7 +11,7 @@ import PluginMediaDetail from "./PluginMediaDetail";
 import PluginListFeedback from "./PluginListFeedback";
 import { Notice, type OpenMedia } from "./BrowsePages";
 import { useStore } from "../store";
-import { useAssetUrls } from './MediaCards';
+import { usePreparedAssets } from './MediaCards';
 import CoverImage from "../components/CoverImage";
 import { contentSnapshot, metadataCacheGeneration, readMetadata } from './metadataCache';
 import { fmtTime } from "../format";
@@ -63,7 +63,7 @@ export default function ImmersiveHome(props: { open: OpenMedia; manage: () => vo
       const source = sources.find(p=>p.meta.id===entry.pluginId);
       const {playlistId,episodeId} = entry.lastProgress;
       return <ResumeCard key={libraryKey(entry.pluginId,entry.mediaId)} entry={entry} available={!!source} artwork={!paused && !!source}
-        onClick={()=>source ? app.push({kind:"media",pluginId:entry.pluginId,mediaId:entry.mediaId,start:{playlistId,episodeId}}) : props.open(entry.pluginId,entry.mediaId)}/>;
+        onClick={()=>source ? app.push({kind:"media",pluginId:entry.pluginId,mediaId:entry.mediaId,start:{playlistId,episodeId,resume:true}}) : props.open(entry.pluginId,entry.mediaId)}/>;
     })}</div></section>}
     {active && <SourcePicker opening={selecting} plugins={available} close={()=>setSelecting(null)} manage={props.manage}/>}
   </div>;
@@ -71,10 +71,10 @@ export default function ImmersiveHome(props: { open: OpenMedia; manage: () => vo
 
 function ResumeCard({ entry, available, artwork, onClick }: {entry: LibraryEntry & {lastProgress: LocalProgress}; available: boolean; artwork: boolean; onClick: () => void}) {
   const cover = entry.item.backdrop || entry.item.cover;
-  const [url] = useAssetUrls(entry.pluginId, artwork && cover ? [cover] : []);
+  const { urls: [url], pending } = usePreparedAssets(entry.pluginId, artwork && cover ? [cover] : []);
   const {positionSec,durationSec} = entry.lastProgress;
   return <button className="cinema-resume" onClick={onClick} aria-label={`${available?"继续观看":"来源不可用"} · ${entry.item.title}`}>
-    <span className="cinema-thumb"><CoverImage src={url}/>{available && <span className="cinema-thumb-play"><IPlayF size={12}/></span>}</span>
+    <span className="cinema-thumb"><CoverImage src={url} pending={pending}/>{available && <span className="cinema-thumb-play"><IPlayF size={12}/></span>}</span>
     <span><strong>{entry.item.title}</strong><small>{!available?"来源不可用":durationSec && durationSec>positionSec ? `剩余 ${Math.ceil((durationSec-positionSec)/60)} 分钟` : `看到 ${fmtTime(positionSec)}`}</small>
     {!!durationSec && <progress aria-label="观看进度" max={durationSec} value={positionSec}/>}</span>
   </button>;
@@ -174,10 +174,10 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
   const current = queue[index];
   const loadingContent = chosen.length > 0 && (busy || settledSignature !== signature);
   const snapshotCover = !current && (snapshot?.item.backdrop || snapshot?.item.cover);
-  const [snapshotPoster] = useAssetUrls(snapshot?.plugin.meta.id || "", snapshotCover ? [snapshotCover] : []);
+  const snapshotPoster = usePreparedAssets(snapshot?.plugin.meta.id || "", snapshotCover ? [snapshotCover] : []);
   const before = queue[index - 1], after = queue[index + 1];
-  const beforePoster = useAssetUrls(before?.plugin.meta.id || '', before?.item.cover ? [before.item.cover] : [])[0];
-  const afterPoster = useAssetUrls(after?.plugin.meta.id || '', after?.item.cover ? [after.item.cover] : [])[0];
+  const beforePoster = usePreparedAssets(before?.plugin.meta.id || '', before?.item.cover ? [before.item.cover] : []);
+  const afterPoster = usePreparedAssets(after?.plugin.meta.id || '', after?.item.cover ? [after.item.cover] : []);
   useEffect(() => {
     if (active && more && queue.length - index < 4 && !loading.current) void load();
   }, [active, index, queue.length, more]);
@@ -187,9 +187,9 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
     return () => clearTimeout(timer);
   }, [active, after?.plugin.meta.id, after?.plugin.revision, after?.item.id]);
   return <div className="legacy-home">
-    {current ? <PluginMediaDetail key={JSON.stringify([current.plugin.meta.id,current.plugin.revision,current.item.id])} active={active} plugin={current.plugin} mediaId={current.item.id} entryEpisodeId={current.item.entryEpisodeId} entryItem={current.item} manage={manage} onSwitch={(pluginId,mediaId,start)=>app.push({kind:"media",pluginId,mediaId,start})} presentation={{mode:"preview",onChooseSource:settings,title:current.item.title,queueIndex:index,total:queue.length,onNext:index+1<queue.length||more?next:undefined,onPrevious:index?previous:undefined,nextPreview:after?{title:after.item.title,poster:afterPoster}:undefined,previousPreview:before?{title:before.item.title,poster:beforePoster}:undefined}}/>
+    {current ? <PluginMediaDetail key={JSON.stringify([current.plugin.meta.id,current.plugin.revision,current.item.id])} active={active} plugin={current.plugin} mediaId={current.item.id} entryEpisodeId={current.item.entryEpisodeId} entryItem={current.item} manage={manage} onSwitch={(pluginId,mediaId,start)=>app.push({kind:"media",pluginId,mediaId,start})} presentation={{mode:"preview",onChooseSource:settings,title:current.item.title,queueIndex:index,total:queue.length,onNext:index+1<queue.length||more?next:undefined,onPrevious:index?previous:undefined,nextPreview:after?{title:after.item.title,poster:afterPoster.urls[0],posterPending:afterPoster.pending}:undefined,previousPreview:before?{title:before.item.title,poster:beforePoster.urls[0],posterPending:beforePoster.pending}:undefined}}/>
       : <div className="cinema-home-empty">
-        {snapshot && <CoverImage src={snapshotPoster} className="w-auto max-w-1/2 max-h-[42vh] rounded-lg object-contain"/>}
+        {snapshot && <CoverImage src={snapshotPoster.urls[0]} pending={snapshotPoster.pending} className="cinema-snapshot-cover w-auto max-w-1/2 max-h-[42vh] rounded-lg object-contain"/>}
         {snapshot && <h1>{snapshot.item.title}</h1>}
         {host.pluginList.kind !== "ready" ? <PluginListFeedback state={host.pluginList} retry={host.reload} media/>
           : loadingContent ? <LoadingStatus media>正在加载首页内容…</LoadingStatus> : <>

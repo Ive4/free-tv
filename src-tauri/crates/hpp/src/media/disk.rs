@@ -1,5 +1,281 @@
 use super::*;
 use crate::disk_cache::{Entry, Metadata, Ticket};
+use axum::http::HeaderValue;
+
+fn response_builder_from(status: StatusCode, headers: &HeaderMap) -> axum::http::response::Builder {
+    let mut response = Response::builder()
+        .status(status)
+        .header("cache-control", "no-store");
+    for name in [
+        "content-type",
+        "content-length",
+        "content-range",
+        "accept-ranges",
+        "etag",
+        "last-modified",
+    ] {
+        if let Some(value) = headers.get(name) {
+            response = response.header(name, value);
+        }
+    }
+    response
+}
+
+fn response_builder(upstream: &reqwest::Response) -> axum::http::response::Builder {
+    response_builder_from(upstream.status(), upstream.headers())
+}
+
+fn preserved_304_headers(upstream: &HeaderMap, saved: &Metadata) -> HeaderMap {
+    let mut out = upstream.clone();
+    let upstream_is_img = out
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(super::image::is_image_mime);
+    if !upstream_is_img {
+        if let Some(ct) = saved
+            .response_headers()
+            .get("content-type")
+            .filter(|v| v.to_str().ok().is_some_and(super::image::is_image_mime))
+        {
+            out.insert("content-type", ct.clone());
+        }
+    }
+    out
+}
+
+pub(super) enum CandidateFetch {
+    Hit(Response<Body>),
+    Uncacheable,
+    Failed(crate::repair::ImageFailureSample, Result<Response<Body>>),
+}
+
+pub(super) async fn proxy_buffered_image(
+    manager: &Arc<PluginManager>,
+    session: &Session,
+    resource: &Resource,
+    route: &crate::proxy::Route,
+    kind: CacheKind,
+) -> Result<CandidateFetch> {
+    let (network, revision) = &session.providers[&resource.provider];
+    let headers = network::headers(&resource.headers)?;
+    let Some(target) = network.cache_target_for(&resource.url, &headers, true) else {
+        return Ok(CandidateFetch::Uncacheable);
+    };
+    let Some(scope) = manager.disk_media_scope(&resource.provider, revision).await else {
+        return Ok(CandidateFetch::Uncacheable);
+    };
+    route.prefer_proxy(resource.proxy_hint);
+    let Some(route_key) = network.cache_route_key(route, &target).await else {
+        return Ok(CandidateFetch::Uncacheable);
+    };
+    let image_transform = (!resource.transforms["image"].is_null()).then(|| &resource.transforms["image"]);
+    let mut identity = json!([
+        target.as_str(),
+        resource.headers,
+        scope,
+        network.strict(),
+        route_key
+    ]);
+    if let Some(tx) = image_transform {
+        identity = json!(["image-transform", tx, identity]);
+    }
+    let Some(mut ticket) = manager
+        .disk_cache
+        .start(kind, &resource.provider, identity, &session.cancel)
+        .await?
+    else {
+        return Ok(CandidateFetch::Uncacheable);
+    };
+    if session.cancel.is_cancelled() {
+        return Err(PluginError::cancelled());
+    }
+    if network.cache_target_for(&resource.url, &headers, true).is_none() {
+        return Ok(CandidateFetch::Uncacheable);
+    }
+    let old = ticket.entry.take();
+    if old.as_ref().is_some_and(|entry| entry.meta.fresh()) {
+        let entry = old.unwrap();
+        return Ok(CandidateFetch::Hit(cached(&entry.meta, entry.body, false)));
+    }
+    let validator = old.as_ref().and_then(|entry| entry.meta.validator());
+    let send_upstream = |validator| {
+        let headers = headers.clone();
+        async move {
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                network.request_with_validator(
+                    route,
+                    &resource.url,
+                    Method::GET,
+                    headers,
+                    None,
+                    true,
+                    true,
+                    network::Queue::Media,
+                    &session.cancel,
+                    validator,
+                ),
+            )
+            .await
+        }
+    };
+    let map_fetch_error = |upstream_res: std::result::Result<Result<reqwest::Response>, tokio::time::error::Elapsed>| -> Result<std::result::Result<reqwest::Response, CandidateFetch>> {
+        match upstream_res {
+            Ok(Ok(res)) => Ok(Ok(res)),
+            Ok(Err(err)) => {
+                if err.code == "CANCELLED" {
+                    return Err(err);
+                }
+                let sample = crate::repair::make_failure_sample(
+                    crate::repair::ImageIssueKind::Network,
+                    &resource.url,
+                    None,
+                    None,
+                    None,
+                );
+                Ok(Err(CandidateFetch::Failed(sample, Err(err))))
+            }
+            Err(_) => {
+                let sample = crate::repair::make_failure_sample(
+                    crate::repair::ImageIssueKind::Network,
+                    &resource.url,
+                    None,
+                    None,
+                    None,
+                );
+                Ok(Err(CandidateFetch::Failed(sample, Err(PluginError::timeout()))))
+            }
+        }
+    };
+    let mut upstream = match map_fetch_error(send_upstream(validator).await)? {
+        Ok(res) => res,
+        Err(failed) => return Ok(failed),
+    };
+    let same_egress = |response: &reqwest::Response| {
+        response
+            .extensions()
+            .get::<network::Egress>()
+            .and_then(|egress| egress.path.as_deref())
+            == Some(route_key.as_str())
+    };
+    if upstream.status() == StatusCode::NOT_MODIFIED
+        && !(Network::cacheable_response(&upstream, &target) && same_egress(&upstream))
+    {
+        upstream = match map_fetch_error(send_upstream(None).await)? {
+            Ok(res) => res,
+            Err(failed) => return Ok(failed),
+        };
+    }
+    let status = upstream.status();
+    let final_url = upstream.url().to_string();
+    let allowed = Network::cacheable_response(&upstream, &target) && same_egress(&upstream);
+    let freshness = |headers: &HeaderMap, previous: Option<&Metadata>| {
+        if target.query().is_some() {
+            Metadata::with_ttl(headers, previous, 0, 86_400_000, true)
+        } else {
+            Metadata::refreshed(headers, previous, kind)
+        }
+    };
+    if status == StatusCode::NOT_MODIFIED && allowed {
+        if let Some(entry) = old {
+            let refreshed_headers = preserved_304_headers(upstream.headers(), &entry.meta);
+            let meta = freshness(&refreshed_headers, Some(&entry.meta));
+            let response = cached(meta.as_ref().unwrap_or(&entry.meta), entry.body.clone(), false);
+            ticket
+                .finish(meta.map(|meta| Entry {
+                    meta,
+                    body: entry.body,
+                }))
+                .await;
+            return Ok(CandidateFetch::Hit(response));
+        }
+    }
+    let upstream_ct = upstream
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    if !status.is_success() {
+        if !status.is_server_error() {
+            ticket.finish(None).await;
+        }
+        let sample = crate::repair::make_failure_sample(
+            super::issue_kind_for_status(status),
+            &final_url,
+            Some(status.as_u16()),
+            (!upstream_ct.is_empty()).then_some(upstream_ct.as_str()),
+            None,
+        );
+        return Ok(CandidateFetch::Failed(
+            sample,
+            Ok(Response::builder().status(status).body(Body::empty()).unwrap()),
+        ));
+    }
+    let data = super::read_upstream(&mut upstream, &session.cancel, MAX_RESOURCE).await?;
+    let (plain, norm_ct) = if let Some(tx) = image_transform.filter(|t| t["type"] == "aes-cbc") {
+        let head = data[..data.len().min(16)].to_vec();
+        match super::image::decrypt_aes_cbc_image(tx, &upstream_ct, data) {
+            Ok((plain, norm_ct, _)) => (plain, norm_ct),
+            Err(err) => {
+                ticket.finish(None).await;
+                let sample = crate::repair::make_failure_sample(
+                    crate::repair::ImageIssueKind::DecryptFailed,
+                    &final_url,
+                    Some(status.as_u16()),
+                    (!upstream_ct.is_empty()).then_some(upstream_ct.as_str()),
+                    Some(&head),
+                );
+                return Ok(CandidateFetch::Failed(
+                    sample,
+                    Err(PluginError::new("UNSUPPORTED", err.message)),
+                ));
+            }
+        }
+    } else if super::image::is_valid_fallback_candidate(&upstream_ct, &data) {
+        let ct = if super::image::is_image_mime(&upstream_ct) {
+            upstream_ct.clone()
+        } else {
+            super::image::sniff_image_mime(&data)
+                .unwrap_or(&upstream_ct)
+                .to_owned()
+        };
+        (data, ct)
+    } else {
+        ticket.finish(None).await;
+        let issue = super::image::classify_non_image(&upstream_ct, &data)
+            .unwrap_or(crate::repair::ImageIssueKind::EncryptedOrNonImage);
+        let sample = crate::repair::make_failure_sample(
+            issue,
+            &final_url,
+            Some(status.as_u16()),
+            (!upstream_ct.is_empty()).then_some(upstream_ct.as_str()),
+            Some(&data),
+        );
+        return Ok(CandidateFetch::Failed(
+            sample,
+            Err(PluginError::new("UNSUPPORTED", "候选图片返回非图片数据")),
+        ));
+    };
+    let mut cache_headers = upstream.headers().clone();
+    if let Ok(value) = HeaderValue::from_str(&norm_ct) {
+        cache_headers.insert("content-type", value);
+    }
+    let entry = (allowed && status == StatusCode::OK && plain.len() <= MAX_RESOURCE)
+        .then(|| freshness(&cache_headers, None))
+        .flatten()
+        .map(|meta| Entry {
+            meta,
+            body: plain.clone(),
+        });
+    ticket.finish(entry).await;
+    Ok(CandidateFetch::Hit(super::bounded_response(
+        plain,
+        &norm_ct,
+        Method::GET,
+        &HeaderMap::new(),
+    )?))
+}
 
 pub(super) async fn proxy(
     manager: &PluginManager,
@@ -12,10 +288,16 @@ pub(super) async fn proxy(
     let headers = network::headers(&resource.headers)?;
     let artwork = kind == CacheKind::Images;
     let subtitle = resource.subtitle_format.as_deref();
+    let image_transform = (artwork && !resource.transforms["image"].is_null())
+        .then(|| &resource.transforms["image"]);
     let Some(target) = network.cache_target_for(&resource.url, &headers, artwork) else {
         return Ok(None);
     };
     let Some(scope) = manager.disk_media_scope(&resource.provider, revision).await else {
+        return Ok(None);
+    };
+    route.prefer_proxy(resource.proxy_hint);
+    let Some(route_key) = network.cache_route_key(route, &target).await else {
         return Ok(None);
     };
     let mut identity = json!([
@@ -23,10 +305,13 @@ pub(super) async fn proxy(
         resource.headers,
         scope,
         network.strict(),
-        route.cache_key()
+        route_key
     ]);
     if let Some(format) = subtitle {
         identity = json!(["subtitle", format, identity]);
+    }
+    if let Some(tx) = image_transform {
+        identity = json!(["image-transform", tx, identity]);
     }
     let Some(mut ticket) = manager
         .disk_cache
@@ -47,32 +332,107 @@ pub(super) async fn proxy(
     let old = ticket.entry.take();
     if old.as_ref().is_some_and(|entry| entry.meta.fresh()) {
         let entry = old.unwrap();
-        return Ok(Some(cached(
+        if artwork {
+            manager.image_diagnostics.record_ok(&resource.provider);
+        }
+        let via_proxy = route_key != "direct";
+        let mut response = cached(
             &entry.meta,
             entry.body,
             subtitle == Some("srt"),
-        )));
+        );
+        response.extensions_mut().insert(network::Egress {
+            path: Some(route_key),
+            via_proxy,
+        });
+        return Ok(Some(response));
     }
     let validator = old.as_ref().and_then(|entry| entry.meta.validator());
-    let mut upstream = tokio::time::timeout(
-        Duration::from_secs(20),
-        network.request_with_validator(
+    let send_upstream = |validator| {
+        let headers = headers.clone();
+        async move {
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                network.request_with_validator(
+                    route,
+                    &resource.url,
+                    Method::GET,
+                    headers,
+                    None,
+                    true,
+                    true,
+                    network::Queue::Media,
+                    &session.cancel,
+                    validator,
+                ),
+            )
+            .await
+        }
+    };
+    let map_disk_error = |upstream_res: std::result::Result<Result<reqwest::Response>, tokio::time::error::Elapsed>| -> Result<reqwest::Response> {
+        match upstream_res {
+            Ok(Ok(res)) => Ok(res),
+            Ok(Err(err)) => {
+                if artwork && err.code != "CANCELLED" {
+                    manager.image_diagnostics.record_failure(
+                        &resource.provider,
+                        crate::repair::make_failure_sample(
+                            crate::repair::ImageIssueKind::Network,
+                            &resource.url,
+                            None,
+                            None,
+                            None,
+                        ),
+                    );
+                }
+                Err(err)
+            }
+            Err(_) => {
+                if artwork {
+                    manager.image_diagnostics.record_failure(
+                        &resource.provider,
+                        crate::repair::make_failure_sample(
+                            crate::repair::ImageIssueKind::Network,
+                            &resource.url,
+                            None,
+                            None,
+                            None,
+                        ),
+                    );
+                }
+                Err(PluginError::timeout())
+            }
+        }
+    };
+    let mut upstream = map_disk_error(send_upstream(validator).await)?;
+    let mut egress = upstream.extensions().get::<network::Egress>().cloned();
+    super::check_session_egress(
+        session,
+        resource,
+        route,
+        upstream.url(),
+        upstream.status(),
+        egress.as_ref(),
+    )?;
+    let same_egress = |egress: Option<&network::Egress>| {
+        egress.and_then(|e| e.path.as_deref()) == Some(route_key.as_str())
+    };
+    if upstream.status() == StatusCode::NOT_MODIFIED
+        && !(Network::cacheable_response(&upstream, &target) && same_egress(egress.as_ref()))
+    {
+        upstream = map_disk_error(send_upstream(None).await)?;
+        egress = upstream.extensions().get::<network::Egress>().cloned();
+        super::check_session_egress(
+            session,
+            resource,
             route,
-            &resource.url,
-            Method::GET,
-            headers,
-            None,
-            true,
-            true,
-            network::Queue::Media,
-            &session.cancel,
-            validator,
-        ),
-    )
-    .await
-    .map_err(|_| PluginError::timeout())??;
+            upstream.url(),
+            upstream.status(),
+            egress.as_ref(),
+        )?;
+    }
     let status = upstream.status();
-    let allowed = Network::cacheable_response(&upstream, &target);
+    let allowed = Network::cacheable_response(&upstream, &target) && same_egress(egress.as_ref());
     let freshness = |headers: &HeaderMap, previous: Option<&Metadata>| {
         if target.query().is_some() {
             Metadata::with_ttl(headers, previous, 0, 86_400_000, true)
@@ -82,12 +442,27 @@ pub(super) async fn proxy(
     };
     if status == StatusCode::NOT_MODIFIED && allowed {
         if let Some(entry) = old {
-            let meta = freshness(upstream.headers(), Some(&entry.meta));
-            let response = cached(
+            if artwork {
+                manager.image_diagnostics.record_ok(&resource.provider);
+            }
+            let refreshed_headers = if artwork {
+                Some(preserved_304_headers(upstream.headers(), &entry.meta))
+            } else {
+                None
+            };
+            let meta = freshness(
+                refreshed_headers.as_ref().unwrap_or(upstream.headers()),
+                Some(&entry.meta),
+            );
+            let mut response = cached(
                 meta.as_ref().unwrap_or(&entry.meta),
                 entry.body.clone(),
                 subtitle == Some("srt"),
             );
+            response.extensions_mut().insert(network::Egress {
+                path: Some(route_key),
+                via_proxy: egress.is_some_and(|e| e.via_proxy),
+            });
             ticket
                 .finish(meta.map(|meta| Entry {
                     meta,
@@ -133,41 +508,172 @@ pub(super) async fn proxy(
         )
         .map(Some);
     }
-    let response = response_builder(&upstream);
-    let is_image = upstream
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("image/"));
+    if let Some(tx) = image_transform.filter(|t| t["type"] == "aes-cbc") {
+        if !status.is_success() {
+            let ct = upstream
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok());
+            manager.image_diagnostics.record_failure(
+                &resource.provider,
+                crate::repair::make_failure_sample(
+                    super::issue_kind_for_status(status),
+                    upstream.url().as_str(),
+                    Some(status.as_u16()),
+                    ct,
+                    None,
+                ),
+            );
+            if !status.is_server_error() {
+                ticket.finish(None).await;
+            }
+            return Ok(Some(
+                Response::builder()
+                    .status(status)
+                    .body(Body::empty())
+                    .unwrap(),
+            ));
+        }
+        let upstream_ct = upstream
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let data = super::read_upstream(&mut upstream, &session.cancel, MAX_RESOURCE).await?;
+        let head = data[..data.len().min(16)].to_vec();
+        let (plain, norm_ct, _) = match super::image::decrypt_aes_cbc_image(tx, &upstream_ct, data) {
+            Ok(ok) => ok,
+            Err(err) => {
+                ticket.finish(None).await;
+                manager.image_diagnostics.record_failure(
+                    &resource.provider,
+                    crate::repair::make_failure_sample(
+                        crate::repair::ImageIssueKind::DecryptFailed,
+                        upstream.url().as_str(),
+                        Some(status.as_u16()),
+                        Some(&upstream_ct),
+                        Some(&head),
+                    ),
+                );
+                return Err(err);
+            }
+        };
+        manager.image_diagnostics.record_ok(&resource.provider);
+        let mut cache_headers = upstream.headers().clone();
+        if let Ok(value) = HeaderValue::from_str(&norm_ct) {
+            cache_headers.insert("content-type", value);
+        }
+        let entry = (allowed && status == StatusCode::OK && plain.len() <= MAX_RESOURCE)
+            .then(|| freshness(&cache_headers, None))
+            .flatten()
+            .map(|meta| Entry {
+                meta,
+                body: plain.clone(),
+            });
+        ticket.finish(entry).await;
+        return super::bounded_response(plain, &norm_ct, Method::GET, &HeaderMap::new()).map(Some);
+    }
+    let total_content_length = upstream
+        .content_length()
+        .or_else(|| {
+            upstream
+                .headers()
+                .get("content-length")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        });
+    let mut effective_headers = upstream.headers().clone();
+    let mut pending_first = None;
+    let is_image = if artwork {
+        let upstream_ct = upstream
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        if !status.is_success() {
+            manager.image_diagnostics.record_failure(
+                &resource.provider,
+                crate::repair::make_failure_sample(
+                    super::issue_kind_for_status(status),
+                    upstream.url().as_str(),
+                    Some(status.as_u16()),
+                    (!upstream_ct.is_empty()).then_some(upstream_ct.as_str()),
+                    None,
+                ),
+            );
+            false
+        } else {
+            pending_first = super::read_first_non_empty_chunk(&mut upstream, &session.cancel).await?;
+            let sniffed = pending_first
+                .as_deref()
+                .and_then(super::image::sniff_image_mime);
+            if let Some(mime) = sniffed.filter(|_| !super::image::is_image_mime(&upstream_ct)) {
+                if let Ok(value) = HeaderValue::from_str(mime) {
+                    effective_headers.insert("content-type", value);
+                }
+                manager.image_diagnostics.record_ok(&resource.provider);
+                true
+            } else if let Some(bytes) = pending_first.as_deref() {
+                if let Some(kind) = super::image::classify_non_image(&upstream_ct, bytes) {
+                    manager.image_diagnostics.record_failure(
+                        &resource.provider,
+                        crate::repair::make_failure_sample(
+                            kind,
+                            upstream.url().as_str(),
+                            Some(status.as_u16()),
+                            (!upstream_ct.is_empty()).then_some(upstream_ct.as_str()),
+                            Some(bytes),
+                        ),
+                    );
+                    false
+                } else {
+                    manager.image_diagnostics.record_ok(&resource.provider);
+                    super::image::is_image_mime(&upstream_ct) || sniffed.is_some()
+                }
+            } else {
+                manager.image_diagnostics.record_failure(
+                    &resource.provider,
+                    crate::repair::make_failure_sample(
+                        crate::repair::ImageIssueKind::EncryptedOrNonImage,
+                        upstream.url().as_str(),
+                        Some(status.as_u16()),
+                        (!upstream_ct.is_empty()).then_some(upstream_ct.as_str()),
+                        None,
+                    ),
+                );
+                false
+            }
+        }
+    } else {
+        upstream
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("image/"))
+    };
+    let mut response = response_builder_from(status, &effective_headers);
+    if let Some(egress) = egress {
+        response = response.extension(egress);
+    }
     let meta = (allowed
         && status == StatusCode::OK
         && (!artwork || is_image)
-        && upstream
-            .content_length()
-            .is_none_or(|size| size <= MAX_RESOURCE as u64))
-    .then(|| freshness(upstream.headers(), None))
+        && total_content_length.is_none_or(|size| size <= MAX_RESOURCE as u64))
+    .then(|| freshness(&effective_headers, None))
     .flatten();
-    let stream = response_body(upstream, ticket, meta, None, session.cancel.clone()).await;
+    let stream = response_body(
+        upstream,
+        ticket,
+        meta,
+        None,
+        total_content_length.map(|len| len as usize),
+        pending_first,
+        session.cancel.clone(),
+    )
+    .await;
     Ok(Some(response.body(stream).unwrap()))
-}
-
-fn response_builder(upstream: &reqwest::Response) -> axum::http::response::Builder {
-    let mut response = Response::builder()
-        .status(upstream.status())
-        .header("cache-control", "no-store");
-    for name in [
-        "content-type",
-        "content-length",
-        "content-range",
-        "accept-ranges",
-        "etag",
-        "last-modified",
-    ] {
-        if let Some(value) = upstream.headers().get(name) {
-            response = response.header(name, value);
-        }
-    }
-    response
 }
 
 async fn response_body(
@@ -175,10 +681,12 @@ async fn response_body(
     ticket: Ticket,
     meta: Option<Metadata>,
     prefix: Option<usize>,
+    content_length: Option<usize>,
+    pending_first: Option<axum::body::Bytes>,
     cancel: CancellationToken,
 ) -> Body {
     if let Some(meta) = meta {
-        let length = prefix.or_else(|| upstream.content_length().map(|length| length as usize));
+        let length = prefix.or(content_length);
         let capture = Capture {
             upstream,
             length,
@@ -187,10 +695,16 @@ async fn response_body(
                 body: Vec::new(),
             }),
             ticket: Some(ticket),
+            pending_first,
         };
         Body::from_stream(
             futures_util::stream::try_unfold(capture, move |mut capture| async move {
-                let Some(chunk) = capture.upstream.chunk().await? else {
+                let chunk = if let Some(first) = capture.pending_first.take() {
+                    Some(first)
+                } else {
+                    capture.upstream.chunk().await?
+                };
+                let Some(chunk) = chunk else {
                     if let Some(ticket) = capture.ticket {
                         ticket
                             .finish(capture.entry.filter(|_| prefix.is_none()))
@@ -224,7 +738,10 @@ async fn response_body(
         if !upstream.status().is_server_error() {
             ticket.finish(None).await;
         }
-        Body::from_stream(upstream.bytes_stream().take_until(cancel.cancelled_owned()))
+        let stream = futures_util::stream::iter(pending_first.map(Ok))
+            .chain(upstream.bytes_stream())
+            .take_until(cancel.cancelled_owned());
+        Body::from_stream(stream)
     }
 }
 
@@ -250,13 +767,17 @@ pub(super) async fn progressive(
     let Some(scope) = manager.disk_media_scope(&resource.provider, revision).await else {
         return Ok(None);
     };
+    route.prefer_proxy(resource.proxy_hint);
+    let Some(route_key) = network.cache_route_key(route, &target).await else {
+        return Ok(None);
+    };
     let identity = json!([
         "mp4-prefix",
         target.as_str(),
         resource.headers,
         scope,
         network.strict(),
-        route.cache_key()
+        route_key
     ]);
     let Some(mut ticket) = manager
         .disk_cache
@@ -308,7 +829,12 @@ pub(super) async fn progressive(
                     match request(Method::HEAD, check, Some(validator)).await {
                         Ok(response)
                             if response.status() == StatusCode::NOT_MODIFIED
-                                && Network::cacheable_response(&response, &target) =>
+                                && Network::cacheable_response(&response, &target)
+                                && response
+                                    .extensions()
+                                    .get::<network::Egress>()
+                                    .and_then(|egress| egress.path.as_deref())
+                                    == Some(route_key.as_str()) =>
                         {
                             Metadata::refreshed(
                                 response.headers(),
@@ -347,9 +873,14 @@ pub(super) async fn progressive(
                                 }))
                                 .await;
                         }
+                        let via_proxy = route_key != "direct";
                         response
                             .headers_mut()
                             .insert("cache-control", "no-store".parse().unwrap());
+                        response.extensions_mut().insert(network::Egress {
+                            path: Some(route_key),
+                            via_proxy,
+                        });
                         return Ok(Some(response));
                     }
                 }
@@ -360,8 +891,19 @@ pub(super) async fn progressive(
     let mut headers = headers;
     headers.insert("range", incoming["range"].clone());
     let upstream = request(Method::GET, headers, None).await?;
+    let egress = upstream.extensions().get::<network::Egress>().cloned();
+    super::check_session_egress(
+        session,
+        resource,
+        route,
+        upstream.url(),
+        upstream.status(),
+        egress.as_ref(),
+    )?;
+    let same_egress = egress.as_ref().and_then(|e| e.path.as_deref()) == Some(route_key.as_str());
     let prefix = if upstream.status() == StatusCode::PARTIAL_CONTENT
         && Network::cacheable_response(&upstream, &target)
+        && same_egress
         && upstream
             .headers()
             .get("content-type")
@@ -392,9 +934,13 @@ pub(super) async fn progressive(
     } else {
         None
     };
-    let response = response_builder(&upstream);
+    let mut response = response_builder(&upstream);
+    if let Some(egress) = egress {
+        response = response.extension(egress);
+    }
     let (meta, size) = prefix.map_or((None, None), |(meta, size)| (Some(meta), Some(size)));
-    let body = response_body(upstream, ticket, meta, size, session.cancel.clone()).await;
+    let content_length = upstream.content_length().map(|len| len as usize);
+    let body = response_body(upstream, ticket, meta, size, content_length, None, session.cancel.clone()).await;
     Ok(Some(response.body(body).unwrap()))
 }
 
@@ -410,6 +956,7 @@ struct Capture {
     length: Option<usize>,
     entry: Option<Entry>,
     ticket: Option<Ticket>,
+    pending_first: Option<axum::body::Bytes>,
 }
 
 fn cached(meta: &Metadata, bytes: Vec<u8>, converted_subtitle: bool) -> Response<Body> {

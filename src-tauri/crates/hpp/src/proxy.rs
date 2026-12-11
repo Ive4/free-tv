@@ -83,6 +83,17 @@ impl Builtin {
         Ok(engine)
     }
 
+    #[cfg(feature = "builtin-proxy")]
+    pub(crate) fn predicted_egress<'a>(
+        &'a self,
+        target: &'a url::Url,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            let engine = self.engine.get()?;
+            engine.predicted_egress(self, target).await
+        })
+    }
+
     fn view(&self) -> Value {
         json!({"name":self.name, "subscription":self.subscription.is_some(), "updatedAt":self.updated_at,
             "groups":self.groups, "nodes":self.nodes})
@@ -171,6 +182,13 @@ impl Route {
             Self::Builtin(profile) => format!("builtin:{}", profile.id),
             Self::Unavailable => "proxy-unavailable".into(),
             Self::Auto(proxy, generation, _) => format!("auto:{generation}:{}", proxy.cache_key()),
+        }
+    }
+
+    pub(crate) fn persistent_key(&self) -> String {
+        match self {
+            Self::Auto(proxy, ..) => format!("auto:{}", proxy.persistent_key()),
+            _ => self.cache_key(),
         }
     }
 

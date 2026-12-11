@@ -19,6 +19,7 @@ mod native;
 mod network;
 pub mod network_policy;
 pub mod proxy;
+pub mod repair;
 mod resolver_preferences;
 mod runtime;
 mod store;
@@ -29,4 +30,5 @@ pub mod wire;
 
 pub use diagnostics::PlaybackDiagnosis;
 pub use error::{PluginError, Result};
-pub use manager::PluginManager;
+pub use manager::{DetectedSiteChange, PluginInfo, PluginManager, SiteOverride};
+pub use repair::{ImageDiagnosticsSummary, ImageRepairRule};

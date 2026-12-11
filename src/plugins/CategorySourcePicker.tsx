@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Button, IconButton } from "../components/ui";
+import { IconButton } from "../components/ui";
 import { IClose, IGrid, ISearch, ISource } from "../icons";
 import { registerBackHandler } from "../back";
 import type { InstalledPlugin } from "./client";
@@ -93,7 +93,7 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
     </IconButton>
     <div id={filtersId} hidden={!open} className="category-source-filters">
       {open && <>
-        <GlassInput type="search" aria-label="搜索片源名称" placeholder="搜索片源名称" value={query} autoFocus
+        <GlassInput size="sm" className="category-source-search" type="search" aria-label="搜索片源名称" placeholder="搜索片源名称" value={query} autoFocus
           onValueChange={setQuery} onClear={() => setQuery("")}
           onKeyDown={event => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing && items.length === 1) {
@@ -117,21 +117,21 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
         </header>
         <div className="category-overview-body">
           <nav className="category-overview-groups" aria-label="片源分组">
-            {groups.map(group => <Button size="sm" className="category-overview-group" key={group.key}
+            {groups.map(group => <button type="button" className="category-overview-group" key={group.key}
               aria-pressed={group.key === activeGroup.key} title={group.name} onClick={() => {
                 setGroupKey(group.key);
                 overviewList.current!.scrollTop = 0;
-              }}>{group.name}</Button>)}
+              }}>{group.name}</button>)}
           </nav>
           <div className="category-overview-list" ref={overviewList}>
             {activeGroup.plugins.length ? <div className="category-overview-grid">
               {activeGroup.plugins.map(plugin => {
                 const { id, label, icon } = sourceItem(plugin);
-                return <Button size="sm" className="category-overview-choice" key={id} title={label}
+                return <button type="button" className="category-overview-choice" key={id} title={label}
                   aria-pressed={id === selectedId} onClick={event => { closeOverview(event.detail > 0); select(id, "direct"); }}>
                   <span className="source-strip-glyph" aria-hidden="true">{icon}</span>
                   <span className="source-strip-name">{label}</span>
-                </Button>;
+                </button>;
               })}
             </div> : <p className="hpp-muted">暂无可选片源</p>}
           </div>

@@ -74,6 +74,9 @@ pub struct Network {
     private_requests: AtomicU64,
     clients: tokio::sync::Mutex<HashMap<String, (Instant, reqwest::Client)>>,
     auto_routes: Mutex<proxy::auto::Routes>,
+    site_rewrite: Mutex<Option<(String, Url)>>,
+    active_site_origin: Mutex<Option<String>>,
+    detected_redirect: Mutex<Option<crate::DetectedSiteChange>>,
     pub cooldown: Arc<Mutex<HashMap<String, Instant>>>,
 }
 #[derive(Clone)]
@@ -146,6 +149,9 @@ impl Network {
             private_requests: AtomicU64::new(0),
             clients: Default::default(),
             auto_routes: Default::default(),
+            site_rewrite: Default::default(),
+            active_site_origin: Default::default(),
+            detected_redirect: Default::default(),
             cooldown,
         })
     }
@@ -168,6 +174,70 @@ impl Network {
         }
         format!("{}:{}:{}", route.cache_key(), route.builtin_revision(), self.auto_routes.lock().unwrap().fingerprint())
     }
+
+    pub(crate) fn snapshot_proxy_key(&self) -> String {
+        self.proxy_route().persistent_key()
+    }
+    pub(crate) fn set_site_config(&self, active_origin: Option<String>, rewrite: Option<(String, Url)>) {
+        let changed = {
+            let mut current = self.site_rewrite.lock().unwrap();
+            let changed = *current != rewrite;
+            *current = rewrite;
+            changed
+        };
+        *self.active_site_origin.lock().unwrap() = active_origin;
+        *self.detected_redirect.lock().unwrap() = None;
+        if changed {
+            self.response_cache_bytes(true);
+        }
+    }
+
+    pub(crate) fn site_rewrite_pair(&self) -> Option<(String, Url)> {
+        self.site_rewrite.lock().unwrap().clone()
+    }
+
+    pub(crate) fn take_detected_redirect(&self) -> Option<crate::DetectedSiteChange> {
+        self.detected_redirect.lock().unwrap().take()
+    }
+
+    pub(crate) fn rewrite_url(&self, mut url: Url) -> Result<Url> {
+        if let Some((from_origin, to_origin)) = self.site_rewrite_pair() {
+            if url.origin().ascii_serialization() == from_origin {
+                let _ = url.set_scheme(to_origin.scheme());
+                let _ = url.set_host(to_origin.host_str());
+                let _ = url.set_port(to_origin.port());
+                return self.target(url.as_str());
+            }
+        }
+        Ok(url)
+    }
+
+    pub(crate) fn rewrite_headers(&self, headers: &mut HeaderMap) {
+        let Some((from_origin, to_origin)) = self.site_rewrite_pair() else {
+            return;
+        };
+        for name in ["origin", "referer"] {
+            let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned) else {
+                continue;
+            };
+            if let Ok(mut parsed) = Url::parse(&value) {
+                if parsed.origin().ascii_serialization() == from_origin {
+                    let rewritten = if name == "origin" {
+                        to_origin.origin().ascii_serialization()
+                    } else {
+                        let _ = parsed.set_scheme(to_origin.scheme());
+                        let _ = parsed.set_host(to_origin.host_str());
+                        let _ = parsed.set_port(to_origin.port());
+                        parsed.into()
+                    };
+                    if let Ok(hv) = HeaderValue::from_str(&rewritten) {
+                        headers.insert(name, hv);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn target(&self, raw: &str) -> Result<Url> {
         crate::model::url(raw, self.meta.allow_insecure_http, false)?;
         network_policy::parse_target_with_mode(raw, self.strict())
@@ -438,15 +508,69 @@ impl Network {
             tokio::select! {_=cancel.cancelled()=>return Err(PluginError::cancelled()),_=tokio::time::sleep(Duration::from_millis(50))=>{}}
         }
     }
+    pub(crate) fn cache_route_key<'a>(
+        &'a self,
+        route: &'a Route,
+        target: &'a Url,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            match route {
+                Route::Direct => Some("direct".into()),
+                Route::System => Some("system".into()),
+                Route::Custom(url) => Some(crate::disk_cache::digest(url)),
+                Route::Unavailable => None,
+                Route::Builtin(profile) => {
+                    #[cfg(feature = "builtin-proxy")]
+                    {
+                        profile.predicted_egress(target).await
+                    }
+                    #[cfg(not(feature = "builtin-proxy"))]
+                    {
+                        let _ = profile;
+                        None
+                    }
+                }
+                Route::Auto(proxy, generation, plan) => {
+                    let Some(concrete) = crate::proxy::auto::concrete_proxy(proxy, target) else {
+                        return Some("direct".into());
+                    };
+                    let origin = target.origin().ascii_serialization();
+                    let selected = {
+                        let guard = plan.lock().unwrap();
+                        guard
+                            .switched
+                            .as_ref()
+                            .filter(|(site, _)| site == &origin)
+                            .map(|(_, selected)| *selected)
+                            .or(guard.preferred)
+                    }
+                    .or_else(|| self.auto_routes.lock().unwrap().known(&origin, *generation));
+                    match selected {
+                        Some(false) => Some("direct".into()),
+                        Some(true) => self.cache_route_key(&concrete, target).await,
+                        None => None,
+                    }
+                }
+            }
+        })
+    }
+
     // A pool is bound to validated DNS answers and the effective network policy.
     // Revalidate periodically; never reuse a pool across proxy/security changes.
-    async fn client(&self, route: &Route, target: &Url, cancel: &CancellationToken) -> Result<(reqwest::Client, Option<proxy::DialReceipt>)> {
+    async fn client(
+        &self,
+        route: &Route,
+        target: &Url,
+        connect_timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(reqwest::Client, Option<proxy::DialReceipt>)> {
         let strict = self.strict();
         let key = format!(
-            "{}:{}:{}",
+            "{}:{}:{}:{}",
             route.cache_key(),
             strict,
-            target.origin().ascii_serialization()
+            target.origin().ascii_serialization(),
+            connect_timeout.as_secs()
         );
         let mut pools = tokio::select! {
             _ = cancel.cancelled() => return Err(PluginError::cancelled()),
@@ -463,7 +587,7 @@ impl Network {
         let builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .referer(false)
-            .connect_timeout(Duration::from_secs(10))
+            .connect_timeout(connect_timeout)
             .pool_idle_timeout(Duration::from_secs(45))
             .pool_max_idle_per_host(6)
             .user_agent("HGhub/HPP-dev")
@@ -506,10 +630,10 @@ impl Network {
     }
 
     pub(crate) fn cache_target_for(&self, raw: &str, headers: &HeaderMap, artwork: bool) -> Option<Url> {
-        if !self.proxy_route().stable() {
+        if matches!(self.proxy_route(), crate::proxy::Route::Unavailable) {
             return None;
         }
-        let target = self.target(raw).ok()?;
+        let target = self.rewrite_url(self.target(raw).ok()?).ok()?;
         let (session, cookies) = self.request_cookies(&target, true);
         if (target.query().is_some() && !(artwork && public_artwork_query(&target)))
             || target.fragment().is_some() || session.is_some() || !cookies.is_empty()
@@ -522,7 +646,7 @@ impl Network {
     }
 
     pub(crate) fn public_catalog(&self) -> bool {
-        if !self.proxy_route().stable() {
+        if matches!(self.proxy_route(), crate::proxy::Route::Unavailable) {
             return false;
         }
         let jar = self.jar.lock().unwrap();
@@ -553,9 +677,10 @@ impl Network {
         cancel: &CancellationToken,
         validator: Option<(&str, reqwest::header::HeaderValue)>,
     ) -> Result<Response> {
-        let mut target = self.target(raw)?;
+        let mut target = self.rewrite_url(self.target(raw)?)?;
         let initial = target.origin();
         let mut explicit = headers;
+        self.rewrite_headers(&mut explicit);
         for hop in 0..=5 {
             if target.origin() != initial {
                 explicit.remove("authorization");
@@ -585,17 +710,58 @@ impl Network {
         }
         unreachable!("redirect rejects a sixth hop")
     }
+    pub(crate) async fn probe_url(
+        &self,
+        raw: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(Response, Option<u16>)> {
+        let mut target = self.target(raw)?;
+        let route = self.proxy_route();
+        let mut first_redirect_status = None;
+        for hop in 0..=5 {
+            let outgoing = self.outgoing(
+                route.clone(),
+                target.clone(),
+                Method::GET,
+                HeaderMap::new(),
+                None,
+                false,
+            )?;
+            let response = self.send(outgoing, Queue::Api, cancel).await?;
+            if let Some(next) = self.redirect(&target, response.status(), response.headers(), true, hop)? {
+                if first_redirect_status.is_none() {
+                    first_redirect_status = Some(response.status().as_u16());
+                }
+                target = next;
+            } else {
+                return Ok((response, first_redirect_status));
+            }
+        }
+        unreachable!("redirect rejects a sixth hop")
+    }
+
     pub(crate) async fn fetch(
         self: &Arc<Self>,
         p: Transfer,
         cancel: CancellationToken,
         mode: HttpCacheMode,
     ) -> Result<Transfer> {
+        self.fetch_scoped(p, cancel, mode, false).await
+    }
+
+    pub(crate) async fn fetch_scoped(
+        self: &Arc<Self>,
+        p: Transfer,
+        cancel: CancellationToken,
+        mode: HttpCacheMode,
+        detect_site: bool,
+    ) -> Result<Transfer> {
         use crate::disk_cache::Metadata;
 
         let route = self.proxy_route();
         let v = p.json();
-        let effective = headers(&v["headers"])?;
+        let mut effective = headers(&v["headers"])?;
+        self.rewrite_headers(&mut effective);
         let mut target = self.target(v["url"].as_str()
             .ok_or_else(|| PluginError::invalid("缺少请求 URL"))?)?;
         target.set_fragment(None);
@@ -605,6 +771,7 @@ impl Network {
                 pairs.append_pair(key, &value.as_str().map(String::from).unwrap_or_else(|| value.to_string()));
             }
         }
+        target = self.rewrite_url(target)?;
         let method = v["method"].as_str().unwrap_or("GET");
         let credentials = v["credentials"] != "omit";
         let retries = v["retry"].as_u64().unwrap_or(0).min(2);
@@ -621,7 +788,11 @@ impl Network {
             || controls.iter().any(|value| value == "no-store") {
             self.private_requests.fetch_add(1, Ordering::AcqRel);
         }
-        let eligible = route.stable() && mode != HttpCacheMode::Bypass && method == "GET" && ttl_ms > 0 && p.field("body").is_none()
+        let eligible = !matches!(route, Route::Unavailable)
+            && mode != HttpCacheMode::Bypass
+            && method == "GET"
+            && ttl_ms > 0
+            && p.field("body").is_none()
             && !controls.iter().any(|value| value == "no-store")
             && !effective.keys().any(|header| matches!(header.as_str(),
                 "authorization" | "cookie" | "range" | "if-range" | "if-none-match" | "if-modified-since"
@@ -630,24 +801,42 @@ impl Network {
             && !credentialed();
         let force = mode == HttpCacheMode::Revalidate
             || controls.iter().any(|value| matches!(value.as_str(), "no-cache" | "max-age=0"));
-        let key = if eligible {
+        let make_key = if eligible {
             let headers = effective.iter().map(|(name, value)| (name.as_str(), value.as_bytes()))
                 .collect::<std::collections::BTreeMap<_, _>>();
             let max_bytes = v["maxBytes"].as_u64().unwrap_or(2 * 1024 * 1024).clamp(1, 8 * 1024 * 1024);
-            Some(json!([route.cache_key(), self.strict(), target.as_str(),
-                headers, credentials, v["redirect"], max_bytes, v["responseType"], v["charset"], ttl_ms]).to_string())
+            let strict = self.strict();
+            let target_str = target.as_str().to_owned();
+            let redirect = v["redirect"].clone();
+            let response_type = v["responseType"].clone();
+            let charset = v["charset"].clone();
+            Some(move |route_key: &str| {
+                json!([route_key, strict, target_str,
+                    headers, credentials, redirect, max_bytes, response_type, charset, ttl_ms]).to_string()
+            })
         } else {
             None
         };
-        let transaction = key.as_ref().map(|key| {
+        let pre_route_key = if eligible {
+            self.cache_route_key(&route, &target).await
+        } else {
+            None
+        };
+        let pre_key = pre_route_key
+            .as_deref()
+            .and_then(|rk| make_key.as_ref().map(|make| make(rk)));
+        let (generation, old) = if eligible {
             let mut cache = self.cache.lock().unwrap();
-            let entry = cache.entries.get_mut(key).map(|entry| {
-                entry.used = Instant::now();
-                entry.clone()
+            let entry = pre_key.as_ref().and_then(|key| {
+                cache.entries.get_mut(key).map(|entry| {
+                    entry.used = Instant::now();
+                    entry.clone()
+                })
             });
             (cache.generation, entry)
-        });
-        let (generation, old) = transaction.unwrap_or_default();
+        } else {
+            (0, None)
+        };
         if let Some(old) = old.as_ref().filter(|old| !force && old.metadata.fresh()) {
             if cancel.is_cancelled() {
                 return Err(PluginError::cancelled());
@@ -655,10 +844,10 @@ impl Network {
             return fetch_value(&p, &old.response, true);
         }
 
-        let validator = old.as_ref().and_then(|old| old.metadata.validator());
+        let mut validator = old.as_ref().and_then(|old| old.metadata.validator());
         let mut attempt = 0;
         loop {
-            let result = self.fetch_once(&route, &p, target.clone(), cancel.clone(), validator.clone(), force).await;
+            let result = self.fetch_once(&route, &p, target.clone(), cancel.clone(), validator.clone(), force, detect_site).await;
             let failed = match &result {
                 Err(error) => matches!(error.code.as_str(), "NETWORK" | "TIMEOUT"),
                 Ok(response) => response.status.is_server_error(),
@@ -682,6 +871,13 @@ impl Network {
                 }
             }
             let response = result?;
+            let anonymous = response.url == target && response.anonymous && !credentialed();
+            if response.status == reqwest::StatusCode::NOT_MODIFIED
+                && !(anonymous && pre_route_key.is_some() && response.egress_path == pre_route_key)
+                && validator.take().is_some()
+            {
+                continue;
+            }
             if !response.anonymous || response.headers.get_all("cache-control").iter().any(|header| {
                 header.to_str().is_ok_and(|value| value.split(',').any(|directive| {
                     let name = directive.split('=').next().unwrap_or("").trim();
@@ -690,10 +886,14 @@ impl Network {
             }) {
                 self.private_requests.fetch_add(1, Ordering::AcqRel);
             }
-            let anonymous = response.url == target && response.anonymous && !credentialed();
-            if let Some(key) = key.as_ref() {
-                if anonymous && response.status == reqwest::StatusCode::NOT_MODIFIED {
-                    if let Some(old) = old.as_ref() {
+            if let Some(make) = make_key.as_ref() {
+                let actual_route_key = response.egress_path.as_deref();
+                if anonymous
+                    && response.status == reqwest::StatusCode::NOT_MODIFIED
+                    && pre_route_key.is_some()
+                    && actual_route_key == pre_route_key.as_deref()
+                {
+                    if let (Some(old), Some(key)) = (old.as_ref(), pre_key.as_ref()) {
                         let metadata = Metadata::with_ttl(&response.headers, Some(&old.metadata), ttl_ms, ttl_ms, false);
                         let merged = Arc::new(old.response.validated(&response));
                         self.cache_response(key, generation, merged.clone(), metadata);
@@ -702,10 +902,13 @@ impl Network {
                 }
                 let value = fetch_value(&p, &response, false);
                 if !response.status.is_server_error() {
-                    let metadata = (anonymous && response.status == reqwest::StatusCode::OK)
-                        .then(|| Metadata::with_ttl(&response.headers, None, if force { 0 } else { ttl_ms }, ttl_ms, false))
-                        .flatten().filter(|_| value.is_ok());
-                    self.cache_response(key, generation, response.clone(), metadata);
+                    if let Some(actual_rk) = actual_route_key {
+                        let write_key = make(actual_rk);
+                        let metadata = (anonymous && response.status == reqwest::StatusCode::OK)
+                            .then(|| Metadata::with_ttl(&response.headers, None, if force { 0 } else { ttl_ms }, ttl_ms, false))
+                            .flatten().filter(|_| value.is_ok());
+                        self.cache_response(&write_key, generation, response.clone(), metadata);
+                    }
                 }
                 return value;
             }
@@ -754,6 +957,7 @@ impl Network {
         cancel: CancellationToken,
         validator: Option<(&'static str, HeaderValue)>,
         force: bool,
+        detect_site: bool,
     ) -> Result<Arc<api::BufferedResponse>> {
         let v = p.json();
         let timeout = Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(15000).clamp(1, 30000));
@@ -767,6 +971,7 @@ impl Network {
                 return Err(PluginError::invalid("不支持该请求 method"));
             }
             let mut headers = headers(&v["headers"])?;
+            self.rewrite_headers(&mut headers);
             if force && !headers.contains_key("cache-control") {
                 headers.insert("cache-control", HeaderValue::from_static("no-cache"));
             }
@@ -822,6 +1027,7 @@ impl Network {
                     max,
                     &cancel,
                     validator,
+                    detect_site,
                 )
                 .await
         };

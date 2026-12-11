@@ -38,12 +38,29 @@ export default function (hg, decodeXml, bridge) {
   const action = site.xml ? "videolist" : "detail";
   const digest = (...parts) => hg.codec.hexEncode(hg.crypto.digest("sha256", JSON.stringify(parts)));
   const spider = site.spider && createSpider(hg, bridge);
+  const DETAIL_TTL_MS = 60_000;
+  const DETAIL_LIMIT = 8;
+  const detailCache = new Map();
+  function cachedDetail(id) {
+    const hit = detailCache.get(id);
+    if (!hit) return undefined;
+    if (hit.expiresAt <= Date.now()) { detailCache.delete(id); return undefined; }
+    detailCache.delete(id);
+    detailCache.set(id, hit);
+    return hit.value;
+  }
+  function rememberDetail(id, value) {
+    detailCache.delete(id);
+    detailCache.set(id, { value, expiresAt: Date.now() + DETAIL_TTL_MS });
+    while (detailCache.size > DETAIL_LIMIT) detailCache.delete(detailCache.keys().next().value);
+  }
 
-  async function request(query, ctx) {
+  async function request(query, ctx, bypassCache = false) {
     const url = new URL(site.api);
     for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
     const response = await hg.http.fetch({
       url: url.href, responseType: site.xml ? "text" : "json", signal: ctx.signal,
+      ...(bypassCache ? { cache: { ttlSec: 0 } } : {}),
     });
     if (!response.ok) throw new hg.PluginError("UPSTREAM_ERROR", `TVBox 接口返回 HTTP ${response.status}`, { details: { status: response.status } });
     let data = response.data;
@@ -108,8 +125,12 @@ export default function (hg, decodeXml, bridge) {
     return playlists.sort((a, b) => priority(a) - priority(b));
   }
 
-  async function detail(id, ctx) {
-    const { data, base } = await (spider ? spider.detail(id) : request({ ac: action, ids: id }, ctx));
+  async function detail(id, ctx, fresh = false, bypassHttp = false) {
+    if (!spider && !fresh) {
+      const hit = cachedDetail(id);
+      if (hit) return hit;
+    }
+    const { data, base } = await (spider ? spider.detail(id) : request({ ac: action, ids: id }, ctx, bypassHttp));
     if (!Array.isArray(data.list)) throw new hg.PluginError("UPSTREAM_CHANGED", "TVBox 接口缺少作品详情");
     const video = data.list.find(item => identifier(item?.vod_id) === id) ?? (spider && data.list.length === 1 ? data.list[0] : undefined);
     if (!video) throw new hg.PluginError("NOT_FOUND", "TVBox 片源已无此作品");
@@ -117,7 +138,9 @@ export default function (hg, decodeXml, bridge) {
     if (!media) throw new hg.PluginError("UPSTREAM_CHANGED", "TVBox 作品详情缺少标题");
     const lines = playlists(video, base);
     if (!lines.length) throw new hg.PluginError("CONTENT_LOCKED", "该作品没有可用的 TVBox 播放地址");
-    return { ...media, description: text(video.vod_content) || undefined, playlists: lines };
+    const result = { ...media, description: text(video.vod_content) || undefined, playlists: lines };
+    if (!spider) rememberDetail(id, result);
+    return result;
   }
 
   async function latest({ cursor }, ctx) {
@@ -156,7 +179,7 @@ export default function (hg, decodeXml, bridge) {
     } } : {}),
     media: {
       async getDetail({ id }, ctx) {
-        const result = await detail(id, ctx);
+        const result = await detail(id, ctx, true);
         return {
           ...result,
           playlists: result.playlists.map(({ episodes, ...line }) => ({
@@ -164,8 +187,8 @@ export default function (hg, decodeXml, bridge) {
           })),
         };
       },
-      async resolvePlayback({ mediaId, playlistId, episodeId }, ctx) {
-        const result = await detail(mediaId, ctx);
+      async resolvePlayback({ mediaId, playlistId, episodeId, reason }, ctx) {
+        const result = await detail(mediaId, ctx, reason === "refresh", reason === "refresh");
         const lines = playlistId === undefined ? result.playlists : result.playlists.filter(line => line.id === playlistId);
         for (const line of lines) {
           const episode = line.episodes.find(item => item.id === episodeId);

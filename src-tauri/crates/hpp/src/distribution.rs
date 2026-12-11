@@ -774,10 +774,13 @@ impl PluginManager {
     ) -> Result<Option<(Vec<u8>, String)>> {
         let mut headers = HeaderMap::new();
         let Some(target) = network.cache_target(location, &headers) else { return Ok(None) };
-        headers.insert("cache-control", reqwest::header::HeaderValue::from_static("no-cache"));
         let kind = CacheKind::Plugins;
         let route = network.proxy_route();
-        let identity = json!([target.as_str(), limit, network.strict(), route.cache_key()]);
+        let Some(route_key) = network.cache_route_key(&route, &target).await else {
+            return Ok(None);
+        };
+        headers.insert("cache-control", reqwest::header::HeaderValue::from_static("no-cache"));
+        let identity = json!([target.as_str(), limit, network.strict(), route_key]);
         let Some(mut ticket) = self.disk_cache.start(kind, "host.distribution", identity, cancel).await? else {
             return Ok(None);
         };
@@ -786,11 +789,28 @@ impl PluginManager {
         let (body, final_url, meta) = tokio::time::timeout(Duration::from_secs(15), async {
             let mut response = network.request_with_validator(
                 &route,
-                location, Method::GET, headers, None, false, true, crate::network::Queue::Api,
+                location, Method::GET, headers.clone(), None, false, true, crate::network::Queue::Api,
                 cancel, validator,
             ).await?;
+            let same_egress = response
+                .extensions()
+                .get::<crate::network::Egress>()
+                .and_then(|egress| egress.path.as_deref())
+                == Some(route_key.as_str());
+            if response.status() == StatusCode::NOT_MODIFIED && !(Network::cacheable_response(&response, &target) && same_egress) {
+                response = network.request_with_validator(
+                    &route,
+                    location, Method::GET, headers, None, false, true, crate::network::Queue::Api,
+                    cancel, None,
+                ).await?;
+            }
+            let same_egress = response
+                .extensions()
+                .get::<crate::network::Egress>()
+                .and_then(|egress| egress.path.as_deref())
+                == Some(route_key.as_str());
             let status = response.status();
-            let eligible = Network::cacheable_response(&response, &target);
+            let eligible = Network::cacheable_response(&response, &target) && same_egress;
             let final_url = response.url().to_string();
             if status == StatusCode::NOT_MODIFIED && eligible {
                 if let Some(entry) = old {

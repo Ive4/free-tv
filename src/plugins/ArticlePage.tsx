@@ -3,8 +3,8 @@ import { Button } from "../components/ui";
 import type { ArticleDetail, ArticleItem, Page } from "./protocol";
 import { openPluginLink, pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
-import { BrowseFrame, Notice } from "./BrowsePages";
-import { useAssetUrls } from "./MediaCards";
+import { BrowseFrame, Notice, useManualInvalidAction } from "./BrowsePages";
+import { useAssetUrls, usePreparedAssets } from "./MediaCards";
 import CoverImage from "../components/CoverImage";
 import ContentPlayer from "./ContentPlayer";
 import CommentsPanel from "./CommentsPanel";
@@ -13,7 +13,8 @@ import "./cinema-content.css";
 
 export function ArticleList({ plugin, onBack, open }: { plugin: InstalledPlugin; onBack: () => void; open: (articleId: string) => void }) {
   const request = usePluginRequests(), [page, setPage] = useState<Page<ArticleItem> | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const covers = useAssetUrls(plugin.meta.id, page?.items.flatMap(i => i.cover ? [i.cover] : []) || []); let coverIndex = 0;
+  const { marking, markError, markInvalid } = useManualInvalidAction(plugin, onBack);
+  const covers = usePreparedAssets(plugin.meta.id, page?.items.flatMap(i => i.cover ? [i.cover] : []) || []); let coverIndex = 0;
   const load = async (cursor?: string) => {
     setBusy(true); setError("");
     try {
@@ -24,20 +25,21 @@ export function ArticleList({ plugin, onBack, open }: { plugin: InstalledPlugin;
   useEffect(() => { void load(); }, []);
   return <BrowseFrame className="cinema-content-page" title={`${plugin.meta.name} · 图文`} tools={<Button size="sm" onClick={onBack}>返回</Button>}>
     <div className="cinema-articles">
-      <Notice error={error}/>
-      <div className="cinema-article-index">{page?.items.map(item => <ArticleCard key={item.id} cover={item.cover ? covers[coverIndex++] : undefined} item={item} open={() => open(item.id)}/>)}</div>
+      <Notice error={error || markError}/>
+      <div className="cinema-article-index">{page?.items.map(item => <ArticleCard key={item.id} cover={item.cover ? covers.urls[coverIndex++] : undefined} coverPending={!!item.cover && covers.pending} item={item} open={() => open(item.id)}/>)}</div>
       {busy && <p role="status" className="cinema-content-state">正在读取图文…</p>}
-      {page && !page.items.length && <p className="cinema-content-state">暂无图文</p>}
+      {!busy && page && !page.items.length && <p className="cinema-content-state">暂无图文</p>}
       <div className="cinema-content-actions">
         {error && <Button size="sm" onClick={() => void load()}>重试图文</Button>}
+        {!plugin.sourceInvalid && (error || (!busy && page && !page.items.length)) && <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>}
         {page?.next && <Button size="sm" disabled={busy} onClick={() => void load(page.next || undefined)}>更多图文</Button>}
       </div>
     </div>
   </BrowseFrame>;
 }
-function ArticleCard({ cover, item, open }: { cover?: string; item: ArticleItem; open: () => void }) {
+function ArticleCard({ cover, coverPending, item, open }: { cover?: string; coverPending?: boolean; item: ArticleItem; open: () => void }) {
   return <button className="hpp-article-card" data-tv-focus-cover onClick={open}>
-    <CoverImage src={cover} loading="lazy"/>
+    <CoverImage src={cover} pending={coverPending} loading="lazy"/>
     <span className="cinema-article-copy"><strong>{item.title}</strong>{item.summary && <span>{item.summary}</span>}{item.author && <small>{item.author.name}</small>}</span>
   </button>;
 }

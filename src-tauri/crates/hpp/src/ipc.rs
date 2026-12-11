@@ -34,10 +34,10 @@ async fn dispatch_inner(
 ) -> Result<Value> {
     let p = &params;
     if let Some(action) = action.strip_prefix("download.") {
-        return crate::downloads::Downloads::operation(manager, action, p).await;
+        return Box::pin(crate::downloads::Downloads::operation(manager, action, p)).await;
     }
     if action == "library.sync.run" {
-        return crate::library_sync::synchronize(&manager.library, p).await;
+        return Box::pin(crate::library_sync::synchronize(&manager.library, p)).await;
     }
     if action == "library.sync.config" {
         return Ok(json!({"enabled":false,"configured":false}));
@@ -46,7 +46,7 @@ async fn dispatch_inner(
         return manager.library.operation(action, p);
     }
     if let Some(action) = action.strip_prefix("sync.") {
-        return manager.sync_operation(action, p).await;
+        return Box::pin(manager.sync_operation(action, p)).await;
     }
     if let Some(action) = action.strip_prefix("cache.") {
         let clear_http = action == "clear" && p["kind"] == "http";
@@ -69,19 +69,19 @@ async fn dispatch_inner(
         ).await?}),
         "proxy.get" => crate::proxy::get(),
         "proxy.set" => manager.set_default_proxy(p).await?,
-        "proxy.test" => manager.probe_proxy(p, text(p, "target")?).await?,
+        "proxy.test" => Box::pin(manager.probe_proxy(p, text(p, "target")?)).await?,
         "proxy.subscription.get" => json!(crate::proxy::subscription(p["draftId"].as_str())
             .map_err(PluginError::invalid)?),
         "proxy.prepare" => {
             let input = &p["input"];
             match text(input, "kind")? {
-                "yaml" => crate::proxy::prepare(
+                "yaml" => Box::pin(crate::proxy::prepare(
                     text(input, "yaml")?.to_owned(), text(input, "name")?.to_owned(), None,
-                ).await.map_err(PluginError::invalid)?,
-                "subscription" => manager.prepare_proxy_subscription(text(input, "url")?.to_owned()).await?,
+                )).await.map_err(PluginError::invalid)?,
+                "subscription" => Box::pin(manager.prepare_proxy_subscription(text(input, "url")?.to_owned())).await?,
                 "refresh" => {
                     let url = crate::proxy::subscription(input["draftId"].as_str()).map_err(PluginError::invalid)?;
-                    manager.prepare_proxy_subscription(url).await?
+                    Box::pin(manager.prepare_proxy_subscription(url)).await?
                 }
                 _ => return Err(PluginError::invalid("代理配置来源无效")),
             }
@@ -174,19 +174,18 @@ async fn dispatch_inner(
                     .ok_or_else(|| PluginError::invalid("请粘贴要读取的内容"))?.into()),
                 _ => return Err(PluginError::invalid("请选择地址、文件或粘贴内容")),
             };
-            json!(manager.preview_input(mode, input, text(p, "requestId")?).await?)
+            json!(Box::pin(manager.preview_input(mode, input, text(p, "requestId")?)).await?)
         }
         "distribution.apply" => json!(
-            manager
-                .apply_import(
-                    text(p, "token")?,
-                    serde_json::from_value(p["selected"].clone())
-                        .map_err(|_| PluginError::invalid("缺少 selected 数组"))?,
-                    p["allowDowngrade"].as_bool().unwrap_or(false),
-                    p["installOnly"].as_bool().unwrap_or(false),
-                    text(p, "requestId")?
-                )
-                .await?
+            Box::pin(manager.apply_import(
+                text(p, "token")?,
+                serde_json::from_value(p["selected"].clone())
+                    .map_err(|_| PluginError::invalid("缺少 selected 数组"))?,
+                p["allowDowngrade"].as_bool().unwrap_or(false),
+                p["installOnly"].as_bool().unwrap_or(false),
+                text(p, "requestId")?
+            ))
+            .await?
         ),
         "distribution.progress" => json!(manager.import_progress(text(p, "requestId")?)),
         "distribution.discard" => {
@@ -194,24 +193,22 @@ async fn dispatch_inner(
             Value::Null
         }
         "updates.check" => json!(
-            manager
-                .check_updates(
-                    serde_json::from_value(p["ids"].clone())
-                        .map_err(|_| PluginError::invalid("缺少 ids 数组"))?,
-                    text(p, "requestId")?
-                )
-                .await?
+            Box::pin(manager.check_updates(
+                serde_json::from_value(p["ids"].clone())
+                    .map_err(|_| PluginError::invalid("缺少 ids 数组"))?,
+                text(p, "requestId")?
+            ))
+            .await?
         ),
         "restore" => json!(manager.restore_previous(text(p, "id")?).await?),
         "import" => json!(
-            manager
-                .import_code_mode(
-                    text(p, "code")?.into(),
-                    p["source"].as_str().map(String::from),
-                    p["allowDowngrade"].as_bool().unwrap_or(false),
-                    p["installOnly"].as_bool().unwrap_or(false)
-                )
-                .await?
+            Box::pin(manager.import_code_mode(
+                text(p, "code")?.into(),
+                p["source"].as_str().map(String::from),
+                p["allowDowngrade"].as_bool().unwrap_or(false),
+                p["installOnly"].as_bool().unwrap_or(false)
+            ))
+            .await?
         ),
         "enable" => json!(
             manager
@@ -267,7 +264,7 @@ async fn dispatch_inner(
                 value.as_u64().filter(|seconds| (1..=60).contains(seconds))
                     .ok_or_else(|| PluginError::invalid("检测超时必须为 1 至 60 秒的整数"))
             }).transpose()?.unwrap_or(12);
-            json!(manager.check_source(text(p, "id")?, text(p, "requestId")?, query, std::time::Duration::from_secs(timeout)).await?)
+            json!(Box::pin(manager.check_source(text(p, "id")?, text(p, "requestId")?, query, std::time::Duration::from_secs(timeout))).await?)
         }
         "source.setCheckQuery" => {
             let query = p.get("query").and_then(|v| (!v.is_null()).then_some(v)).map(|value| {
@@ -288,6 +285,29 @@ async fn dispatch_inner(
                 .endpoint_set(text(p, "id")?, text(p, "endpointId")?)
                 .await?
         ),
+        "site.set" => json!(
+            manager
+                .site_set(text(p, "id")?, text(p, "url")?, p["fromOrigin"].as_str())
+                .await?
+        ),
+        "site.reset" => json!(manager.site_reset(text(p, "id")?).await?),
+        "site.setAutoAdjust" => json!(
+            manager
+                .site_set_auto_adjust(
+                    text(p, "id")?,
+                    p["enabled"]
+                        .as_bool()
+                        .ok_or_else(|| PluginError::invalid("缺少 enabled"))?,
+                )
+                .await?
+        ),
+        "site.applyDetected" => json!(manager.site_apply_detected(text(p, "id")?).await?),
+        "site.dismissDetected" => json!(manager.site_dismiss_detected(text(p, "id")?).await?),
+        "site.detect" => {
+            manager
+                .site_detect(text(p, "id")?, text(p, "requestId")?.into())
+                .await?
+        }
         "logs" => json!(manager.logs(text(p, "id")?).await?),
         "form.actions" => {
             let method = match text(p, "target")? {
@@ -314,19 +334,24 @@ async fn dispatch_inner(
             let mut args = serde_json::Map::new();
             args.insert(key.into(), json!(text(target, "id")?));
             args.insert("values".into(), p["values"].clone());
-            manager
-                .call_scoped(
-                    text(p, "id")?,
-                    method,
-                    crate::wire::Transfer::from_json(Value::Object(args)),
-                    text(p, "requestId")?.into(),
-                    method == "auth.submit",
-                    false,
-                )
-                .await?
-                .json()
+            Box::pin(manager.call_scoped(
+                text(p, "id")?,
+                method,
+                crate::wire::Transfer::from_json(Value::Object(args)),
+                text(p, "requestId")?.into(),
+                method == "auth.submit",
+                false,
+            ))
+            .await?
+            .json()
         }
-        "content.snapshot" => manager.content_snapshot(text(p, "id")?, text(p, "method")?, &p["args"]).await,
+        "content.snapshot" => {
+            if p["withMeta"] == true {
+                manager.content_snapshot_with_meta(text(p, "id")?, text(p, "method")?, &p["args"]).await
+            } else {
+                manager.content_snapshot(text(p, "id")?, text(p, "method")?, &p["args"]).await
+            }
+        }
         "call" => {
             let id = text(p, "id")?;
             let method = text(p, "method")?;
@@ -340,8 +365,8 @@ async fn dispatch_inner(
                 (_, Value::Bool(true)) => manager.content_ticket(id, method, &p["args"]).await,
                 _ => None,
             };
-            let result = manager.call_scoped(id, method, crate::wire::Transfer::from_json(p["args"].clone()),
-                request_id.into(), false, p["refreshHttp"] == true).await?.json();
+            let result = Box::pin(manager.call_scoped(id, method, crate::wire::Transfer::from_json(p["args"].clone()),
+                request_id.into(), false, p["refreshHttp"] == true)).await?.json();
             if let Some(snapshot) = snapshot {
                 manager.save_content_snapshot(snapshot, id, result.clone()).await;
             }
@@ -352,71 +377,68 @@ async fn dispatch_inner(
             Value::Null
         }
         "media.prepare" | "live.prepare" | "article.prepare" => json!(
-            manager
-                .prepare_content_selected(
-                    text(p, "id")?,
-                    match action.as_str() {
-                        "live.prepare" => "live.resolve",
-                        "article.prepare" => "articles.getDetail",
-                        _ => "media.resolvePlayback",
+            Box::pin(manager.prepare_content_selected(
+                text(p, "id")?,
+                match action.as_str() {
+                    "live.prepare" => "live.resolve",
+                    "article.prepare" => "articles.getDetail",
+                    _ => "media.resolvePlayback",
+                },
+                p["args"].clone(),
+                crate::media::PlaybackSelection {
+                    stream_index: stream_index(p, "streamIndex")?,
+                    resolver_id: p["resolverId"].as_str().map(String::from),
+                    resolver_host: p["resolverHost"].as_str().map(String::from),
+                    resolver_servers: if p.get("resolverServers").is_some() {
+                        serde_json::from_value(p["resolverServers"].clone()).map_err(|_| {
+                            PluginError::invalid(
+                                "resolverServers 必须为插件 ID 到线路 ID 的对象",
+                            )
+                        })?
+                    } else {
+                        Default::default()
                     },
-                    p["args"].clone(),
-                    crate::media::PlaybackSelection {
-                        stream_index: stream_index(p, "streamIndex")?,
-                        resolver_id: p["resolverId"].as_str().map(String::from),
-                        resolver_host: p["resolverHost"].as_str().map(String::from),
-                        resolver_servers: if p.get("resolverServers").is_some() {
-                            serde_json::from_value(p["resolverServers"].clone()).map_err(|_| {
-                                PluginError::invalid(
-                                    "resolverServers 必须为插件 ID 到线路 ID 的对象",
-                                )
-                            })?
-                        } else {
-                            Default::default()
-                        },
-                        resolver_stream_index: stream_index(p, "resolverStreamIndex")?,
-                        allow_torrent: p["allowTorrent"] == true,
-                        allow_external: p["allowExternal"] == true,
-                    },
-                    text(p, "requestId")?.into()
-                )
-                .await?
+                    resolver_stream_index: stream_index(p, "resolverStreamIndex")?,
+                    allow_torrent: p["allowTorrent"] == true,
+                    allow_external: p["allowExternal"] == true,
+                },
+                text(p, "requestId")?.into()
+            ))
+            .await?
         ),
         "media.open_input" => {
             let request_id = text(p, "requestId")?;
-            let media = manager.open_media_input(text(p, "url")?, request_id).await?;
+            let media = Box::pin(manager.open_media_input(text(p, "url")?, request_id)).await?;
             manager.diagnostics.open_input(request_id, &media);
             json!(media)
         }
         "media.torrent.select" => {
             let request_id = text(p, "requestId")?;
-            let media = manager.select_torrent_file(request_id, p["fileIndex"].as_u64()
+            let media = Box::pin(manager.select_torrent_file(request_id, p["fileIndex"].as_u64()
                 .and_then(|index| u32::try_from(index).ok())
-                .ok_or_else(|| PluginError::invalid("文件序号无效"))?).await?;
+                .ok_or_else(|| PluginError::invalid("文件序号无效"))?)).await?;
             manager.diagnostics.select_file(request_id, &media);
             json!(media)
         }
         "media.refresh" => json!(
-            manager
-                .refresh_media(
-                    text(p, "sessionId")?,
-                    p["version"]
-                        .as_u64()
-                        .ok_or_else(|| PluginError::invalid("缺少媒体版本"))?,
-                    text(p, "requestId")?.into()
-                )
-                .await?
+            Box::pin(manager.refresh_media(
+                text(p, "sessionId")?,
+                p["version"]
+                    .as_u64()
+                    .ok_or_else(|| PluginError::invalid("缺少媒体版本"))?,
+                text(p, "requestId")?.into()
+            ))
+            .await?
         ),
         "media.preload" => {
-            manager
-                .preload_media(
-                    text(p, "sessionId")?,
-                    p["positionSec"]
-                        .as_f64()
-                        .filter(|v| v.is_finite() && *v >= 0.0)
-                        .unwrap_or(0.0),
-                )
-                .await?
+            Box::pin(manager.preload_media(
+                text(p, "sessionId")?,
+                p["positionSec"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .unwrap_or(0.0),
+            ))
+            .await?
         }
         "media.preload.cancel" => {
             manager.sessions.cancel_preload(text(p, "sessionId")?);
@@ -461,6 +483,38 @@ async fn dispatch_inner(
                     p["cacheArtwork"] == true,
                 )
                 .await?
+        }
+        "plugin.aiPrompt" => {
+            manager
+                .build_ai_prompt(
+                    text(p, "id")?,
+                    p.get("problem").and_then(Value::as_str),
+                    p["includeSource"].as_bool().unwrap_or(true),
+                )
+                .await?
+        }
+        "repair.preview" => manager.preview_repair(text(p, "id")?, text(p, "input")?).await?,
+        "repair.apply" => {
+            manager
+                .apply_repair(
+                    text(p, "id")?,
+                    text(p, "input")?,
+                    p["allowDowngrade"].as_bool().unwrap_or(false),
+                )
+                .await?
+        }
+        "repair.rules.set" => {
+            let rules: Vec<crate::repair::ImageRepairRule> =
+                serde_json::from_value(p["rules"].clone())
+                    .map_err(|_| PluginError::invalid("图片规则格式无效"))?;
+            json!(manager.set_image_rules(text(p, "id")?, rules).await?)
+        }
+        "repair.rules.clear" => json!(manager.clear_image_rules(text(p, "id")?).await?),
+        "repair.diagnostics.clear" => {
+            let id = text(p, "id")?;
+            let _ = manager.get(id).await?;
+            manager.clear_image_diagnostics(id);
+            Value::Null
         }
         _ => return Err(PluginError::new("UNSUPPORTED", "未知插件管理操作")),
     };

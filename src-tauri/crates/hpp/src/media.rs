@@ -44,6 +44,7 @@ pub mod torrent;
 mod torrent_open;
 mod input;
 mod dash;
+pub(crate) mod image;
 use torrent_open::TorrentContext;
 pub(crate) use export::{ArchiveFile, DownloadMedia, DownloadSource, DownloadTrackSelection};
 pub(crate) use preload::content_range;
@@ -70,6 +71,7 @@ impl Drop for Foreground {
 struct Session {
     version: u64,
     refresh_input: Option<refresh::Input>,
+    live: bool,
     prepared: Mutex<Option<PreparedMedia>>,
     playback: AtomicBool,
     // The low bit records playback activity. Higher bits order asynchronous transfers.
@@ -95,6 +97,7 @@ struct Resource {
     public_lineage: bool,
     proxy_hint: Option<bool>,
     dash_template: Option<dash::Template>,
+    fallbacks: Vec<Resource>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -188,6 +191,17 @@ impl MediaSessions {
         let session = all
             .get(id)
             .ok_or_else(|| PluginError::new("NOT_FOUND", "媒体会话已释放"))?;
+        if playing {
+            if session.cancel.is_cancelled() {
+                return Err(PluginError::cancelled());
+            }
+            if version.is_some_and(|v| v != session.version) {
+                return Err(PluginError::cancelled());
+            }
+            if session.expires_at.is_some_and(|t| t <= now() + 5000) {
+                return Err(PluginError::new("AUTH_EXPIRED", "播放地址已过期，请刷新播放"));
+            }
+        }
         if version.is_none_or(|v| v == session.version) {
             session.playback.store(playing, Ordering::Release);
         }
@@ -270,6 +284,14 @@ impl Drop for MediaSessions {
     }
 }
 impl Session {
+    pub(super) fn is_vod(&self) -> bool {
+        !self.live
+            && self
+                .refresh_input
+                .as_ref()
+                .is_some_and(|input| input.method == "media.resolvePlayback")
+    }
+
     fn register(&self, resource: Resource) -> Result<usize> {
         let mut all = self.resources.lock().unwrap();
         let offset = usize::from(self.local_media.is_some());
@@ -352,6 +374,7 @@ fn resource(provider: &str, stream: &Value, headers: Value, kind: &str) -> Resul
         public_lineage: true,
         proxy_hint: None,
         dash_template: None,
+        fallbacks: Vec::new(),
     })
 }
 fn matches(pattern: &str, value: &str) -> bool {
@@ -413,6 +436,7 @@ impl PluginManager {
         let session = Session {
             version: 0,
             refresh_input: None,
+            live: false,
             prepared: Mutex::new(None),
             playback: AtomicBool::new(true),
             background: AtomicU64::new(0),
@@ -552,10 +576,11 @@ impl PluginManager {
             return Err(PluginError::invalid("图片批次过大"));
         }
         let base = MediaSessions::start(self).await?;
-        self.with_asset_provider(plugin_id, |meta, network, revision| {
+        self.with_asset_provider(plugin_id, |meta, network, revision, image_rules| {
             let session = Arc::new(Session {
                 version: 0,
                 refresh_input: None,
+                live: false,
                 prepared: Mutex::new(None),
                 playback: AtomicBool::new(false),
                 background: AtomicU64::new(0),
@@ -572,19 +597,46 @@ impl PluginManager {
             for asset in assets {
                 let asset = crate::model::resource(asset, meta.allow_insecure_http)?;
                 let mut asset = if let Some(url) = asset.as_str() {
-                    json!({"url":url})
+                    json!({ "url": url })
                 } else {
                     asset
                 };
-                asset["transforms"] = json!({"image":asset["transform"]});
-                let mut image = resource(
-                    plugin_id,
-                    &asset,
-                    effective_headers(meta, &asset["headers"])?,
-                    "image",
-                )?;
-                if cache_artwork && image.transforms["image"].is_null() {
-                    image.disk_cache = Some(CacheKind::Images);
+                asset["headers"] = effective_headers(meta, &asset["headers"])?;
+                if let Some(fallbacks) = asset.get_mut("fallbacks").and_then(Value::as_array_mut) {
+                    for fb in fallbacks {
+                        let mut obj = if let Some(url) = fb.as_str() {
+                            json!({ "url": url })
+                        } else {
+                            fb.clone()
+                        };
+                        obj["headers"] = effective_headers(meta, &obj["headers"])?;
+                        *fb = obj;
+                    }
+                }
+                let mut asset = crate::repair::apply_rules_to_asset(image_rules, &asset);
+                let fallback_items = asset
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("fallbacks"))
+                    .and_then(|v| match v {
+                        Value::Array(items) => Some(items),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let mut image = build_image_resource(plugin_id, asset, cache_artwork)?;
+                for item in fallback_items {
+                    let mut item = if let Some(url) = item.as_str() {
+                        json!({ "url": url })
+                    } else {
+                        item
+                    };
+                    if !item.get("headers").is_some_and(Value::is_object) {
+                        item["headers"] = effective_headers(meta, &Value::Null)?;
+                    }
+                    image.fallbacks.push(build_image_resource(
+                        plugin_id,
+                        item,
+                        cache_artwork,
+                    )?);
                 }
                 let index = session.register(image)?;
                 urls.push(format!("{base}/hpp/{id}/{index}"));
@@ -594,7 +646,7 @@ impl PluginManager {
                 return Err(PluginError::new("RATE_LIMITED", "媒体会话数量超限"));
             }
             all.insert(id.clone(), session);
-            Ok(json!({"sessionId":id,"urls":urls}))
+            Ok(json!({ "sessionId": id, "urls": urls }))
         })
         .await
     }
@@ -971,6 +1023,7 @@ impl PluginManager {
         let session = Arc::new(Session {
             version: replacement.as_ref().map_or(0, |(_, old)| old.version + 1),
             refresh_input: Some(refresh_input),
+            live: method == "live.resolve" || selected["live"] == true,
             prepared: Mutex::new(None),
             playback: AtomicBool::new(params["reason"] != "preload"),
             background: AtomicU64::new(0),
@@ -1123,11 +1176,12 @@ async fn serve_resource(
             });
             return Ok(Response::from_parts(parts, Body::from_stream(stream)));
         }
+        let resource_index = index - usize::from(session.local_media.is_some());
         let mut resource = session
             .resources
             .lock()
             .unwrap()
-            .get(index - usize::from(session.local_media.is_some()))
+            .get(resource_index)
             .cloned()
             .ok_or_else(|| PluginError::new("NOT_FOUND", "媒体资源不存在"))?;
         if matches!(resource.kind.as_str(), "image" | "subtitle" | "audio") {
@@ -1151,7 +1205,7 @@ async fn serve_resource(
             _ = session.cancel.cancelled() => return Err(PluginError::cancelled()),
             value = gate.clone().acquire_owned() => value.map_err(|_| PluginError::cancelled())?,
         };
-        let response = proxy(manager, &session, &id, resource, method, headers).await?;
+        let response = proxy(manager, &session, &id, resource_index, resource, method, headers).await?;
         let (parts, body) = response.into_parts();
         // Keep the permit for the streamed body, not only until response headers.
         let stream = body.into_data_stream().map(move |chunk| {
@@ -1215,18 +1269,23 @@ async fn proxy(
     manager: &Arc<PluginManager>,
     session: &Arc<Session>,
     id: &str,
-    r: Resource,
+    resource_index: usize,
+    mut r: Resource,
     method: Method,
     incoming: HeaderMap,
 ) -> Result<Response<Body>> {
     let route = session.providers[&r.provider].0.proxy_route();
-    if let Some(response) = preload::cached(manager, session, id, &r, &route, &method, &incoming).await? {
+    route.prefer_proxy(r.proxy_hint);
+    if r.kind == "image" && !r.fallbacks.is_empty() {
+        return proxy_image_with_fallbacks(manager, session, r, &route, method, incoming).await;
+    }
+    if let Some(response) = preload::cached(manager, session, id, resource_index, &r, &route, &method, &incoming).await? {
         return Ok(response);
     }
     if method == Method::GET && r.kind == "playlist" && session.expires_at.is_none()
         && r.public_lineage && r.transforms.as_object().is_none_or(|transforms| transforms.is_empty())
     {
-        if let Some(response) = playlists::proxy(manager, session, id, &r, &route, &incoming).await? {
+        if let Some(response) = playlists::proxy(manager, session, id, resource_index, &mut r, &route, &incoming).await? {
             return Ok(response);
         }
     }
@@ -1237,15 +1296,413 @@ async fn proxy(
             disk::proxy(manager, session, &r, &route, kind).await?
         } else { None };
         if let Some(response) = response {
-            return Ok(response);
+            return Ok(preload::capture_foreground(
+                manager,
+                session,
+                id,
+                resource_index,
+                &r,
+                &incoming,
+                response,
+            ));
         }
     }
-    proxy_upstream(manager, session, id, r, &route, method, incoming, MAX_RESOURCE).await
+    let response = proxy_upstream(
+        manager,
+        session,
+        id,
+        Some(resource_index),
+        r.clone(),
+        &route,
+        method.clone(),
+        incoming.clone(),
+        MAX_RESOURCE,
+    )
+    .await?;
+    Ok(if method == Method::GET {
+        preload::capture_foreground(
+            manager,
+            session,
+            id,
+            resource_index,
+            &r,
+            &incoming,
+            response,
+        )
+    } else {
+        response
+    })
 }
+
+fn build_image_resource(
+    plugin_id: &str,
+    item: Value,
+    cache_artwork: bool,
+) -> Result<Resource> {
+    let mut item = if let Some(url) = item.as_str() {
+        json!({ "url": url })
+    } else {
+        item
+    };
+    item["transforms"] = json!({ "image": item["transform"] });
+    let headers = item
+        .get("headers")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let mut image = resource(plugin_id, &item, headers, "image")?;
+    let cacheable_transform = image.transforms["image"].is_null()
+        || image.transforms["image"]["type"].as_str() == Some("aes-cbc");
+    if cache_artwork && cacheable_transform {
+        image.disk_cache = Some(CacheKind::Images);
+    }
+    Ok(image)
+}
+
+pub(super) fn issue_kind_for_status(status: StatusCode) -> crate::repair::ImageIssueKind {
+    match status.as_u16() {
+        401 | 403 => crate::repair::ImageIssueKind::Forbidden,
+        404 | 410 => crate::repair::ImageIssueKind::NotFound,
+        _ => crate::repair::ImageIssueKind::UpstreamError,
+    }
+}
+
+pub(super) async fn read_first_non_empty_chunk(
+    upstream: &mut reqwest::Response,
+    cancel: &CancellationToken,
+) -> Result<Option<axum::body::Bytes>> {
+    loop {
+        let chunk = tokio::select! {
+            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+            v = tokio::time::timeout(Duration::from_secs(20), upstream.chunk()) => {
+                v.map_err(|_| PluginError::timeout())?
+                    .map_err(|_| PluginError::new("NETWORK", "媒体读取失败"))?
+            }
+        };
+        match chunk {
+            Some(bytes) if bytes.is_empty() => continue,
+            other => return Ok(other),
+        }
+    }
+}
+
+async fn apply_plugin_image_transform(
+    manager: &Arc<PluginManager>,
+    session: &Session,
+    r: &Resource,
+    t: &Value,
+    final_url: &str,
+    data: Vec<u8>,
+    mut content_type: String,
+) -> Result<(Vec<u8>, String)> {
+    let params = Transfer::Object(BTreeMap::from([
+        ("url".into(), Transfer::String(final_url.to_owned())),
+        ("kind".into(), Transfer::String(r.kind.clone())),
+        ("name".into(), Transfer::from_json(t["name"].clone())),
+        ("state".into(), Transfer::from_json(t["state"].clone())),
+        ("data".into(), Transfer::Bytes(data)),
+        ("contentType".into(), Transfer::String(content_type.clone())),
+    ]));
+    let call = manager.call_transfer(
+        &r.provider,
+        "transformResource",
+        params,
+        uuid::Uuid::new_v4().to_string(),
+    );
+    let result = tokio::select! {
+        _ = session.cancel.cancelled() => return Err(PluginError::cancelled()),
+        v = call => v?
+    };
+    let out = result
+        .field("data")
+        .ok_or_else(|| PluginError::internal("变换缺少 data"))?
+        .bytes()?;
+    if let Some(v) = result.json()["contentType"].as_str() {
+        content_type = v.into();
+    }
+    if image::is_generic_binary_mime(&content_type) {
+        if let Some(mime) = image::sniff_image_mime(&out) {
+            content_type = mime.into();
+        }
+    }
+    Ok((out, content_type))
+}
+
+async fn fetch_uncached_image_candidate(
+    manager: &Arc<PluginManager>,
+    session: &Session,
+    cand: &Resource,
+    route: &crate::proxy::Route,
+    method: &Method,
+    incoming: &HeaderMap,
+) -> Result<disk::CandidateFetch> {
+    let network = &session.providers[&cand.provider].0;
+    let transform = cand.transforms.get(&cand.kind).filter(|v| !v.is_null());
+    let mut headers = network::headers(&cand.headers)?;
+    if origin(&cand.url)? != cand.credential_origin {
+        headers.remove("authorization");
+        headers.remove("cookie");
+    }
+    route.prefer_proxy(cand.proxy_hint);
+    let upstream_res = tokio::time::timeout(
+        Duration::from_secs(20),
+        network.request_with_validator(
+            route,
+            &cand.url,
+            Method::GET,
+            headers,
+            None,
+            true,
+            true,
+            network::Queue::Media,
+            &session.cancel,
+            None,
+        ),
+    )
+    .await;
+    let mut upstream = match upstream_res {
+        Ok(Ok(res)) => res,
+        Ok(Err(err)) => {
+            if err.code == "CANCELLED" {
+                return Err(err);
+            }
+            let sample = crate::repair::make_failure_sample(
+                crate::repair::ImageIssueKind::Network,
+                &cand.url,
+                None,
+                None,
+                None,
+            );
+            return Ok(disk::CandidateFetch::Failed(sample, Err(err)));
+        }
+        Err(_) => {
+            let sample = crate::repair::make_failure_sample(
+                crate::repair::ImageIssueKind::Network,
+                &cand.url,
+                None,
+                None,
+                None,
+            );
+            return Ok(disk::CandidateFetch::Failed(
+                sample,
+                Err(PluginError::timeout()),
+            ));
+        }
+    };
+    let status = upstream.status();
+    let final_url = upstream.url().to_string();
+    let upstream_ct = upstream
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    if !status.is_success() {
+        let sample = crate::repair::make_failure_sample(
+            issue_kind_for_status(status),
+            &final_url,
+            Some(status.as_u16()),
+            (!upstream_ct.is_empty()).then_some(upstream_ct.as_str()),
+            None,
+        );
+        return Ok(disk::CandidateFetch::Failed(
+            sample,
+            Ok(Response::builder()
+                .status(status)
+                .body(Body::empty())
+                .unwrap()),
+        ));
+    }
+    let data = read_upstream(&mut upstream, &session.cancel, MAX_RESOURCE).await?;
+    let (plain, norm_ct) = match transform.and_then(|t| t["type"].as_str()) {
+        Some("aes-cbc") => {
+            let head = data[..data.len().min(16)].to_vec();
+            match image::decrypt_aes_cbc_image(transform.unwrap(), &upstream_ct, data) {
+                Ok((plain, norm_ct, _)) => (plain, norm_ct),
+                Err(err) => {
+                    let sample = crate::repair::make_failure_sample(
+                        crate::repair::ImageIssueKind::DecryptFailed,
+                        &final_url,
+                        Some(status.as_u16()),
+                        (!upstream_ct.is_empty()).then_some(upstream_ct.as_str()),
+                        Some(&head),
+                    );
+                    return Ok(disk::CandidateFetch::Failed(
+                        sample,
+                        Err(PluginError::new("UNSUPPORTED", err.message)),
+                    ));
+                }
+            }
+        }
+        Some("plugin") => {
+            let head = data[..data.len().min(16)].to_vec();
+            match apply_plugin_image_transform(
+                manager,
+                session,
+                cand,
+                transform.unwrap(),
+                &final_url,
+                data,
+                if upstream_ct.is_empty() {
+                    "application/octet-stream".into()
+                } else {
+                    upstream_ct.clone()
+                },
+            )
+            .await
+            {
+                Ok((out, ct)) if image::is_valid_fallback_candidate(&ct, &out) => (out, ct),
+                Ok((out, ct)) => {
+                    let issue = image::classify_non_image(&ct, &out)
+                        .unwrap_or(crate::repair::ImageIssueKind::DecryptFailed);
+                    let sample = crate::repair::make_failure_sample(
+                        issue,
+                        &final_url,
+                        Some(status.as_u16()),
+                        (!ct.is_empty()).then_some(ct.as_str()),
+                        Some(&out),
+                    );
+                    return Ok(disk::CandidateFetch::Failed(
+                        sample,
+                        Err(PluginError::new("UNSUPPORTED", "候选图片变换输出无效")),
+                    ));
+                }
+                Err(err) if err.code == "CANCELLED" => return Err(err),
+                Err(err) => {
+                    let sample = crate::repair::make_failure_sample(
+                        crate::repair::ImageIssueKind::DecryptFailed,
+                        &final_url,
+                        Some(status.as_u16()),
+                        (!upstream_ct.is_empty()).then_some(upstream_ct.as_str()),
+                        Some(&head),
+                    );
+                    return Ok(disk::CandidateFetch::Failed(
+                        sample,
+                        Err(PluginError::new("UNSUPPORTED", err.message)),
+                    ));
+                }
+            }
+        }
+        Some(_) => {
+            return Err(PluginError::new("UNSUPPORTED", "未知资源变换"));
+        }
+        None => {
+            if !image::is_valid_fallback_candidate(&upstream_ct, &data) {
+                let issue = image::classify_non_image(&upstream_ct, &data)
+                    .unwrap_or(crate::repair::ImageIssueKind::EncryptedOrNonImage);
+                let sample = crate::repair::make_failure_sample(
+                    issue,
+                    &final_url,
+                    Some(status.as_u16()),
+                    (!upstream_ct.is_empty()).then_some(upstream_ct.as_str()),
+                    Some(&data),
+                );
+                return Ok(disk::CandidateFetch::Failed(
+                    sample,
+                    Err(PluginError::new("UNSUPPORTED", "候选图片返回非图片数据")),
+                ));
+            }
+            let ct = if image::is_image_mime(&upstream_ct) {
+                upstream_ct
+            } else {
+                image::sniff_image_mime(&data)
+                    .unwrap_or(&upstream_ct)
+                    .to_owned()
+            };
+            (data, ct)
+        }
+    };
+    Ok(disk::CandidateFetch::Hit(bounded_response(
+        plain,
+        &norm_ct,
+        method.clone(),
+        incoming,
+    )?))
+}
+
+async fn proxy_image_with_fallbacks(
+    manager: &Arc<PluginManager>,
+    session: &Session,
+    r: Resource,
+    route: &crate::proxy::Route,
+    method: Method,
+    incoming: HeaderMap,
+) -> Result<Response<Body>> {
+    let provider = r.provider.clone();
+    let mut primary = r;
+    let fallbacks = std::mem::take(&mut primary.fallbacks);
+    let mut last_failure: Option<(crate::repair::ImageFailureSample, Result<Response<Body>>)> = None;
+    for mut cand in std::iter::once(primary).chain(fallbacks) {
+        cand.fallbacks.clear();
+        if method == Method::GET
+            && !incoming.contains_key("if-range")
+            && !incoming.contains_key("range")
+        {
+            if let Some(kind) = cand.disk_cache {
+                match disk::proxy_buffered_image(manager, session, &cand, route, kind).await? {
+                    disk::CandidateFetch::Hit(resp) => {
+                        manager.image_diagnostics.record_ok(&provider);
+                        return Ok(resp);
+                    }
+                    disk::CandidateFetch::Failed(sample, outcome) => {
+                        last_failure = Some((sample, outcome));
+                        continue;
+                    }
+                    disk::CandidateFetch::Uncacheable => {}
+                }
+            }
+        }
+        match fetch_uncached_image_candidate(manager, session, &cand, route, &method, &incoming)
+            .await?
+        {
+            disk::CandidateFetch::Hit(resp) => {
+                manager.image_diagnostics.record_ok(&provider);
+                return Ok(resp);
+            }
+            disk::CandidateFetch::Failed(sample, outcome) => {
+                last_failure = Some((sample, outcome));
+            }
+            disk::CandidateFetch::Uncacheable => unreachable!(),
+        }
+    }
+    if let Some((sample, outcome)) = last_failure {
+        manager.image_diagnostics.record_failure(&provider, sample);
+        return outcome;
+    }
+    Err(PluginError::new("UPSTREAM_ERROR", "所有图片候选地址均失败"))
+}
+fn check_session_egress(
+    session: &Session,
+    r: &Resource,
+    route: &crate::proxy::Route,
+    final_url: &url::Url,
+    status: StatusCode,
+    egress: Option<&network::Egress>,
+) -> Result<()> {
+    if !route.stable()
+        && session.playback.load(Ordering::Acquire)
+        && !matches!(r.kind.as_str(), "image" | "subtitle")
+        && (status.is_success() || status == StatusCode::NOT_MODIFIED)
+    {
+        if let Some(egress) = egress.filter(|egress| egress.path.is_some()) {
+            let key = (r.provider.clone(), final_url.origin().ascii_serialization());
+            // The player already refreshes this session version on a transport
+            // error. Do not mix bytes fetched through a new exit into the old stream.
+            let mut routes = session.egress.lock().unwrap();
+            let previous = routes.entry(key).or_insert_with(|| egress.clone());
+            if previous.path != egress.path {
+                return Err(PluginError::new("NETWORK", "代理出口已切换，请刷新播放地址"));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn proxy_upstream(
     manager: &Arc<PluginManager>,
     session: &Arc<Session>,
     id: &str,
+    resource_index: Option<usize>,
     mut r: Resource,
     route: &crate::proxy::Route,
     method: Method,
@@ -1269,7 +1726,7 @@ async fn proxy_upstream(
         }
     }
     route.prefer_proxy(r.proxy_hint);
-    let upstream = tokio::time::timeout(
+    let upstream_res = tokio::time::timeout(
         Duration::from_secs(20),
         network.request_with_validator(
             route,
@@ -1288,28 +1745,62 @@ async fn proxy_upstream(
             None,
         ),
     )
-    .await
-    .map_err(|_| PluginError::timeout())??;
+    .await;
+    let mut upstream = match upstream_res {
+        Ok(Ok(res)) => res,
+        Ok(Err(err)) => {
+            if r.kind == "image" && err.code != "CANCELLED" {
+                manager.image_diagnostics.record_failure(
+                    &r.provider,
+                    crate::repair::make_failure_sample(
+                        crate::repair::ImageIssueKind::Network,
+                        &r.url,
+                        None,
+                        None,
+                        None,
+                    ),
+                );
+            }
+            return Err(err);
+        }
+        Err(_) => {
+            if r.kind == "image" {
+                manager.image_diagnostics.record_failure(
+                    &r.provider,
+                    crate::repair::make_failure_sample(
+                        crate::repair::ImageIssueKind::Network,
+                        &r.url,
+                        None,
+                        None,
+                        None,
+                    ),
+                );
+            }
+            return Err(PluginError::timeout());
+        }
+    };
     let status = upstream.status();
     let upstream_headers = upstream.headers().clone();
     let final_url = upstream.url().clone();
-    let egress = upstream.extensions().get::<network::Egress>();
-    if !route.stable() && session.playback.load(Ordering::Acquire)
-        && !matches!(r.kind.as_str(), "image" | "subtitle") && status.is_success()
-    {
-        if let Some(egress) = egress.filter(|egress| egress.path.is_some()) {
-            let key = (r.provider.clone(), final_url.origin().ascii_serialization());
-            // The player already refreshes this session version on a transport
-            // error. Do not mix bytes fetched through a new exit into the old stream.
-            let mut routes = session.egress.lock().unwrap();
-            let previous = routes.entry(key).or_insert_with(|| egress.clone());
-            if previous.path != egress.path {
-                return Err(PluginError::new("NETWORK", "代理出口已切换，请刷新播放地址"));
-            }
-        }
-    }
+    let egress = upstream.extensions().get::<network::Egress>().cloned();
+    check_session_egress(session, &r, route, &final_url, status, egress.as_ref())?;
     if matches!(r.kind.as_str(), "playlist" | "dash") && status.is_success() {
-        r.proxy_hint = egress.map(|egress| egress.via_proxy).or(r.proxy_hint);
+        r.proxy_hint = egress.as_ref().map(|egress| egress.via_proxy).or(r.proxy_hint);
+    }
+    if r.kind == "image" && method == Method::GET && !status.is_success() {
+        let ct = upstream_headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok());
+        manager.image_diagnostics.record_failure(
+            &r.provider,
+            crate::repair::make_failure_sample(
+                issue_kind_for_status(status),
+                final_url.as_str(),
+                Some(status.as_u16()),
+                ct,
+                None,
+            ),
+        );
     }
     if buffered && !status.is_success() {
         return Ok(Response::builder()
@@ -1318,7 +1809,50 @@ async fn proxy_upstream(
             .unwrap());
     }
     if !buffered {
+        let mut override_ct: Option<&'static str> = None;
+        let mut first_chunk = None;
+        if r.kind == "image" && status.is_success() && method == Method::GET {
+            let upstream_ct = upstream_headers
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            first_chunk = read_first_non_empty_chunk(&mut upstream, &session.cancel).await?;
+            let sniffed = first_chunk.as_deref().and_then(image::sniff_image_mime);
+            if let Some(mime) = sniffed.filter(|_| !image::is_image_mime(upstream_ct)) {
+                override_ct = Some(mime);
+                manager.image_diagnostics.record_ok(&r.provider);
+            } else if let Some(bytes) = first_chunk.as_deref() {
+                if let Some(kind) = image::classify_non_image(upstream_ct, bytes) {
+                    manager.image_diagnostics.record_failure(
+                        &r.provider,
+                        crate::repair::make_failure_sample(
+                            kind,
+                            final_url.as_str(),
+                            Some(status.as_u16()),
+                            (!upstream_ct.is_empty()).then_some(upstream_ct),
+                            Some(bytes),
+                        ),
+                    );
+                } else {
+                    manager.image_diagnostics.record_ok(&r.provider);
+                }
+            } else {
+                manager.image_diagnostics.record_failure(
+                    &r.provider,
+                    crate::repair::make_failure_sample(
+                        crate::repair::ImageIssueKind::EncryptedOrNonImage,
+                        final_url.as_str(),
+                        Some(status.as_u16()),
+                        (!upstream_ct.is_empty()).then_some(upstream_ct),
+                        None,
+                    ),
+                );
+            }
+        }
         let mut response = Response::builder().status(status).extension(final_url);
+        if let Some(egress) = egress {
+            response = response.extension(egress);
+        }
         for k in [
             "content-type",
             "content-length",
@@ -1327,16 +1861,24 @@ async fn proxy_upstream(
             "etag",
             "last-modified",
         ] {
+            if k == "content-type" && override_ct.is_some() {
+                continue;
+            }
             if let Some(v) = upstream_headers.get(k) {
                 response = response.header(k, v);
             }
         }
+        if let Some(ct) = override_ct {
+            response = response.header("content-type", ct);
+        }
         let cancel = session.cancel.clone();
         let active_route = route.clone();
-        let stream = upstream.bytes_stream().map(move |chunk| {
-            let _keep_ingress = &active_route;
-            chunk
-        });
+        let stream = futures_util::stream::iter(first_chunk.map(Ok))
+            .chain(upstream.bytes_stream())
+            .map(move |chunk| {
+                let _keep_ingress = &active_route;
+                chunk
+            });
         let body = if method == Method::HEAD {
             Body::empty()
         } else {
@@ -1354,42 +1896,96 @@ async fn proxy_upstream(
     if let Some(t) = transform {
         match t["type"].as_str() {
             Some("aes-cbc") => {
-                let b64 = |key: &str| {
-                    base64::engine::general_purpose::STANDARD
-                        .decode(t[key].as_str().unwrap_or(""))
-                        .map_err(|_| PluginError::invalid("AES 资源参数需要 Base64"))
-                };
-                data = crate::native::aes_transform(
-                    &json!({"mode":"cbc","padding":t["padding"].as_str().unwrap_or("pkcs7")}),
-                    b64("key")?,
-                    b64("iv")?,
-                    data,
-                    vec![],
-                    false,
-                )?;
+                if r.kind == "image" {
+                    let head = data[..data.len().min(16)].to_vec();
+                    match image::decrypt_aes_cbc_image(t, &content_type, data) {
+                        Ok((plain, norm_ct, _)) => {
+                            manager.image_diagnostics.record_ok(&r.provider);
+                            data = plain;
+                            content_type = norm_ct;
+                        }
+                        Err(err) => {
+                            manager.image_diagnostics.record_failure(
+                                &r.provider,
+                                crate::repair::make_failure_sample(
+                                    crate::repair::ImageIssueKind::DecryptFailed,
+                                    final_url.as_str(),
+                                    Some(status.as_u16()),
+                                    Some(&content_type),
+                                    Some(&head),
+                                ),
+                            );
+                            return Err(err);
+                        }
+                    }
+                } else {
+                    let b64 = |key: &str| {
+                        base64::engine::general_purpose::STANDARD
+                            .decode(t[key].as_str().unwrap_or(""))
+                            .map_err(|_| PluginError::invalid("AES 资源参数需要 Base64"))
+                    };
+                    data = crate::native::aes_transform(
+                        &json!({"mode":"cbc","padding":t["padding"].as_str().unwrap_or("pkcs7")}),
+                        b64("key")?,
+                        b64("iv")?,
+                        data,
+                        vec![],
+                        false,
+                    )?;
+                }
             }
             Some("plugin") => {
-                let params = Transfer::Object(BTreeMap::from([
-                    ("url".into(), Transfer::String(final_url.to_string())),
-                    ("kind".into(), Transfer::String(r.kind.clone())),
-                    ("name".into(), Transfer::from_json(t["name"].clone())),
-                    ("state".into(), Transfer::from_json(t["state"].clone())),
-                    ("data".into(), Transfer::Bytes(data)),
-                    ("contentType".into(), Transfer::String(content_type.clone())),
-                ]));
-                let call = manager.call_transfer(
-                    &r.provider,
-                    "transformResource",
-                    params,
-                    uuid::Uuid::new_v4().to_string(),
-                );
-                let result = tokio::select! {_=session.cancel.cancelled()=>return Err(PluginError::cancelled()),v=call=>v?};
-                data = result
-                    .field("data")
-                    .ok_or_else(|| PluginError::internal("变换缺少 data"))?
-                    .bytes()?;
-                if let Some(v) = result.json()["contentType"].as_str() {
-                    content_type = v.into();
+                let head = if r.kind == "image" {
+                    Some(data[..data.len().min(16)].to_vec())
+                } else {
+                    None
+                };
+                match apply_plugin_image_transform(
+                    manager,
+                    session,
+                    &r,
+                    t,
+                    final_url.as_str(),
+                    data,
+                    content_type.clone(),
+                )
+                .await
+                {
+                    Ok((out, ct)) => {
+                        if r.kind == "image" {
+                            if let Some(kind) = image::classify_non_image(&ct, &out) {
+                                manager.image_diagnostics.record_failure(
+                                    &r.provider,
+                                    crate::repair::make_failure_sample(
+                                        kind,
+                                        final_url.as_str(),
+                                        Some(status.as_u16()),
+                                        Some(&ct),
+                                        Some(&out),
+                                    ),
+                                );
+                            } else {
+                                manager.image_diagnostics.record_ok(&r.provider);
+                            }
+                        }
+                        data = out;
+                        content_type = ct;
+                    }
+                    Err(err) => {
+                        if r.kind == "image" && err.code != "CANCELLED" {
+                            manager.image_diagnostics.record_failure(
+                                &r.provider,
+                                crate::repair::make_failure_sample(
+                                    crate::repair::ImageIssueKind::DecryptFailed,
+                                    final_url.as_str(),
+                                    Some(status.as_u16()),
+                                    Some(&content_type),
+                                    head.as_deref(),
+                                ),
+                            );
+                        }
+                        return Err(err);
+                    }
                 }
             }
             _ => return Err(PluginError::new("UNSUPPORTED", "未知资源变换")),
@@ -1397,8 +1993,16 @@ async fn proxy_upstream(
     }
     if r.kind == "playlist" {
         let text = playlists::parse(&data)?;
+        let static_playlist = !text.contains("#EXTINF:") || text.contains("#EXT-X-ENDLIST");
         data = playlists::rewrite(manager, session, id, &r, text, &final_url, false)?;
         content_type = "application/vnd.apple.mpegurl".into();
+        if method == Method::GET && static_playlist {
+            if let (Some(resource_index), Some(rk)) =
+                (resource_index, egress.as_ref().and_then(|e| e.path.as_deref()))
+            {
+                preload::record_playlist(manager, session, id, resource_index, &r, rk, &data);
+            }
+        }
     }
     if r.kind == "dash" {
         let base = manager.sessions.base.get().expect("active media session has a loopback address");
@@ -1412,7 +2016,11 @@ async fn proxy_upstream(
         data = subtitles::decode(&data, &content_type, "ASS")?.into_owned().into_bytes();
         content_type = "text/x-ssa; charset=utf-8".into();
     }
-    bounded_response(data, &content_type, method, &incoming)
+    let mut out = bounded_response(data, &content_type, method, &incoming)?;
+    if let Some(egress) = egress {
+        out.extensions_mut().insert(egress);
+    }
+    Ok(out)
 }
 async fn read_upstream(
     upstream: &mut reqwest::Response,

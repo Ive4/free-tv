@@ -206,19 +206,27 @@ export default function PluginConfigSync({ busy, setBusy }: { busy: boolean; set
   return <section id="plugin-config-sync" className="plugin-config-sync" aria-label="WebDAV 同步" data-tv-fill-private>
     <h2 ref={title} tabIndex={-1}>WebDAV 同步</h2>
     <form autoComplete="off" onSubmit={event => { event.preventDefault(); if (!restoring && !busy && !preview && connection.url) void testConnection(); }}>
-      <label htmlFor={`${fieldId}-url`}>WebDAV 地址</label>
-      <GlassInput id={`${fieldId}-url`} type="url" placeholder={defaultDirectory} value={credentials.url} disabled={busy || restoring} required
-        onValueChange={value => changeCredential("url", value)}/>
-      <label htmlFor={`${fieldId}-user`}>{usesNutstore ? "坚果云账号邮箱" : "WebDAV 账号"}</label>
-      <GlassInput id={`${fieldId}-user`} type={usesNutstore ? "email" : "text"} value={credentials.username}
-        disabled={busy || restoring} required={usesNutstore} onValueChange={value => changeCredential("username", value)}/>
-      <label htmlFor={`${fieldId}-pass`}>{usesNutstore ? "坚果云第三方应用密码" : "WebDAV 密码"}</label>
-      <GlassInput id={`${fieldId}-pass`} type="password" value={credentials.password}
-        disabled={busy || restoring} required={usesNutstore} onValueChange={value => changeCredential("password", value)}/>
-      <label htmlFor={`${fieldId}-backup`}>备份密码</label>
-      <GlassInput id={`${fieldId}-backup`} type="password" autoComplete="off" value={backupPassword} disabled={busy || !!preview}
-        aria-describedby="plugin-backup-password-description"
-        onValueChange={value => { setBackupPassword(value); setError(""); }}/>
+      <div className="plugin-sync-field">
+        <label htmlFor={`${fieldId}-url`}>WebDAV 地址</label>
+        <GlassInput id={`${fieldId}-url`} size="sm" className="w-full" type="url" placeholder={defaultDirectory} value={credentials.url} disabled={busy || restoring} required
+          onValueChange={value => changeCredential("url", value)}/>
+      </div>
+      <div className="plugin-sync-field">
+        <label htmlFor={`${fieldId}-user`}>{usesNutstore ? "坚果云账号邮箱" : "WebDAV 账号"}</label>
+        <GlassInput id={`${fieldId}-user`} size="sm" className="w-full" type={usesNutstore ? "email" : "text"} value={credentials.username}
+          disabled={busy || restoring} required={usesNutstore} onValueChange={value => changeCredential("username", value)}/>
+      </div>
+      <div className="plugin-sync-field">
+        <label htmlFor={`${fieldId}-pass`}>{usesNutstore ? "坚果云第三方应用密码" : "WebDAV 密码"}</label>
+        <GlassInput id={`${fieldId}-pass`} size="sm" className="w-full" type="password" value={credentials.password}
+          disabled={busy || restoring} required={usesNutstore} onValueChange={value => changeCredential("password", value)}/>
+      </div>
+      <div className="plugin-sync-field">
+        <label htmlFor={`${fieldId}-backup`}>备份密码</label>
+        <GlassInput id={`${fieldId}-backup`} size="sm" className="w-full" type="password" autoComplete="off" value={backupPassword} disabled={busy || !!preview}
+          aria-describedby="plugin-backup-password-description"
+          onValueChange={value => { setBackupPassword(value); setError(""); }}/>
+      </div>
       <p id="plugin-backup-password-description">上传完整备份需要设置密码。其他设备恢复时输入同一密码。</p>
       <fieldset className="hpp-import-type plugin-sync-mode" disabled={busy} aria-describedby="plugin-sync-mode-description">
         <legend>同步方式</legend>

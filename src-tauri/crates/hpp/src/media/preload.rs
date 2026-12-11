@@ -16,6 +16,7 @@ struct Entry {
     at: Instant,
     policy: (String, bool),
     request_range: Option<String>,
+    sticky: bool,
 }
 #[derive(Default)]
 pub(super) struct Cache {
@@ -64,36 +65,388 @@ fn validator(headers: &HeaderMap) -> Option<&axum::http::HeaderValue> {
         .or_else(|| headers.get("last-modified"))
 }
 
+fn store(manager: &PluginManager, session: &Session, id: &str, entry: Entry) {
+    let entry_len = entry.data.len();
+    if entry_len == 0 || entry_len > 4 * 1024 * 1024 {
+        return;
+    }
+    // Bound all retained warm data, including already adopted sessions.
+    {
+        let all = manager.sessions.sessions.lock().unwrap();
+        let mut retained: usize = all
+            .values()
+            .map(|s| {
+                s.cache
+                    .entries
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|e| e.data.len())
+                    .sum::<usize>()
+            })
+            .sum();
+        for (other_id, other) in all.iter() {
+            if retained + entry_len <= 64 * 1024 * 1024 {
+                break;
+            }
+            if other_id == id {
+                continue;
+            }
+            let mut old = other.cache.entries.lock().unwrap();
+            retained = retained.saturating_sub(old.iter().map(|e| e.data.len()).sum());
+            old.clear();
+        }
+    }
+    let mut entries = session.cache.entries.lock().unwrap();
+    entries.retain(|e| {
+        e.at.elapsed() < Duration::from_secs(120)
+            && !(e.resource == entry.resource
+                && e.start == entry.start
+                && e.request_range == entry.request_range)
+    });
+    let mut used: usize = entries.iter().map(|e| e.data.len()).sum();
+    while used + entry_len > BUDGET && !entries.is_empty() {
+        let victim = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.sticky)
+            .min_by_key(|(_, e)| e.at)
+            .map(|(idx, _)| idx)
+            .or_else(|| {
+                entries
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, e)| e.at)
+                    .map(|(idx, _)| idx)
+            });
+        let Some(idx) = victim else { break };
+        used = used.saturating_sub(entries.remove(idx).data.len());
+    }
+    if used + entry_len <= BUDGET {
+        entries.push(entry);
+    }
+}
+
+pub(super) fn record_playlist(
+    manager: &PluginManager,
+    session: &Session,
+    id: &str,
+    resource_index: usize,
+    resource: &Resource,
+    policy_route: &str,
+    data: &[u8],
+) {
+    if !session.is_vod() || data.is_empty() || data.len() > 2 * 1024 * 1024 {
+        return;
+    }
+    let network = &session.providers[&resource.provider].0;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "content-type",
+        axum::http::HeaderValue::from_static("application/vnd.apple.mpegurl"),
+    );
+    store(
+        manager,
+        session,
+        id,
+        Entry {
+            resource: resource_index,
+            headers,
+            data: Bytes::copy_from_slice(data),
+            start: 0,
+            total: data.len() as u64,
+            at: Instant::now(),
+            policy: (policy_route.to_owned(), network.strict()),
+            request_range: None,
+            sticky: true,
+        },
+    );
+}
+
+pub(super) fn capture_foreground(
+    manager: &Arc<PluginManager>,
+    session: &Arc<Session>,
+    id: &str,
+    resource_index: usize,
+    resource: &Resource,
+    incoming: &HeaderMap,
+    response: Response<Body>,
+) -> Response<Body> {
+    if !session.is_vod() || incoming.contains_key("if-range") || !response.status().is_success() {
+        return response;
+    }
+    let Some(policy_route) = response
+        .extensions()
+        .get::<network::Egress>()
+        .and_then(|egress| egress.path.clone())
+    else {
+        return response;
+    };
+    let status = response.status();
+    let is_media = resource.kind == "media";
+    let is_chunk = matches!(resource.kind.as_str(), "segment" | "key" | "map");
+    if !is_media && !is_chunk {
+        return response;
+    }
+    let saved_headers = response.headers().clone();
+    let content_length = saved_headers
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    let (start, total, limit, sticky, exact_len) = if is_media {
+        if status != StatusCode::PARTIAL_CONTENT || validator(&saved_headers).is_none() {
+            return response;
+        }
+        let Some((start, end, total)) = saved_headers
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(content_range)
+        else {
+            return response;
+        };
+        let span = end - start + 1;
+        if content_length.is_some_and(|len| len != span) {
+            return response;
+        }
+        let limit = span.min(PREFIX as u64) as usize;
+        (start, total, limit, start == 0, None)
+    } else {
+        const CHUNK_LIMIT: usize = 4 * 1024 * 1024;
+        if status == StatusCode::PARTIAL_CONTENT {
+            let Some((start, end, total)) = saved_headers
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(content_range)
+            else {
+                return response;
+            };
+            let span = end - start + 1;
+            if span > CHUNK_LIMIT as u64 || content_length.is_some_and(|len| len != span) {
+                return response;
+            }
+            (
+                start,
+                total,
+                CHUNK_LIMIT,
+                matches!(resource.kind.as_str(), "key" | "map"),
+                Some(span as usize),
+            )
+        } else {
+            if content_length.is_some_and(|len| len > CHUNK_LIMIT as u64) {
+                return response;
+            }
+            (
+                0,
+                content_length.unwrap_or(0),
+                CHUNK_LIMIT,
+                matches!(resource.kind.as_str(), "key" | "map"),
+                content_length.map(|len| len as usize),
+            )
+        }
+    };
+    let policy = (
+        policy_route,
+        session.providers[&resource.provider].0.strict(),
+    );
+    let request_range = is_media
+        .then(|| {
+            incoming
+                .get("range")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        })
+        .flatten();
+    let (parts, body) = response.into_parts();
+    struct CaptureState {
+        stream: axum::body::BodyDataStream,
+        manager: Arc<PluginManager>,
+        session: Arc<Session>,
+        id: String,
+        resource: usize,
+        headers: HeaderMap,
+        policy: (String, bool),
+        request_range: Option<String>,
+        start: u64,
+        total: u64,
+        limit: usize,
+        sticky: bool,
+        is_media: bool,
+        exact_len: Option<usize>,
+        buf: Vec<u8>,
+        active: bool,
+    }
+    let state = CaptureState {
+        stream: body.into_data_stream(),
+        manager: manager.clone(),
+        session: session.clone(),
+        id: id.to_owned(),
+        resource: resource_index,
+        headers: saved_headers,
+        policy,
+        request_range,
+        start,
+        total,
+        limit,
+        sticky,
+        is_media,
+        exact_len,
+        buf: Vec::new(),
+        active: true,
+    };
+    let wrapped = futures_util::stream::try_unfold(state, move |mut state| async move {
+        let Some(next) = state.stream.next().await else {
+            if state.active
+                && !state.session.cancel.is_cancelled()
+                && !state.buf.is_empty()
+                && state.exact_len.is_none_or(|len| state.buf.len() == len)
+                && (!state.is_media || state.buf.len() == state.limit)
+            {
+                let total = if state.total == 0 {
+                    state.buf.len() as u64
+                } else {
+                    state.total
+                };
+                store(
+                    &state.manager,
+                    &state.session,
+                    &state.id,
+                    Entry {
+                        resource: state.resource,
+                        headers: std::mem::take(&mut state.headers),
+                        data: Bytes::from(std::mem::take(&mut state.buf)),
+                        start: state.start,
+                        total,
+                        at: Instant::now(),
+                        policy: state.policy.clone(),
+                        request_range: state.request_range.take(),
+                        sticky: state.sticky,
+                    },
+                );
+            }
+            return Ok(None);
+        };
+        let chunk = match next {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                state.active = false;
+                state.buf.clear();
+                return Err(err);
+            }
+        };
+        if state.active {
+            if state.is_media {
+                let need = state.limit.saturating_sub(state.buf.len());
+                if need > 0 {
+                    state.buf.extend_from_slice(&chunk[..chunk.len().min(need)]);
+                }
+                if state.buf.len() == state.limit {
+                    state.active = false;
+                    if !state.session.cancel.is_cancelled() && !state.buf.is_empty() {
+                        store(
+                            &state.manager,
+                            &state.session,
+                            &state.id,
+                            Entry {
+                                resource: state.resource,
+                                headers: std::mem::take(&mut state.headers),
+                                data: Bytes::from(std::mem::take(&mut state.buf)),
+                                start: state.start,
+                                total: state.total,
+                                at: Instant::now(),
+                                policy: state.policy.clone(),
+                                request_range: state.request_range.take(),
+                                sticky: state.sticky,
+                            },
+                        );
+                    } else {
+                        state.buf.clear();
+                    }
+                }
+            } else if state.buf.len() + chunk.len() <= state.limit {
+                state.buf.extend_from_slice(&chunk);
+                if state.exact_len == Some(state.buf.len()) {
+                    state.active = false;
+                    if !state.session.cancel.is_cancelled() && !state.buf.is_empty() {
+                        let data = Bytes::from(std::mem::take(&mut state.buf));
+                        let total = if state.total == 0 {
+                            data.len() as u64
+                        } else {
+                            state.total
+                        };
+                        store(
+                            &state.manager,
+                            &state.session,
+                            &state.id,
+                            Entry {
+                                resource: state.resource,
+                                headers: std::mem::take(&mut state.headers),
+                                data,
+                                start: state.start,
+                                total,
+                                at: Instant::now(),
+                                policy: state.policy.clone(),
+                                request_range: state.request_range.take(),
+                                sticky: state.sticky,
+                            },
+                        );
+                    } else {
+                        state.buf.clear();
+                    }
+                }
+            } else {
+                state.active = false;
+                state.buf.clear();
+            }
+        }
+        Ok(Some((chunk, state)))
+    });
+    Response::from_parts(parts, Body::from_stream(wrapped))
+}
+
 pub(super) async fn cached(
     manager: &Arc<PluginManager>,
     session: &Arc<Session>,
     id: &str,
+    resource_index: usize,
     resource: &Resource,
     route: &crate::proxy::Route,
     method: &Method,
     incoming: &HeaderMap,
 ) -> Result<Option<Response<Body>>> {
-    if *method != Method::GET && *method != Method::HEAD {
+    if (*method != Method::GET && *method != Method::HEAD)
+        || incoming
+            .get("cache-control")
+            .is_some_and(|v| v == "no-cache")
+    {
         return Ok(None);
     }
+    let network = &session.providers[&resource.provider].0;
+    let Ok(target) = network
+        .target(&resource.url)
+        .and_then(|url| network.rewrite_url(url))
+    else {
+        return Ok(None);
+    };
+    let Some(route_key) = network.cache_route_key(route, &target).await else {
+        return Ok(None);
+    };
     // The warmup and first foreground read share completed bytes. Cancellation
     // releases this lock; foreground never waits for another episode's warmup.
     let _pending = tokio::select! {
         _ = session.cancel.cancelled() => return Err(PluginError::cancelled()),
         lock = session.cache.pending.lock() => lock,
     };
-    let index = session.register(resource.clone())?;
-    let policy = (
-        route.cache_key(),
-        session.providers[&resource.provider].0.strict(),
-    );
+    let policy = (route_key, network.strict());
     let entries = {
         let mut entries = session.cache.entries.lock().unwrap();
-        entries.retain(|e| e.at.elapsed() < Duration::from_secs(120) && (e.resource != index || e.policy == policy));
+        entries.retain(|e| {
+            e.at.elapsed() < Duration::from_secs(120)
+                && (e.resource != resource_index || e.policy == policy)
+        });
         entries.clone()
     };
     drop(_pending);
-    for entry in entries.iter().filter(|entry| entry.resource == index) {
+    for entry in entries.iter().filter(|entry| entry.resource == resource_index) {
         if let Some(response) = serve_cached_range(
             manager,
             session,
@@ -162,6 +515,7 @@ pub(super) async fn serve_cached_range(
             manager,
             session,
             id,
+            None,
             resource.clone(),
             route,
             Method::GET,
@@ -321,10 +675,14 @@ impl PluginManager {
             .ok_or_else(PluginError::cancelled)?;
         let network = &session.providers[&r.provider].0;
         let route = network.proxy_route();
-        if !route.stable() {
+        route.prefer_proxy(r.proxy_hint);
+        let target = network
+            .target(&r.url)
+            .and_then(|url| network.rewrite_url(url))?;
+        let Some(route_key) = network.cache_route_key(&route, &target).await else {
             return Err(PluginError::cancelled());
-        }
-        let policy = (route.cache_key(), network.strict());
+        };
+        let policy = (route_key.clone(), network.strict());
         if range.is_some() && r.transforms.get(&r.kind).is_some_and(|v| !v.is_null()) {
             return Err(PluginError::new(
                 "UNSUPPORTED",
@@ -357,7 +715,7 @@ impl PluginManager {
         }
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-            value = proxy_upstream(self, session, id, r.clone(), &route, Method::GET, headers, limit) => value?,
+            value = proxy_upstream(self, session, id, Some(index), r.clone(), &route, Method::GET, headers, limit) => value?,
         };
         let status = response.status();
         if !status.is_success() {
@@ -367,6 +725,11 @@ impl PluginManager {
         if range.is_some() && status != StatusCode::PARTIAL_CONTENT {
             return Err(PluginError::new("UNSUPPORTED", "来源不支持有限预取"));
         }
+        let actual_route = response
+            .extensions()
+            .get::<network::Egress>()
+            .and_then(|egress| egress.path.as_deref())
+            .map(str::to_owned);
         let headers = response.headers().clone();
         if headers
             .get("content-length")
@@ -398,44 +761,24 @@ impl PluginManager {
                 .is_ok_and(|text| text.contains("#EXTINF:") && !text.contains("#EXT-X-ENDLIST"));
         if !data.is_empty()
             && !dynamic
-            && policy == (network.proxy_route().cache_key(), network.strict())
+            && actual_route.as_deref() == Some(route_key.as_str())
         {
-            // Bound all retained warm data, including already adopted sessions.
-            let all = self.sessions.sessions.lock().unwrap();
-            let mut retained: usize = all
-                .values()
-                .map(|s| {
-                    s.cache
-                        .entries
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .map(|e| e.data.len())
-                        .sum::<usize>()
-                })
-                .sum();
-            for (other_id, other) in all.iter() {
-                if retained + data.len() <= 64 * 1024 * 1024 {
-                    break;
-                }
-                if other_id == id {
-                    continue;
-                }
-                let mut old = other.cache.entries.lock().unwrap();
-                retained = retained.saturating_sub(old.iter().map(|e| e.data.len()).sum());
-                old.clear();
-            }
-            drop(all);
-            session.cache.entries.lock().unwrap().push(Entry {
-                resource: index,
-                headers,
-                data: data.clone(),
-                start,
-                total,
-                at: Instant::now(),
-                policy,
-                request_range: range,
-            });
+            store(
+                self,
+                session,
+                id,
+                Entry {
+                    resource: index,
+                    headers,
+                    data: data.clone(),
+                    start,
+                    total,
+                    at: Instant::now(),
+                    policy,
+                    request_range: range,
+                    sticky: index == 0 || matches!(r.kind.as_str(), "key" | "map"),
+                },
+            );
         }
         Ok(data)
     }

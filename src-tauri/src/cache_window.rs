@@ -10,7 +10,7 @@ pub async fn open_cache_settings(app: tauri::AppHandle, light: bool) -> Result<b
         let owner = app.get_webview_window("main").ok_or("主窗口不可用")?;
         let theme = if light { "light" } else { "dark" };
         let url = format!("index.html?view=cache-settings&theme={theme}");
-        WebviewWindowBuilder::new(&app, "cache-settings", WebviewUrl::App(url.into()))
+        let window = WebviewWindowBuilder::new(&app, "cache-settings", WebviewUrl::App(url.into()))
             .parent(&owner)
             .map_err(|e| e.to_string())?
             .title("缓存设置")
@@ -19,6 +19,8 @@ pub async fn open_cache_settings(app: tauri::AppHandle, light: bool) -> Result<b
             .center()
             .build()
             .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "windows")]
+        crate::windows_webview_recovery::attach(&app, &window);
         Ok(true)
     }
     #[cfg(mobile)]

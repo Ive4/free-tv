@@ -144,16 +144,21 @@ interface Page<T> {
 ### 7.1 图片与其它资源
 
 ```ts
-type ImageRef = string | ResourceRef;
-
-interface ResourceRef {
+interface ResourceCandidate {
   url: string;
   headers?: Record<string, string>;      // 取回时附带的请求头
   transform?: ResourceTransform;         // 取回后的字节变换
 }
+
+interface ResourceRef extends ResourceCandidate {
+  fallbacks?: (string | ResourceCandidate)[]; // 主地址失败或返回非图片字节时的备选（最多 3 项，不嵌套）
+}
+
+type ImageRef = string | ResourceRef;
 ```
 
-直接给字符串地址是最常见的形式；需要自定义请求头（防盗链）或解密时用对象形式。
+直接给字符串地址是最常见的形式；需要自定义请求头（防盗链）、解密或备用候选时用对象形式。
+对 `ImageRef` 使用 `aes-cbc` 变换时，宿主会在解密前嗅探常见图片格式魔数（JPEG / PNG / WebP / GIF / AVIF / HEIF / BMP / ICO / SVG）：若上游返回明文图片则直接透传并规范 `Content-Type`，避免明密文混发时报错；解密输出也按同样魔数校验。
 
 ### 7.2 字节变换
 

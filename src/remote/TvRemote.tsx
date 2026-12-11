@@ -19,6 +19,7 @@ type Poll = TvStatus & {
   playbackId: string | null;
   activeHandoff: ActivePlaybackHandoff | null;
   pending: { ticket: string; requestId: number; action: TvAction | { kind: "startPlaybackHandoff"; target: PlaybackHandoffTarget } } | null;
+  revision?: number;
 };
 type HandoffReceiver = {
   active: (snapshot: ActivePlaybackHandoff | null) => void;
@@ -56,7 +57,10 @@ export function useTvRemote(isTv: boolean, execute: (action: TvAction) => string
     let disposed = false;
     let timer: number;
     let publishedPlayback: string | null = null;
+    let afterRevision: number | undefined;
+    let consecutiveErrors = 0;
     async function poll() {
+      let nextDelay = 200;
       try {
         const target = activeRemoteField();
         const current = currentRemotePlayback();
@@ -64,9 +68,12 @@ export function useTvRemote(isTv: boolean, execute: (action: TvAction) => string
           handoffReady: !!handoffRef.current,
           field: target ? { id: target.id, label: target.label, appOnly: target.appOnly } : null,
           playback: (current?.id ?? null) === publishedPlayback ? null : { current },
+          afterRevision,
         });
         if (disposed) return;
-        const { pending, playbackId, activeHandoff, ...details } = result;
+        const { pending, playbackId, activeHandoff, revision, ...details } = result;
+        consecutiveErrors = 0;
+        afterRevision = !pending && typeof revision === "number" ? revision : undefined;
         handoffRef.current?.active(activeHandoff ?? null);
         publishedPlayback = playbackId ?? null;
         setStatus(current => JSON.stringify(current) === JSON.stringify(details) ? current : details);
@@ -85,13 +92,16 @@ export function useTvRemote(isTv: boolean, execute: (action: TvAction) => string
           if (!disposed) await invoke("tv_remote_finish", { ticket, message });
         }
       } catch (cause) {
+        afterRevision = undefined;
+        consecutiveErrors = Math.min(consecutiveErrors + 1, 10);
+        nextDelay = Math.min(2000, 200 * consecutiveErrors);
         if (!disposed) {
           handoffRef.current?.active(null);
           setStatus(current => current.connection || current.approval ? { ...emptyStatus, phones: current.phones } : current);
           setError(String(cause));
         }
       } finally {
-        if (!disposed) timer = window.setTimeout(poll, 200);
+        if (!disposed) timer = window.setTimeout(poll, nextDelay);
       }
     }
     void poll();

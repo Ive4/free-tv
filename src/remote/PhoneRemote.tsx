@@ -231,7 +231,7 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
                   });
                 }}>
                   <label htmlFor={rowId + "-remark"}>电视备注</label>
-                  <GlassInput id={rowId + "-remark"} value={editing.remark} maxLength={48} onValueChange={remark => setEditing({ ...editing, remark })}/>
+                  <GlassInput id={rowId + "-remark"} size="sm" className="w-full" value={editing.remark} maxLength={48} onValueChange={remark => setEditing({ ...editing, remark })}/>
                   <div className="hg-my-tvs-actions">
                     <Button variant="primary" size="sm" type="submit" disabled={busy}>保存</Button>
                     <Button size="sm" onClick={() => setEditing(undefined)} disabled={busy}>取消</Button>
@@ -269,7 +269,7 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
             setLink("");
           });
         }}>
-          <GlassInput aria-label="电视扫码链接" placeholder="粘贴电视二维码链接" inputMode="url" value={link} onValueChange={setLink}/>
+          <GlassInput size="sm" className="w-full" aria-label="电视扫码链接" placeholder="粘贴电视二维码链接" inputMode="url" value={link} onValueChange={setLink}/>
           <Button size="sm" type="submit" disabled={busy || !!waiting || !link.trim()}>连接</Button>
         </form>
       </section>

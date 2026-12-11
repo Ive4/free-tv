@@ -44,6 +44,7 @@ body { margin: 0; }
   .hg-detail-cover { height: 139px; }
   @media (max-width: 600px) { .hg-detail-cover { height: 128px; } }
   .legacy-detail-summary img { height: 112px; }
+  .hpp-article-card img { height: 112px; }
   .hpp-player-box, .legacy-inline-player { position: relative; height: 0; padding-top: 56.25%; }
   .hpp-player-box > *, .legacy-inline-player > * { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; }
   .is-immersive .hpp-player-box { height: 100%; padding-top: 0; }

@@ -59,6 +59,7 @@ fn detached(session: &Session, cancel: CancellationToken) -> Arc<Session> {
     Arc::new(Session {
         version: 0,
         refresh_input: None,
+        live: false,
         prepared: Mutex::new(None),
         playback: AtomicBool::new(true),
         background: AtomicU64::new(0),
@@ -220,6 +221,7 @@ impl DownloadMedia {
             host,
             &self.session,
             &self.id,
+            slot,
             resource,
             Method::GET,
             headers,

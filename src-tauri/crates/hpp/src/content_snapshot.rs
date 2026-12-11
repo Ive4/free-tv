@@ -4,9 +4,21 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) struct ContentTicket {
     ticket: Ticket,
+    method: String,
     revision: String,
     private_requests: u64,
     proxy_generation: u64,
+    proxy_fingerprint: String,
+}
+
+fn snapshot_ttl_ms(method: &str) -> u64 {
+    match method {
+        "catalog.getCategories" | "catalog.getFilters" => 30 * 60_000,
+        "search.trending" | "search.getFilters" => 15 * 60_000,
+        "media.getDetail" | "media.listEpisodes" => 10 * 60_000,
+        "search.search" | "catalog.list" | "home.getSections" | "home.listSection" | "feed.list" => 5 * 60_000,
+        _ => 0,
+    }
 }
 
 impl PluginManager {
@@ -36,26 +48,36 @@ impl PluginManager {
                 | "home.getSections"
                 | "home.listSection"
                 | "feed.list"
+                | "search.search"
+                | "search.trending"
+                | "search.getFilters"
         ) {
+            return None;
+        }
+        if method == "search.search" && !args.get("cursor").is_none_or(Value::is_null) {
             return None;
         }
         let proxy_generation = crate::proxy::generation();
         let plugin = self.get(id).await.ok()?;
-        let (scope, revision, private_requests) = {
+        let (scope, revision, private_requests, proxy_fingerprint) = {
             let plugin = plugin.lock().await;
             if !self.public_catalog(&plugin) {
                 return None;
             }
+            let proxy_fingerprint = plugin.network.proxy_fingerprint();
             (
                 json!([
                     plugin.code_digest,
                     plugin.entry.endpoint,
+                    plugin.entry.site_override,
                     plugin.entry.settings,
+                    plugin.entry.image_rules,
                     plugin.network.strict(),
-                    plugin.network.proxy_route().cache_key()
+                    plugin.network.snapshot_proxy_key()
                 ]),
                 plugin.revision.clone(),
                 plugin.network.private_requests(),
+                proxy_fingerprint,
             )
         };
         let key = json!([scope, method, args]);
@@ -64,21 +86,36 @@ impl PluginManager {
             .start(Kind::Content, id, key, &CancellationToken::new())
             .await
             .ok()??;
-        Some(ContentTicket { ticket, revision, private_requests, proxy_generation })
+        Some(ContentTicket {
+            ticket,
+            method: method.into(),
+            revision,
+            private_requests,
+            proxy_generation,
+            proxy_fingerprint,
+        })
+    }
+
+    async fn read_snapshot(&self, id: &str, method: &str, args: &Value) -> Option<(Value, bool)> {
+        let snapshot = self.content_ticket(id, method, args).await?;
+        if !self.content_current(id, &snapshot, false).await {
+            return None;
+        }
+        let entry = snapshot.ticket.entry.as_ref()?;
+        let value = serde_json::from_slice::<Value>(&entry.body).ok()?;
+        Some((value, entry.meta.fresh()))
     }
 
     pub(crate) async fn content_snapshot(&self, id: &str, method: &str, args: &Value) -> Value {
-        let Some(snapshot) = self.content_ticket(id, method, args).await else {
-            return Value::Null;
-        };
-        if !self.content_current(id, &snapshot, false).await {
-            return Value::Null;
-        }
-        snapshot.ticket
-            .entry
-            .as_ref()
-            .and_then(|entry| serde_json::from_slice(&entry.body).ok())
-            .unwrap_or(Value::Null)
+        self.read_snapshot(id, method, args)
+            .await
+            .map_or(Value::Null, |(value, _)| value)
+    }
+
+    pub(crate) async fn content_snapshot_with_meta(&self, id: &str, method: &str, args: &Value) -> Value {
+        self.read_snapshot(id, method, args)
+            .await
+            .map_or(Value::Null, |(value, fresh)| json!({ "value": value, "fresh": fresh }))
     }
 
     pub(crate) async fn save_content_snapshot(
@@ -99,7 +136,7 @@ impl PluginManager {
             if body.len() <= 512 * 1024 {
                 snapshot.ticket
                     .finish(Some(Entry {
-                        meta: Metadata::snapshot(),
+                        meta: Metadata::snapshot_with_ttl(snapshot_ttl_ms(&snapshot.method)),
                         body,
                     }))
                     .await;
@@ -119,6 +156,7 @@ impl PluginManager {
         let plugin = plugin.lock().await;
         plugin.revision == snapshot.revision
             && crate::proxy::generation() == snapshot.proxy_generation
+            && (!writing || plugin.network.proxy_fingerprint() == snapshot.proxy_fingerprint)
             && self.public_catalog(&plugin)
             && (!writing || snapshot.private_requests == plugin.network.private_requests())
     }

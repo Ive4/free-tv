@@ -1,5 +1,5 @@
 :where(.win-root) :where(button, summary):not(:where(
-  .hpp-media-card, .hpp-library-cover, .legacy-search-poster, .legacy-row-card, .cinema-resume, [data-tv-focus-cover], [role="switch"], .hg-toggle, [data-glass-host], [data-glass-host] button, [data-glass-lens-item], [data-slot="toolbar-button"], [data-glass-drop], [data-glass-pick], [role="checkbox"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [data-slot="accordion-trigger"], .hg-glass-switch, .settings-entry, .win-caption-buttons button, .refined-category-directory nav button, .hg-watch-heading > button
+  .hpp-media-card, .hpp-library-cover, .legacy-search-poster, .legacy-row-card, .cinema-resume, [data-tv-focus-cover], [role="switch"], .hg-toggle, [data-glass-host], [data-glass-host] button, [data-glass-lens-item], [data-slot="toolbar-button"], [data-glass-drop], [data-glass-pick], [role="checkbox"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [data-slot="accordion-trigger"], .hg-glass-switch, .settings-entry, .win-caption-buttons button, .refined-category-directory nav button, .category-overview-group, .category-overview-choice, .hg-watch-heading > button
 )) {
   background: var(--hg-quiet-button-glass);
   box-shadow: var(--hg-quiet-button-rim);
@@ -371,4 +371,51 @@ html.theme-light [data-theme="dark"] .hg-glass-native-select select option {
   .win-root select option:disabled { opacity: .55; }
   .win-root select option:focus-visible { outline: 2px solid var(--hg-input-focus); outline-offset: -2px; }
   .refined-mobile select option, [data-tv] select option { min-block-size: 44px; }
+}
+
+/* GlassInput container and inner native control protection */
+[data-slot="input-group"][data-glass-host] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+[data-slot="input-group"][data-glass-host]:not([data-glass-ready]) {
+  border-color: var(--surface-border);
+  background: var(--p-s2);
+  color: var(--p-on);
+}
+
+[data-slot="input-group"][data-glass-host]:has(> input:focus-visible) {
+  outline: 2px solid var(--hg-focus);
+  outline-offset: 2px;
+}
+
+#root .win-root [data-slot="input-group"][data-glass-host] > input {
+  width: auto;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  outline: none;
+}
+
+#root .win-root [data-slot="input-group"][data-glass-host] > input:focus-visible {
+  outline: none;
+}
+
+#root .win-root [data-slot="input-group"][data-glass-host] > button[data-glass-drop] {
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
 }

@@ -156,7 +156,7 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
           </GlassNativeSelect>
         </Setting>
         <Setting icon={<ISource size={16}/>} title="默认搜索测试词" description="逗号分隔，依次回退。单插件可单独覆盖。">
-          <GlassInput size="sm" className="settings-select settings-input w-[136px] max-w-full" type="text" aria-label="默认搜索测试词" maxLength={200}
+          <GlassInput size="sm" className="settings-input w-[136px] max-w-full" type="text" aria-label="默认搜索测试词" maxLength={200}
             value={host.prefs.sourceCheckDefaultQuery}
             placeholder={DEFAULT_SOURCE_CHECK_QUERY}
             onValueChange={value => host.setPrefs({ sourceCheckDefaultQuery: value })}

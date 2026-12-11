@@ -18,6 +18,8 @@ mod background_playback;
 mod window_state;
 #[cfg(target_os = "windows")]
 mod windows_login;
+#[cfg(target_os = "windows")]
+mod windows_webview_recovery;
 #[cfg(target_os = "android")]
 mod android_login;
 #[cfg(target_os = "android")]
@@ -94,13 +96,23 @@ pub fn run() {
             app.manage(phone_remote::PhoneRemote::default());
             // The WebView registers its playback capabilities before the first
             // plugin command; eager initialization would expose an incorrect env.
+            #[cfg(target_os = "windows")]
+            app.manage(windows_webview_recovery::WebviewRecovery::default());
             #[cfg(target_os = "macos")]
             macos_titlebar::create_main_window(app)?;
             #[cfg(desktop)]
             window_state::restore(app)?;
+            #[cfg(target_os = "windows")]
+            if let Some(main) = app.get_webview_window("main") {
+                windows_webview_recovery::attach(app.handle(), &main);
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "windows")]
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                windows_webview_recovery::on_main_destroyed(window.app_handle());
+            }
             #[cfg(desktop)]
             window_state::on_event(window, event);
             #[cfg(mobile)]
@@ -142,7 +154,15 @@ pub fn run() {
         Ok(app) => app.run(|app, event| {
             #[cfg(desktop)]
             match event {
-                tauri::RunEvent::ExitRequested { .. } => window_state::save(app),
+                tauri::RunEvent::ExitRequested { api, code, .. } => {
+                    #[cfg(target_os = "windows")]
+                    if code.is_none() && windows_webview_recovery::is_recovering(app) {
+                        api.prevent_exit();
+                        return;
+                    }
+                    let _ = (api, code);
+                    window_state::save(app);
+                }
                 #[cfg(target_os = "macos")]
                 tauri::RunEvent::Reopen {
                     has_visible_windows: false,

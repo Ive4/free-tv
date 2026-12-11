@@ -194,7 +194,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
 
         {draft.source === "custom" && <div className="hg-proxy-address">
           <label htmlFor={`${fieldId}-custom`}>代理地址</label>
-          <GlassInput id={`${fieldId}-custom`} type="text" autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:7890"
+          <GlassInput id={`${fieldId}-custom`} className="w-full" type="text" autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:7890"
             value={draft.url} disabled={disabled} onValueChange={url => edit({ url })}/>
           <p>支持 HTTP、HTTPS、SOCKS。代理运行在另一台设备上时，请填写它的局域网地址。</p>
         </div>}
@@ -247,7 +247,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
             }}>
               <div data-tv-fill-private>
                 <label htmlFor={`${fieldId}-sub`}>订阅地址</label>
-                <GlassInput id={`${fieldId}-sub`} autoFocus type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder="https://…" value={editor.url}
+                <GlassInput id={`${fieldId}-sub`} className="w-full" autoFocus type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder="https://…" value={editor.url}
                   disabled={disabled} onValueChange={url => setEditor({ ...editor, url })}/>
               </div>
               <div className="hg-proxy-actions">
@@ -275,7 +275,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
 
         <div className="hg-proxy-test-address">
           <label htmlFor={`${fieldId}-test`}>测试地址</label>
-          <GlassInput id={`${fieldId}-test`} list="proxy-test-targets" type="url" placeholder="https://你的片源地址" value={target} disabled={disabled}
+          <GlassInput id={`${fieldId}-test`} className="w-full" list="proxy-test-targets" type="url" placeholder="https://你的片源地址" value={target} disabled={disabled}
             onValueChange={next => { setTarget(next); setProbe(null); }}/>
         </div>
         <datalist id="proxy-test-targets">{targets.map(source => <option key={source.id} value={source.url}>{source.name}</option>)}</datalist>

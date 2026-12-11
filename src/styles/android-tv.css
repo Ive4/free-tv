@@ -29,11 +29,13 @@
 }
 
 :is([data-tv], [data-desktop-tv][data-input=keyboard]) .refined-page .hg-search-bar input:focus,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) [data-slot="input-group"][data-glass-host] input:focus,
 :is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page :is(.library-filter-input, .library-sync-input) input:focus {
   outline: none !important;
 }
 
 :is([data-tv], [data-desktop-tv][data-input=keyboard]) .refined-page .hg-search-bar:focus-within,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) [data-slot="input-group"][data-glass-host]:focus-within,
 :is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page :is(.library-filter-input, .library-sync-input):focus-within {
   outline: 3px solid var(--hg-control-focus, var(--hg-focus)) !important;
   outline-offset: 2px;

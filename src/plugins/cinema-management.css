@@ -282,7 +282,7 @@
 
 
 .hpp-plugins-page.cinema-management :is(
-  .plugin-overview,.source-check-detail,.source-detail-progress,
+  .plugin-overview,.source-check-detail,.source-detail-progress,.plugin-site-section,.plugin-repair-section,
   .plugin-maintenance,.hpp-setting,.hpp-account,.hpp-actions,.hpp-form,.plugin-config-sync
 ),
 .hpp-plugins-page.cinema-management .plugin-distribution-grid > section {
@@ -298,7 +298,13 @@
 .hpp-plugins-page.cinema-management .plugin-forms-column:empty { display: none; }
 .hpp-plugins-page.cinema-management .hpp-options:not(:has(.plugin-forms-column > *)) { grid-template-columns: minmax(0, 1fr); }
 .hpp-plugins-page.cinema-management :is(.hpp-setting,.hpp-form) :is(input,select,textarea) { min-width: 0; max-width: 100%; }
-.hpp-plugins-page.cinema-management :is(.hpp-setting,.hpp-form,.hpp-action-list) button { overflow-wrap: anywhere; }
+.hpp-plugins-page.cinema-management .hpp-setting > [data-glass-host],
+.hpp-plugins-page.cinema-management .hpp-setting-input {
+  flex: 1 1 180px;
+  width: 100%;
+  min-width: 0;
+}
+.hpp-plugins-page.cinema-management :is(.hpp-setting,.hpp-form,.hpp-action-list) button:not([data-glass-drop]) { overflow-wrap: anywhere; }
 .hpp-plugins-page.cinema-management .hpp-logs { max-width: 100%; overflow: auto; }
 
 .hpp-plugins-page.cinema-management .plugin-distribution-grid {
@@ -379,16 +385,18 @@
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-preview { order: 0; }
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-location { flex-wrap: wrap; }
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-read-kind select,
-.refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-buttons button,
-.refined-mobile.hpp-plugins-page.cinema-management .hpp-form button,
-.refined-mobile.hpp-plugins-page.cinema-management .hpp-setting button { min-height: 44px; }
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-buttons button:not([data-glass-drop]),
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-form button:not([data-glass-drop]),
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-setting button:not([data-glass-drop]) { min-height: 44px; }
 .refined-mobile.hpp-plugins-page.cinema-management .refined-plugin-filter,
 .refined-mobile.hpp-plugins-page.cinema-management .plugin-state-filter,
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-read-kind select,
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-location textarea,
-.refined-mobile.hpp-plugins-page.cinema-management .hpp-form-field :is(input,select,textarea),
-.refined-mobile.hpp-plugins-page.cinema-management .hpp-setting :is(input:not([type=checkbox]),select) { font-size: 16px; }
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-form-field :is(input:not([data-glass-host] input),select,textarea),
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-setting :is(input:not([type=checkbox]):not([data-glass-host] input),select) { font-size: 16px; }
 .refined-mobile.hpp-plugins-page.cinema-management .plugin-config-sync { padding: 14px; }
+.refined-mobile.hpp-plugins-page.cinema-management .plugin-site-section :is(button:not([data-glass-drop]):not([role="switch"])),
+.refined-mobile.hpp-plugins-page.cinema-management .plugin-repair-section :is(button:not([data-glass-drop]):not([role="switch"])) { min-height: 44px; }
 
 @media (min-width: 800px) {
   .refined-mobile.hpp-plugins-page.cinema-management .plugin-distribution-grid {
@@ -411,13 +419,241 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-.source-check-query input {
-  width: min(100%, 168px);
+.source-check-query .source-check-query-input {
+  width: min(100%, 184px);
+}
+.plugin-site-section {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+}
+.plugin-site-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.plugin-site-header h3 {
+  margin: 0;
+  font-size: 13px;
+}
+.plugin-site-change {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
   border: 1px solid var(--surface-border);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-md);
+  background: var(--p-s2);
+}
+.plugin-site-change > div:first-child {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.plugin-site-change strong {
+  display: block;
+  font-size: 12px;
+  color: var(--p-on);
+}
+.plugin-site-change p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--p-mut);
+  overflow-wrap: anywhere;
+}
+.plugin-site-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.plugin-site-input {
+  flex: 1 1 210px;
+  width: 100%;
+  min-width: 0;
+}
+.plugin-site-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.plugin-site-actions button {
+  min-height: 34px;
+  padding: 0 10px;
+}
+.plugin-site-base {
+  font-size: 12px;
+  color: var(--p-mut);
+  overflow-wrap: anywhere;
+}
+.plugin-site-auto {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--surface-border);
+  font-size: 13px;
+}
+.plugin-site-section .hpp-setting,
+.plugin-repair-section .hpp-setting {
+  margin-bottom: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.plugin-repair-section {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+}
+.plugin-repair-diagnostics {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-md);
+  background: var(--p-s2);
+}
+.plugin-repair-diagnostics > div:first-child {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.plugin-repair-diagnostics strong {
+  display: block;
+  font-size: 12px;
+  color: var(--p-on);
+  overflow-wrap: anywhere;
+}
+.plugin-repair-diagnostics p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--p-mut);
+  overflow-wrap: anywhere;
+}
+.plugin-repair-prompt-bar {
+  display: grid;
+  gap: 8px;
+}
+.plugin-repair-problem-input {
+  width: 100%;
+  min-width: 0;
+}
+.plugin-repair-actions,
+.plugin-repair-quick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.plugin-repair-actions button,
+.plugin-repair-quick button {
+  min-height: 34px;
+  padding: 0 10px;
+}
+.plugin-repair-drawer {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--surface-border);
+}
+.plugin-repair-textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 96px;
+  padding: 8px 10px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-md);
   background: var(--p-s2);
   color: var(--p-on);
-  padding: 7px 9px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  resize: vertical;
+}
+.plugin-repair-preview {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-md);
+  background: var(--p-s2);
+  font-size: 12px;
+}
+.plugin-repair-preview ul {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 3px;
+}
+.plugin-repair-warning {
+  margin: 0;
+  color: var(--p-danger);
+}
+.plugin-repair-downgrade {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.plugin-repair-rules {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--surface-border);
+}
+.plugin-repair-rules-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.plugin-repair-rules ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.plugin-repair-rules li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-md);
+  background: var(--p-s2);
+}
+.plugin-repair-rule-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.plugin-repair-rule-meta strong {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.plugin-repair-rule-meta span {
+  font-size: 11px;
+  color: var(--p-mut);
+  overflow-wrap: anywhere;
+}
+.plugin-repair-rule-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
 }
 .source-check-evidence,.source-invalid-dialog ul {
   display: grid;

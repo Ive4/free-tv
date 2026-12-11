@@ -139,7 +139,7 @@ export default function CacheSettings({ onBack, onClose }: CacheSettingsProps) {
             </div>
             <label className="cache-limit">
               <span>上限</span>
-              <GlassInput className="w-[88px]" type="number" inputMode="numeric" aria-label={`${label}上限`} required min={0}
+              <GlassInput size="sm" clearable={false} className="w-[88px]" type="number" inputMode="numeric" aria-label={`${label}上限`} required min={0}
                 max={102400} step={1} value={input} disabled={busy}
                 onValueChange={value => setDraft(previous => ({ ...previous, [id]: value }))}/>
               <span>MB</span>

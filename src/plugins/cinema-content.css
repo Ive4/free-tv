@@ -198,6 +198,16 @@
   background: #242424d9;
 }
 .cinema-feed-empty > div button { margin-top: 12px; }
+.cinema-feed-empty .cinema-content-actions {
+  justify-content: center;
+  margin-top: 12px;
+}
+.cinema-feed-empty > div .cinema-content-actions button {
+  margin-top: 0;
+}
+.cinema-feed-empty button.danger {
+  color: var(--p-danger);
+}
 .cinema-feed .hpp-home-errors {
   top: auto;
   bottom: calc(90px + var(--sab, 0px));

@@ -3,13 +3,14 @@ import { Button, SegmentedControl } from "../components/ui";
 import type { Channel, Page, Programme } from "./protocol";
 import { type InstalledPlugin, pluginError } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
-import { BrowseFrame, Notice } from "./BrowsePages";
+import { BrowseFrame, Notice, useManualInvalidAction } from "./BrowsePages";
 import { useAssetUrls } from "./MediaCards";
 import ContentPlayer from "./ContentPlayer";
 import "./cinema-content.css";
 
 export default function LivePage({ plugin, onBack, active }: { plugin: InstalledPlugin; onBack: () => void; active: boolean }) {
   const request = usePluginRequests(), epoch = useRef(0);
+  const { marking, markError, markInvalid } = useManualInvalidAction(plugin, onBack);
   const [groups, setGroups] = useState<{ id: string; label: string }[]>([]), [group, setGroup] = useState("");
   const [page, setPage] = useState<Page<Channel> | null>(null), [channel, setChannel] = useState<Channel | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -33,13 +34,14 @@ export default function LivePage({ plugin, onBack, active }: { plugin: Installed
         {plugin.methods.includes("live.getProgrammes") && <Programmes key={channel.id} plugin={plugin} channelId={channel.id}/>}
       </section>}
       <section className="cinema-live-directory" aria-label="频道">
-        <Notice error={error}/>
+        <Notice error={error || markError}/>
         <SegmentedControl className="hpp-source-tabs" label="频道分组" value={group} onChange={setGroup} options={[{ value: "", label: "全部频道" }, ...groups.map(g => ({ value: g.id, label: g.label }))]} />
         <div className="hpp-channel-grid">{page?.items.map(c => <ChannelCard key={c.id} logo={c.logo ? logos[logoIndex++] : undefined} channel={c} selected={c.id === channel?.id} select={() => setChannel(c)}/>)}</div>
         {busy && <p role="status" className="cinema-content-state">正在读取频道…</p>}
         {!busy && page && !page.items.length && <p className="cinema-content-state">暂无频道</p>}
         <div className="cinema-content-actions">
           {error && <Button size="sm" onClick={() => void load()}>重试频道</Button>}
+          {!plugin.sourceInvalid && (error || (!busy && page && !page.items.length)) && <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>}
           {page?.next && <Button size="sm" disabled={busy} onClick={() => void load(page.next || undefined)}>更多频道</Button>}
         </div>
       </section>

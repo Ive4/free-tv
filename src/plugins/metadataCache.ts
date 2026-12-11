@@ -1,10 +1,13 @@
 import { pluginCommand, type InstalledPlugin } from './client';
 
 // Only provider metadata is cached. Playback URLs and sessions are always resolved live.
-const LIMIT = 128;
+const LIMIT = 256;
 const methods = new Set(['media.getDetail', 'media.listEpisodes', 'catalog.getCategories', 'catalog.getFilters', 'catalog.list', 'home.getSections', 'home.listSection', 'feed.list']);
-const lifetime = (method: string) => method === 'search.suggest' ? 30_000
-  : method.startsWith('search.') || method.startsWith('media.') || method.startsWith('home.') || method === 'feed.list' ? 60_000
+const lifetime = (method: string) =>
+  method === 'catalog.getCategories' || method === 'catalog.getFilters' ? 15 * 60_000
+  : method === 'search.trending' || method === 'search.getFilters' ? 10 * 60_000
+  : method === 'catalog.list' || method.startsWith('home.') || method === 'feed.list' ? 3 * 60_000
+  : method === 'search.suggest' ? 60_000
   : 5 * 60_000;
 type Entry = { expires: number; value?: unknown; pending?: Promise<unknown>; requestId?: string };
 const entries = new Map<string, Entry>();
@@ -28,13 +31,17 @@ export function clearMetadataCache(cancelPending = true) {
   entries.clear();
 }
 const clearEvent = 'hpp.cache.content.cleared';
-window.addEventListener('storage', event => { if (event.key === clearEvent) clearMetadataCache(); });
+if (typeof window !== 'undefined') window.addEventListener('storage', event => { if (event.key === clearEvent) clearMetadataCache(); });
 export function notifyContentCacheCleared() {
   clearMetadataCache();
   localStorage.setItem(clearEvent, crypto.randomUUID());
 }
+export type ContentSnapshotHit<T> = { value: T; fresh: boolean };
 export async function contentSnapshot<T>(plugin: InstalledPlugin, method: string, args: Record<string, unknown> | 'home'): Promise<T | null> {
   return pluginCommand<T | null>('content.snapshot', { id: plugin.meta.id, method, args });
+}
+export async function contentSnapshotWithMeta<T>(plugin: InstalledPlugin, method: string, args: Record<string, unknown> | 'home'): Promise<ContentSnapshotHit<T> | null> {
+  return pluginCommand<ContentSnapshotHit<T> | null>('content.snapshot', { id: plugin.meta.id, method, args, withMeta: true });
 }
 export function peekMetadata<T>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>): T | undefined {
   const id = key(plugin, method, args), entry = entries.get(id);

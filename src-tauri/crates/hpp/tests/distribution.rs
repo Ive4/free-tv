@@ -2454,3 +2454,106 @@ async fn m3u_refresh_preserves_channel_id() {
     assert_eq!(stream["streams"][0]["url"], format!("{base}/nested/two.m3u8"));
     server.abort();
 }
+
+#[tokio::test]
+async fn tvbox_and_kazumi_reuse_recent_detail_on_play_and_refetch_on_refresh() {
+    use hghub_hpp::ipc::dispatch;
+
+    let (base, state, server) = server().await;
+    let tv_v1 = json!({
+        "vod_id": 7, "vod_name": "缓存测试剧",
+        "vod_play_from": "主线",
+        "vod_play_url": "第1集$/tv-v1.mp4"
+    });
+    let tv_v2 = json!({
+        "vod_id": 7, "vod_name": "缓存测试剧",
+        "vod_play_from": "主线",
+        "vod_play_url": "第1集$/tv-v2.mp4"
+    });
+    let kz_rule = json!({
+        "api": "9", "version": "1.0", "name": "DetailCacheKazumi", "baseURL": base,
+        "searchMode": "api", "chapterMode": "api",
+        "searchApiConfig": {
+            "request": { "method": "GET", "url": format!("{base}/kz-search"), "query": { "keyword": "@keyword" } },
+            "listPath": "$.results[*]", "namePath": "$.title", "sourcePath": "$.id"
+        },
+        "chapterApiConfig": {
+            "request": { "url": format!("{base}/kz-details/@source") }, "format": "nested",
+            "roadsPath": "$.sources[*]", "roadNamePath": "$.label", "episodesPath": "$.episodes[*]",
+            "episodeNamePath": "$.name", "episodeUrlPath": "$.link"
+        }
+    });
+    let kz_details = |link: &str| {
+        json!({ "sources": [{ "label": "普通线路", "episodes": [{ "name": "正片", "link": link }] }] }).to_string()
+    };
+    state.lock().unwrap().files.extend([
+        ("/tv-list".into(), json!({"sites":[{"key":"cache-tv","name":"CacheTV","type":1,"api":format!("{base}/tv-api")}]}).to_string()),
+        ("/tv-api?ac=detail&ids=7".into(), json!({"list":[tv_v1]}).to_string()),
+        ("/kz-rule".into(), kz_rule.to_string()),
+        ("/kz-search?keyword=demo".into(), json!({"results":[{"id":9,"title":"缓存番剧"}]}).to_string()),
+        ("/kz-details/9".into(), kz_details("/kz-v1.mp4")),
+    ]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+
+    // TVBox non-spider JSON site.
+    let tv_preview = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind":"tvbox","locations":[format!("{base}/tv-list")],"requestId":"tv-prev"
+    })).await.unwrap();
+    let tv_installed = dispatch(&manager, "distribution.apply".into(), json!({
+        "token":tv_preview["token"],"selected":[tv_preview["items"][0]["key"]],"requestId":"tv-inst"
+    })).await.unwrap();
+    let tv_id = tv_installed["items"][0]["id"].as_str().unwrap();
+
+    let tv_detail = manager.call(tv_id, "media.getDetail", json!({"id":"7"}), "tv-detail".into()).await.unwrap();
+    let tv_list = &tv_detail["playlists"][0];
+    let tv_ep = &tv_list["episodes"][0];
+    let tv_hits = || state.lock().unwrap().requests.iter().filter(|(p, _)| p == "/tv-api").count();
+    assert_eq!(tv_hits(), 1);
+
+    state.lock().unwrap().files.insert("/tv-api?ac=detail&ids=7".into(), json!({"list":[tv_v2]}).to_string());
+    let tv_play = manager.call(tv_id, "media.resolvePlayback", json!({
+        "mediaId":"7","playlistId":tv_list["id"],"episodeId":tv_ep["id"],"reason":"play"
+    }), "tv-play".into()).await.unwrap();
+    assert_eq!(tv_play["streams"][0]["url"], format!("{base}/tv-v1.mp4"));
+    assert_eq!(tv_hits(), 1);
+
+    let tv_refresh = manager.call(tv_id, "media.resolvePlayback", json!({
+        "mediaId":"7","playlistId":tv_list["id"],"episodeId":tv_ep["id"],"reason":"refresh"
+    }), "tv-refresh".into()).await.unwrap();
+    assert_eq!(tv_refresh["streams"][0]["url"], format!("{base}/tv-v2.mp4"));
+    assert_eq!(tv_hits(), 2);
+
+    // Kazumi API rule.
+    let kz_preview = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind":"kazumi","locations":[format!("{base}/kz-rule")],"requestId":"kz-prev"
+    })).await.unwrap();
+    let kz_installed = dispatch(&manager, "distribution.apply".into(), json!({
+        "token":kz_preview["token"],"selected":[kz_preview["items"][0]["key"]],"requestId":"kz-inst"
+    })).await.unwrap();
+    let kz_id = kz_installed["items"][0]["id"].as_str().unwrap();
+
+    let kz_search = manager.call(kz_id, "search.search", json!({"query":"demo"}), "kz-search".into()).await.unwrap();
+    let kz_media_id = kz_search["items"][0]["id"].as_str().unwrap();
+    let kz_detail = manager.call(kz_id, "media.getDetail", json!({"id":kz_media_id}), "kz-detail".into()).await.unwrap();
+    let kz_list = &kz_detail["playlists"][0];
+    let kz_ep = &kz_list["episodes"][0];
+    let kz_hits = || state.lock().unwrap().requests.iter().filter(|(p, _)| p == "/kz-details/9").count();
+    assert_eq!(kz_hits(), 1);
+
+    state.lock().unwrap().files.insert("/kz-details/9".into(), kz_details("/kz-v2.mp4"));
+    let kz_play = manager.call(kz_id, "media.resolvePlayback", json!({
+        "mediaId":kz_media_id,"playlistId":kz_list["id"],"episodeId":kz_ep["id"],"reason":"play"
+    }), "kz-play".into()).await.unwrap();
+    assert_eq!(kz_play["streams"][0]["url"], format!("{base}/kz-v1.mp4"));
+    assert_eq!(kz_hits(), 1);
+
+    let kz_refresh = manager.call(kz_id, "media.resolvePlayback", json!({
+        "mediaId":kz_media_id,"playlistId":kz_list["id"],"episodeId":kz_ep["id"],"reason":"refresh"
+    }), "kz-refresh".into()).await.unwrap();
+    assert_eq!(kz_refresh["streams"][0]["url"], format!("{base}/kz-v2.mp4"));
+    assert_eq!(kz_hits(), 2);
+
+    server.abort();
+}

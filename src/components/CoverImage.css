@@ -1,0 +1,44 @@
+:root {
+  --hg-cover-loading-base: #1c1d21;
+  --hg-cover-loading-center: #272930;
+  --hg-cover-loading-sheen: rgba(255, 255, 255, .08);
+}
+
+html.theme-light {
+  --hg-cover-loading-base: #e7e8ec;
+  --hg-cover-loading-center: #f2f3f6;
+  --hg-cover-loading-sheen: rgba(255, 255, 255, .72);
+}
+
+html.theme-light :is(.cinema-home, .hg-player-ui, .hg-swipe-viewport, [data-theme="dark"]) {
+  --hg-cover-loading-base: #1c1d21;
+  --hg-cover-loading-center: #272930;
+  --hg-cover-loading-sheen: rgba(255, 255, 255, .08);
+}
+
+.hg-cover-image {
+  display: block;
+}
+
+.hg-cover-image[data-cover-state="loading"] {
+  background-color: var(--hg-cover-loading-base);
+  background-image:
+    url("../assets/cover-loading.svg"),
+    linear-gradient(110deg, transparent 28%, var(--hg-cover-loading-sheen) 50%, transparent 72%),
+    radial-gradient(circle at 50% 44%, var(--hg-cover-loading-center), var(--hg-cover-loading-base) 74%);
+  background-position: center, 160% 0, center;
+  background-size: 40px auto, 260% 100%, 100% 100%;
+  background-size: clamp(28px, 34%, 56px) auto, 260% 100%, 100% 100%;
+  background-repeat: no-repeat;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hg-cover-image[data-cover-state="loading"] {
+    animation: hg-cover-shimmer 1.5s ease-in-out infinite;
+  }
+
+  @keyframes hg-cover-shimmer {
+    0% { background-position: center, 160% 0, center; }
+    100% { background-position: center, -60% 0, center; }
+  }
+}

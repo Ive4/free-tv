@@ -430,7 +430,7 @@
 .refined-mobile.legacy-settings>div:first-child>div:last-child {padding:calc(var(--sat,0px) + 12px) 12px 12px}
 .refined-mobile .refined-settings-group section .text-\[12\.5px\] {font-size:15px;line-height:20px}
 .refined-mobile .hpp-form {padding:16px;border-radius:16px;background:var(--p-s1)}
-.refined-mobile .hpp-form-field :is(input:not([type=checkbox]),select) {min-height:44px;border-radius:12px;font-size:15px}
+.refined-mobile .hpp-form-field :is(input:not([type=checkbox]):not([data-glass-host] input),select) {min-height:44px;border-radius:12px;font-size:15px}
 .refined-mobile .hpp-form-actions button {min-height:40px;border-radius:8px}
 .refined-mobile .hpp-action-list small {font-size:12.5px;color:var(--p-dim);line-height:16px;margin-top:2px}
 
@@ -529,7 +529,7 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
 .source-check-detail>div {flex:1 1 180px;min-width:0}
 .source-check-detail h3 {margin-bottom:5px;font-size:13px}
 .source-check-detail p {margin:4px 0 0;color:var(--p-mut);overflow-wrap:anywhere}
-.source-check-detail button,.source-group-detail-actions button {min-height:36px;flex:none;padding:0 10px}
+.source-check-detail button:not([data-glass-drop]),.source-group-detail-actions button:not([data-glass-drop]) {min-height:36px;flex:none;padding:0 10px}
 .refined-page .source-parent-group {min-height:30px;padding:0;color:var(--p-primary);background:transparent;font-size:12px;text-align:left;overflow-wrap:anywhere}
 .source-group-detail {display:grid;gap:14px;min-width:0}
 .source-group-detail-header {display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px 16px}
@@ -564,7 +564,7 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
 .source-detail-progress progress {width:100%;height:8px;accent-color:var(--p-primary)}
 .source-detail-progress .hpp-error {margin:0}
 .refined-mobile .source-group-expand,.refined-mobile .source-group-detail-members button,
-.refined-mobile .source-group-detail-actions button,.refined-mobile .source-check-detail button {min-height:44px}
+.refined-mobile .source-group-detail-actions button,.refined-mobile .source-check-detail button:not([data-glass-drop]) {min-height:44px}
 
 .plugin-config-sync {
   display:grid;gap:16px;width:100%;max-width:600px;padding:18px;
@@ -572,15 +572,14 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
 }
 .plugin-config-sync h2 {font-size:18px;line-height:1.4}
 .plugin-config-sync form {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.plugin-config-sync form>label:first-child,.plugin-config-sync form>.hpp-distribution-buttons {grid-column:1/-1}
-.plugin-config-sync form>label {display:grid;gap:6px;color:var(--p-mut);font-weight:500}
-.plugin-config-sync form>label>input {
-  width:100%;min-height:38px;padding:0 10px;color:var(--p-on);background:var(--p-s2);
-  border:1px solid var(--surface-border);border-radius:var(--r-ctl)
-}
+.plugin-config-sync form>.plugin-sync-field:first-child,
+.plugin-config-sync form>#plugin-backup-password-description,
+.plugin-config-sync form>.hpp-distribution-buttons {grid-column:1/-1}
+.plugin-config-sync .plugin-sync-field {display:grid;gap:6px;min-width:0}
+.plugin-config-sync .plugin-sync-field>label {color:var(--p-mut);font-weight:500}
 .plugin-sync-mode {grid-column:1/-1;margin:0}
 .plugin-sync-mode>p {flex-basis:100%}
-.plugin-config-sync button,.plugin-config-sync summary {min-height:36px}
+.plugin-config-sync button:not([data-glass-drop]),.plugin-config-sync summary {min-height:36px}
 .plugin-config-sync .hpp-distribution-buttons {gap:8px}
 .plugin-config-sync .hpp-error {margin:0}
 .plugin-config-sync p:not(.hpp-error),.plugin-config-sync details {color:var(--p-mut);line-height:1.55;overflow-wrap:anywhere}
@@ -588,8 +587,7 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
 .plugin-sync-preview {display:grid;gap:10px;padding:12px;border:1px solid var(--surface-border);border-radius:var(--r-md)}
 .plugin-sync-preview ul {list-style:disc;padding-left:20px;overflow-wrap:anywhere}
 .plugin-sync-preview li + li {margin-top:4px}
-.refined-mobile .plugin-config-sync form>label>input {font-size:16px}
-.refined-mobile .plugin-config-sync form>label>input,.refined-mobile .plugin-config-sync button,
+.refined-mobile .plugin-config-sync button:not([data-glass-drop]),
 .refined-mobile .plugin-config-sync summary,.refined-mobile .plugin-sync-mode label {min-height:44px}
 
 .category-source-picker {
@@ -600,7 +598,7 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
 .category-source-picker>.source-strip-bar {grid-area:sources}
 .refined-page .source-strip-control {
   display:inline-flex;align-items:center;justify-content:center;flex:none;
-  width:34px;height:34px;padding:0;color:var(--p-mut);background:var(--p-s1);
+  width:34px;height:34px;min-height:0;padding:0;color:var(--p-mut);background:var(--p-s1);
   border:1px solid var(--surface-border);border-radius:var(--r-sm)
 }
 .refined-page .source-strip-control:hover:not(:disabled),.refined-page .source-strip-control[aria-expanded="true"] {background:var(--p-tint);color:var(--p-primary)}
@@ -627,7 +625,7 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
 .refined-search .source-strip-detail {min-width:4em;text-align:left}
 .category-source-filters {grid-area:filters;display:flex;align-items:center;flex-wrap:wrap;margin:0 0 8px}
 .category-source-filters[hidden] {display:none}
-.refined-page .category-source-filters input[type="search"] {flex:1 1 140px;min-width:0;min-height:38px;padding:0 10px;border-radius:var(--r-sm)}
+.refined-page .category-source-filters .category-source-search {flex:1 1 180px;width:100%;min-width:0}
 .category-source-overview {
   position:fixed;inset:0;margin:auto;width:92%;height:82%;max-width:none;max-height:none;
   padding:0;overflow:hidden;border:1px solid var(--surface-border);border-radius:24px;
@@ -659,7 +657,7 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
   }
 }
 .category-overview-frame {position:relative;isolation:isolate;height:100%;display:grid;grid-template-rows:auto minmax(0,1fr);border-radius:inherit;overflow:hidden}
-.category-overview-frame > :not(canvas) {position:relative;z-index:1}
+.category-overview-frame > :not(canvas):not([data-glass-shadow]) {position:relative;z-index:1}
 .category-overview-header {
   display:flex;align-items:center;gap:10px;padding:10px 12px 10px 16px;border-bottom:1px solid var(--surface-border)
 }
@@ -677,11 +675,11 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
   border-radius:var(--r-sm);text-align:start;font-size:13px
 }
 .refined-page .category-overview-group {
-  flex:none;min-height:38px;padding:7px 10px;overflow-wrap:anywhere;background:transparent
+  flex:none;justify-content:flex-start;min-height:38px;padding:7px 10px;overflow-wrap:anywhere;background:transparent;box-shadow:none
 }
 .refined-page .category-overview-choice {
-  display:flex;align-items:center;gap:8px;min-width:0;min-height:52px;padding:6px 10px;
-  border:1px solid transparent;background:var(--p-s2);font-size:14px;line-height:1.25
+  display:flex;align-items:center;justify-content:flex-start;gap:8px;min-width:0;min-height:52px;padding:6px 10px;
+  border:1px solid transparent;background:var(--p-s2);box-shadow:none;font-size:14px;line-height:1.25
 }
 .category-overview-choice .source-strip-name {
   display:-webkit-box;max-width:none;overflow-wrap:anywhere;-webkit-box-orient:vertical;-webkit-line-clamp:2
@@ -721,7 +719,6 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
   .refined-page .category-overview-choice {min-height:60px;padding-inline:8px;gap:6px}
   .refined-page .category-overview-header button {width:44px}
   .refined-page .source-strip-tabs>button {min-height:42px}
-  .refined-page .category-source-filters input[type="search"] {min-height:44px;font-size:16px}
 }
 .refined-mobile :is(.source-group-heading,.search-source-choice),
 .refined-mobile .source-address button {min-height:44px}

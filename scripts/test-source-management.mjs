@@ -323,4 +323,53 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
       slow.closeAllConnections();
     });
   }
+
+  for (const plugin of await host("list", {})) await host("remove", { id: plugin.meta.id });
+  await host("import", { code: makePlugin("healthy", "正常分类源", good) });
+  await host("import", {
+    code: makePlugin("cat-error", "分类报错源", good).replace(
+      'getCategories(){return [{id:"1",label:"电影"},{id:"2",label:"剧集"}]}',
+      'getCategories(){throw new hg.PluginError("UPSTREAM_CHANGED","分类接口异常");}',
+    ),
+  });
+  await host("import", { code: makePlugin("cat-empty", "空内容分类源", "return {items:[]};") });
+  await page.reload();
+
+  await selectCategorySource(page, "分类报错源");
+  await page.getByRole("alert").filter({ hasText: "分类接口异常" }).waitFor();
+  const markInvalidButton = page.getByRole("button", { name: "设为无效片源", exact: true });
+  await markInvalidButton.click();
+  await options.getByRole("button", { name: "分类报错源", exact: true }).waitFor({ state: "hidden" });
+  const undoBanner = page.getByRole("status").filter({ hasText: "已将「分类报错源」设为无效" });
+  await undoBanner.waitFor();
+  let manualErrorPlugin = (await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-cat-error");
+  assert.equal(manualErrorPlugin.sourceInvalid, true);
+  assert.equal(manualErrorPlugin.enabled, true);
+
+  await undoBanner.getByRole("button", { name: "撤销", exact: true }).click();
+  await undoBanner.waitFor({ state: "hidden" });
+  await options.getByRole("button", { name: "分类报错源", exact: true }).and(page.locator('[aria-pressed="true"]')).waitFor();
+  manualErrorPlugin = (await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-cat-error");
+  assert.equal(manualErrorPlugin.sourceInvalid, false);
+
+  await markInvalidButton.click();
+  await undoBanner.waitFor();
+  await options.getByRole("button", { name: "分类报错源", exact: true }).waitFor({ state: "hidden" });
+
+  await selectCategorySource(page, "空内容分类源");
+  await page.getByText("暂无内容", { exact: true }).waitFor();
+  await markInvalidButton.click();
+  await options.getByRole("button", { name: "空内容分类源", exact: true }).waitFor({ state: "hidden" });
+  await options.getByRole("button", { name: "正常分类源", exact: true }).and(page.locator('[aria-pressed="true"]')).waitFor();
+
+  await main.getByRole("button", { name: "搜索", exact: true }).click();
+  await page.locator(".refined-search-sources").getByText("正常分类源", { exact: true }).waitFor();
+  assert.equal(await page.locator(".refined-search-sources").getByText("分类报错源", { exact: true }).count(), 0);
+  assert.equal(await page.locator(".refined-search-sources").getByText("空内容分类源", { exact: true }).count(), 0);
+
+  await openPluginCenter(page);
+  await stateFilter.selectOption("invalid");
+  await page.getByRole("button", { name: "查看 分类报错源 的设置与日志", exact: true }).waitFor();
+  await page.getByRole("button", { name: "查看 空内容分类源 的设置与日志", exact: true }).waitFor();
+  report.passed.push("Category errors and empty listings can be manually marked invalid with immediate undo and sync to Search and Plugin Center");
 }

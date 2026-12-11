@@ -24,7 +24,7 @@ mod distribution_collection;
 #[path = "content_snapshot.rs"]
 mod content_snapshot;
 #[path = "endpoints.rs"]
-mod endpoints;
+pub(crate) mod endpoints;
 #[path = "plugin_groups.rs"]
 mod plugin_groups;
 #[path = "plugin_sync.rs"]
@@ -55,40 +55,72 @@ impl Discovery {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_origin: Option<String>,
+    pub url: String,
+    #[serde(default)]
+    pub auto: bool,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedSiteChange {
+    pub from_origin: String,
+    pub to_origin: String,
+    pub status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_status: Option<u16>,
+    pub detected_at: u64,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct IndexEntry {
-    meta: Meta,
-    enabled: bool,
+pub(crate) struct IndexEntry {
+    pub(crate) meta: Meta,
+    pub(crate) enabled: bool,
     #[serde(default)]
-    group_disabled: bool,
+    pub(crate) group_disabled: bool,
     #[serde(default)]
-    source_invalid: bool,
+    pub(crate) source_invalid: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_check_query: Option<String>,
-    source: Option<String>,
+    pub(crate) source_check_query: Option<String>,
+    pub(crate) source: Option<String>,
     #[serde(default)]
-    origin: Option<PluginOrigin>,
+    pub(crate) origin: Option<PluginOrigin>,
     #[serde(default)]
-    usable: bool,
+    pub(crate) usable: bool,
     #[serde(default)]
-    settings: BTreeMap<String, Value>,
+    pub(crate) settings: BTreeMap<String, Value>,
     #[serde(default)]
-    endpoint: Value,
+    pub(crate) endpoint: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) site_override: Option<SiteOverride>,
     #[serde(default)]
-    proxy_mode: crate::proxy::PluginMode,
+    pub(crate) site_auto_adjust: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) detected_site_change: Option<DetectedSiteChange>,
+    #[serde(default)]
+    pub(crate) proxy_mode: crate::proxy::PluginMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) image_rules: Vec<crate::repair::ImageRepairRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     discovery: Option<Discovery>,
 }
-struct Installed {
-    entry: IndexEntry,
+pub(crate) struct Installed {
+    pub(crate) entry: IndexEntry,
+    pub(crate) base_site_origin: Option<String>,
     worker: Option<Worker>,
-    network: Arc<Network>,
+    pub(crate) network: Arc<Network>,
     store: Arc<Store>,
-    logs: Logs,
+    pub(crate) logs: Logs,
     source_error: Option<PluginError>,
     error: Option<PluginError>,
-    revision: String,
+    pub(crate) revision: String,
     code_digest: String,
     retired: bool,
     source_health: source_health::SavedCheck,
@@ -110,20 +142,31 @@ pub struct PluginInfo {
     pub methods: Vec<String>,
     pub error: Option<PluginError>,
     pub endpoint: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_override: Option<SiteOverride>,
+    pub site_auto_adjust: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected_site_change: Option<DetectedSiteChange>,
     pub revision: String,
     pub proxy_mode: crate::proxy::PluginMode,
     pub default_proxy_enabled: bool,
     pub default_proxy_policy: crate::proxy::Policy,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_rules: Vec<crate::repair::ImageRepairRule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_diagnostics: Option<crate::repair::ImageDiagnosticsSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_check: Option<SourceCheck>,
 }
 pub struct PluginManager {
     media_capabilities: Mutex<crate::capabilities::MediaCapabilities>,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     document_reader: Option<Arc<dyn DocumentReader>>,
     web_login: Option<Arc<dyn crate::web_login::WebLoginProvider>>,
     plugins: tokio::sync::RwLock<BTreeMap<String, Arc<tokio::sync::Mutex<Installed>>>>,
-    mutation: tokio::sync::Mutex<()>,
+    pub(crate) mutation: tokio::sync::Mutex<()>,
     strict: Option<bool>,
     cooldown: Arc<Mutex<HashMap<String, Instant>>>,
     pub(crate) distribution_network: Arc<Network>,
@@ -134,6 +177,7 @@ pub struct PluginManager {
     pub(crate) resolver_preferences: crate::resolver_preferences::ResolverPreferences,
     pub sessions: crate::media::MediaSessions,
     pub(crate) diagnostics: crate::diagnostics::Diagnostics,
+    pub(crate) image_diagnostics: crate::repair::ImageTracker,
     pub(crate) torrent_transfers: crate::media::torrent::TorrentTransfers,
     pub(crate) disk_cache: Arc<crate::disk_cache::DiskCache>,
     pub(crate) downloads: crate::downloads::Downloads,
@@ -170,8 +214,9 @@ impl PluginManager {
             let indexed = Meta::parse(serde_json::to_value(&entry.meta).unwrap())?;
             let dir = root.join(&indexed.id);
             let code = std::fs::read_to_string(dir.join("plugin.js"));
-            let health = source_health::SavedCheck::open(&dir, code.as_deref().unwrap_or_default());
-            let code_digest = crate::disk_cache::digest(code.as_deref().unwrap_or_default());
+            let raw_code = code.as_deref().unwrap_or_default().to_owned();
+            let health = source_health::SavedCheck::open(&dir, &raw_code);
+            let code_digest = crate::disk_cache::digest(&raw_code);
             let cached_source = entry.discovery.as_ref().is_some_and(|discovery| {
                 discovery.source == Discovery::source_key(&indexed, &code_digest)
             });
@@ -198,7 +243,7 @@ impl PluginManager {
                 Ok(_) => error = Some(PluginError::invalid("插件文件与索引身份不一致")),
                 Err(e) => error = Some(e),
             }
-            let mut installed = Self::installed(dir, entry, strict, cooldown.clone(), health, code_digest)?;
+            let mut installed = Self::installed(dir, entry, strict, cooldown.clone(), health, code_digest, &raw_code)?;
             installed.source_error = error;
             plugins.insert(indexed.id, Arc::new(tokio::sync::Mutex::new(installed)));
         }
@@ -228,6 +273,7 @@ impl PluginManager {
             resolver_preferences,
             sessions: Default::default(),
             diagnostics: Default::default(),
+            image_diagnostics: Default::default(),
             torrent_transfers,
             disk_cache,
             library,
@@ -282,14 +328,17 @@ impl PluginManager {
         cooldown: Arc<Mutex<HashMap<String, Instant>>>,
         source_health: source_health::SavedCheck,
         code_digest: String,
+        source: &str,
     ) -> Result<Installed> {
         std::fs::create_dir_all(&dir)?;
         let network = Network::new(entry.meta.clone(), dir.clone(), strict, cooldown)?;
         network.set_proxy_mode(entry.proxy_mode);
-        Ok(Installed {
+        let base_site_origin = endpoints::derive_base_site_origin(&entry, source);
+        let installed = Installed {
             network: Arc::new(network),
             store: Arc::new(Store::open(dir.join("storage.json"))?),
             entry,
+            base_site_origin,
             worker: None,
             logs: Default::default(),
             source_error: None,
@@ -298,7 +347,15 @@ impl PluginManager {
             code_digest,
             retired: false,
             source_health,
-        })
+        };
+        Self::sync_site_state(&installed);
+        Ok(installed)
+    }
+
+    fn sync_site_state(p: &Installed) {
+        let active = endpoints::effective_site_origin(&p.entry, p.base_site_origin.as_deref());
+        let rewrite = endpoints::site_rewrite_pair(&p.entry, p.base_site_origin.as_deref());
+        p.network.set_site_config(active, rewrite);
     }
     async fn index_entries(&self) -> BTreeMap<String, IndexEntry> {
         let plugins = self.plugins.read().await;
@@ -315,7 +372,7 @@ impl PluginManager {
                 .map_err(|_| PluginError::internal("无法保存插件索引"))?,
         )
     }
-    async fn save(&self) -> Result<()> {
+    pub(crate) async fn save(&self) -> Result<()> {
         self.save_index(&self.index_entries().await.values().collect::<Vec<_>>())
     }
     async fn commit_entries(&self, entries: BTreeMap<String, IndexEntry>) -> Result<()> {
@@ -348,7 +405,11 @@ impl PluginManager {
                 source_check_query: configuration.source_check_query,
                 settings: configuration.settings,
                 endpoint: configuration.endpoint,
+                site_override: configuration.site_override,
+                site_auto_adjust: configuration.site_auto_adjust,
+                detected_site_change: configuration.detected_site_change,
                 proxy_mode: configuration.proxy_mode,
+                image_rules: configuration.image_rules,
                 ..plugin.entry.clone()
             });
             staged.push((plugin, next));
@@ -363,15 +424,19 @@ impl PluginManager {
                 let enable_changed = plugin.entry.effective_enabled() != next.effective_enabled();
                 let settings_changed = Self::settings(&plugin.entry) != Self::settings(&next);
                 let endpoint_changed = plugin.entry.endpoint != next.endpoint;
-                if enable_changed || settings_changed || endpoint_changed {
+                let site_changed = plugin.entry.site_override != next.site_override;
+                let image_rules_changed = plugin.entry.image_rules != next.image_rules;
+                if enable_changed || settings_changed || endpoint_changed || site_changed || image_rules_changed {
                     self.sessions.release_plugin(&next.meta.id);
+                }
+                if enable_changed || settings_changed || endpoint_changed || site_changed {
                     if let Some(worker) = plugin.worker.take() {
                         worker.stop();
                     }
                     plugin.error = None;
                 }
                 // Keep a staged update usable when the plugin is paused before installation.
-                if settings_changed || endpoint_changed {
+                if settings_changed || endpoint_changed || site_changed || image_rules_changed {
                     plugin.revision = uuid::Uuid::new_v4().to_string();
                 }
                 if plugin.entry.proxy_mode != next.proxy_mode {
@@ -379,11 +444,22 @@ impl PluginManager {
                     crate::proxy::mark_changed();
                 }
                 plugin.entry = next;
+                if endpoint_changed || site_changed {
+                    if endpoint_changed {
+                        let source = std::fs::read_to_string(
+                            self.root.join(&plugin.entry.meta.id).join("plugin.js"),
+                        )
+                        .unwrap_or_default();
+                        plugin.base_site_origin =
+                            endpoints::derive_base_site_origin(&plugin.entry, &source);
+                    }
+                    Self::sync_site_state(&plugin);
+                }
             }
         }
         Ok(())
     }
-    async fn get(&self, id: &str) -> Result<Arc<tokio::sync::Mutex<Installed>>> {
+    pub(crate) async fn get(&self, id: &str) -> Result<Arc<tokio::sync::Mutex<Installed>>> {
         self.plugins
             .read()
             .await
@@ -414,6 +490,7 @@ impl PluginManager {
             p.entry.origin.as_ref().map(|origin| &origin.kind),
             Self::settings(&p.entry),
             p.entry.endpoint,
+            p.entry.site_override,
         ]);
         crate::disk_cache::digest(&context.to_string())
     }
@@ -422,7 +499,7 @@ impl PluginManager {
         let media = self.media_capabilities.lock().unwrap();
         (discovery.context == self.discovery_context(p, &media)).then_some(discovery.methods.as_slice())
     }
-    fn methods<'a>(&self, p: &'a Installed) -> Option<&'a [String]> {
+    pub(crate) fn methods<'a>(&self, p: &'a Installed) -> Option<&'a [String]> {
         p.worker.as_ref()
             .map(|worker| worker.methods.as_slice())
             .or_else(|| self.cached_methods(p))
@@ -529,10 +606,19 @@ impl PluginManager {
             .origin
             .as_ref()
             .and_then(|origin| crate::tvbox::Origin::from_kind(&origin.kind));
+        let rewrite = endpoints::site_rewrite_pair(&p.entry, p.base_site_origin.as_deref());
         let source = if tvbox.is_some() {
             // Persisted TVBox sources carry site data and a copy of the adapter at import time.
             let meta = &p.entry.meta;
-            crate::tvbox::Site::from_code(&source)?.code(&meta.id, &meta.name, &meta.version)
+            let mut site = crate::tvbox::Site::from_code(&source)?;
+            if matches!(tvbox, Some(crate::tvbox::Origin::Feed)) {
+                if let Some((from, to)) = &rewrite {
+                    if let Some(rewritten) = endpoints::rewrite_url_origin(&site.api, from, to) {
+                        site.api = rewritten;
+                    }
+                }
+            }
+            site.code(&meta.id, &meta.name, &meta.version)
         } else if p
             .entry
             .origin
@@ -540,30 +626,38 @@ impl PluginManager {
             .is_some_and(|origin| origin.kind == crate::kazumi::KIND)
         {
             let meta = &p.entry.meta;
-            crate::kazumi::code(
-                &crate::kazumi::from_code(&source)?,
-                &meta.id,
-                &meta.name,
-                &meta.version,
-            )
+            let mut rule = crate::kazumi::from_code(&source)?;
+            if let Some((from, to)) = &rewrite {
+                endpoints::rewrite_kazumi_rule(&mut rule, from, to);
+            }
+            crate::kazumi::code(&rule, &meta.id, &meta.name, &meta.version)
         } else {
             source
         };
+        Self::sync_site_state(p);
+        let worker_meta = p.entry.meta.clone();
+        let worker_settings = Self::settings(&p.entry);
+        let worker_store = p.store.clone();
+        let worker_network = p.network.clone();
+        let worker_logs = p.logs.clone();
+        let worker_media = self.media_capabilities.lock().unwrap().clone();
+        let worker_login = self.web_login.clone();
         let spawn = |endpoint: Value| {
             Worker::spawn(
                 source.clone(),
-                p.entry.meta.clone(),
-                Self::settings(&p.entry),
+                worker_meta.clone(),
+                worker_settings.clone(),
                 endpoint,
-                p.store.clone(),
-                p.network.clone(),
-                p.logs.clone(),
-                self.media_capabilities.lock().unwrap().clone(),
-                self.web_login.clone(),
+                worker_store.clone(),
+                worker_network.clone(),
+                worker_logs.clone(),
+                worker_media.clone(),
+                worker_login.clone(),
                 tvbox,
             )
         };
-        let mut w = spawn(p.entry.endpoint.clone()).await?;
+        let initial_effective = endpoints::effective_endpoint(&p.entry);
+        let mut w = spawn(initial_effective.clone()).await?;
         if full && w.methods.contains(&"endpoints.list".into()) {
             let result = w
                 .call(
@@ -589,9 +683,18 @@ impl PluginManager {
                 .unwrap_or(&array[0])
                 .clone();
             if selected != p.entry.endpoint {
-                w.stop();
-                w = spawn(selected.clone()).await?;
                 p.entry.endpoint = selected;
+                if p.entry.site_override.as_ref().is_some_and(|ov| {
+                    p.entry.endpoint["url"].as_str() == Some(ov.url.as_str())
+                }) {
+                    p.entry.site_override = None;
+                }
+                Self::sync_site_state(p);
+            }
+            let next_effective = endpoints::effective_endpoint(&p.entry);
+            if next_effective != initial_effective {
+                w.stop();
+                w = spawn(next_effective).await?;
             }
         }
         p.worker = Some(w.clone());
@@ -634,7 +737,7 @@ impl PluginManager {
         }
         Ok(info)
     }
-    fn info(&self, p: &Installed) -> PluginInfo {
+    pub(crate) fn info(&self, p: &Installed) -> PluginInfo {
         let error = p.source_error.as_ref()
             .or(p.error.as_ref())
             .cloned()
@@ -669,11 +772,22 @@ impl PluginManager {
             status: status.into(),
             methods,
             error,
-            endpoint: p.entry.endpoint.clone(),
+            endpoint: endpoints::effective_endpoint(&p.entry),
+            site_base_url: p
+                .entry
+                .endpoint["url"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| p.base_site_origin.clone()),
+            site_override: p.entry.site_override.clone(),
+            site_auto_adjust: p.entry.site_auto_adjust,
+            detected_site_change: p.entry.detected_site_change.clone(),
             revision: p.revision.clone(),
             proxy_mode: p.entry.proxy_mode,
             default_proxy_enabled: crate::proxy::default_enabled(),
             default_proxy_policy: crate::proxy::default_policy(),
+            image_rules: p.entry.image_rules.clone(),
+            image_diagnostics: self.image_diagnostics.summary(&p.entry.meta.id),
             source_check: p.source_health.current(&p.entry, &p.network.proxy_fingerprint()),
         }
     }
@@ -814,17 +928,51 @@ impl PluginManager {
         restoring: bool,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<PluginInfo> {
+        self.install_code_locked_with_backup(
+            code,
+            meta,
+            source,
+            origin,
+            allow_downgrade,
+            enabled,
+            expected_revision,
+            restoring,
+            false,
+            cancel,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn install_code_locked_with_backup(
+        &self,
+        code: String,
+        meta: Meta,
+        source: Option<String>,
+        origin: Option<PluginOrigin>,
+        allow_downgrade: bool,
+        enabled: Option<bool>,
+        expected_revision: Option<&str>,
+        restoring: bool,
+        force_backup: bool,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<PluginInfo> {
         if cancel.is_cancelled() {
             return Err(PluginError::cancelled());
         }
         let existing = self.plugins.read().await.get(&meta.id).cloned();
         let mut settings = BTreeMap::new();
         let mut endpoint = Value::Null;
+        let mut site_override = None;
+        let mut site_auto_adjust = false;
+        let mut detected_site_change = None;
         let mut was_enabled = true;
         let mut source_invalid = false;
         let mut source_check_query = None;
         let mut proxy_mode = crate::proxy::PluginMode::Default;
+        let mut image_rules = Vec::new();
         let mut previous = None;
+        let previous_file = self.root.join(&meta.id).join("plugin.previous.json");
         if let Some(p) = &existing {
             let p = p.lock().await;
             if expected_revision.is_some_and(|r| r != p.revision) {
@@ -837,11 +985,15 @@ impl PluginManager {
             }
             settings = p.entry.settings.clone();
             endpoint = p.entry.endpoint.clone();
+            site_override = p.entry.site_override.clone();
+            site_auto_adjust = p.entry.site_auto_adjust;
+            detected_site_change = p.entry.detected_site_change.clone();
             was_enabled = p.entry.enabled;
             source_invalid = p.entry.source_invalid;
             source_check_query = p.entry.source_check_query.clone();
             proxy_mode = p.entry.proxy_mode;
-            if !restoring && p.entry.usable {
+            image_rules = p.entry.image_rules.clone();
+            if !restoring && (p.entry.usable || (force_backup && !previous_file.exists())) {
                 previous = Some(distribution::Snapshot {
                     code: std::fs::read_to_string(self.root.join(&meta.id).join("plugin.js"))?,
                     entry: p.entry.clone(),
@@ -852,7 +1004,7 @@ impl PluginManager {
         }
         if restoring {
             let snapshot: distribution::Snapshot = serde_json::from_slice(&std::fs::read(
-                self.root.join(&meta.id).join("plugin.previous.json"),
+                &previous_file,
             )?)
             .map_err(|_| PluginError::invalid("恢复文件损坏"))?;
             let current = settings;
@@ -873,7 +1025,7 @@ impl PluginManager {
         let file = dir.join("plugin.js");
         if let Some(previous) = previous {
             atomic_write(
-                &dir.join("plugin.previous.json"),
+                &previous_file,
                 &serde_json::to_vec(&previous)
                     .map_err(|_| PluginError::internal("无法保存恢复文件"))?,
             )?;
@@ -892,7 +1044,11 @@ impl PluginManager {
             usable: false,
             settings,
             endpoint,
+            site_override,
+            site_auto_adjust,
+            detected_site_change,
             proxy_mode,
+            image_rules,
             discovery: None,
         };
         if let Some(group) = entry.group_key() {
@@ -908,13 +1064,15 @@ impl PluginManager {
             }
         }
         let health = source_health::SavedCheck::open(&dir, &code);
+        let code_digest = crate::disk_cache::digest(&code);
         let mut p = Self::installed(
             dir.clone(),
             entry,
             self.strict,
             self.cooldown.clone(),
             health,
-            crate::disk_cache::digest(&code),
+            code_digest,
+            &code,
         )?;
         if let Some(old) = old_guard.as_ref() {
             p.store = old.store.clone();
@@ -928,6 +1086,7 @@ impl PluginManager {
         }
         drop(old_guard);
         self.sessions.release_plugin(&meta.id);
+        self.image_diagnostics.clear(&meta.id);
         self.initialize_if_needed(&mut p).await;
         let mut info = self.info(&p);
         info.can_restore = dir.join("plugin.previous.json").exists();
@@ -999,6 +1158,7 @@ impl PluginManager {
         std::fs::remove_dir_all(target)?;
         self.disk_cache.remove_provider(id);
         self.sessions.remove_provider_cache(id);
+        self.image_diagnostics.clear(id);
         Ok(())
     }
     pub async fn call_transfer(
@@ -1058,7 +1218,11 @@ impl PluginManager {
                     e.plugin_id = Some(id.into());
                 }
                 e
-            })?;
+            });
+        if let Err(err) = self.reconcile_detected_site_change(id).await {
+            crate::native::validation_log(&logs, "warn", &err.message, &request_id);
+        }
+        let result = result?;
         if method == "transformResource" {
             result.validate(8 * 1024 * 1024)?;
             return Ok(result);
@@ -1131,6 +1295,7 @@ impl PluginManager {
         let next = crate::proxy::save_options(options).await.map_err(PluginError::invalid)?;
         if next != before {
             self.release_torrents();
+            self.image_diagnostics.clear_all();
         }
         Ok(next)
     }
@@ -1143,6 +1308,7 @@ impl PluginManager {
             entry.proxy_mode = mode;
             self.commit_entries(BTreeMap::from([(id.to_owned(), entry)])).await?;
             self.release_torrents();
+            self.image_diagnostics.clear(id);
         }
         let plugin = plugin.lock().await;
         Ok(self.info(&plugin))
@@ -1192,8 +1358,12 @@ impl PluginManager {
                 return Err(PluginError::cancelled());
             }
             p.entry.endpoint = selected;
+            p.entry.site_override = None;
+            p.entry.detected_site_change = None;
+            Self::sync_site_state(&p);
             p.revision = uuid::Uuid::new_v4().to_string();
             self.sessions.release_plugin(id);
+            self.image_diagnostics.clear(id);
             if let Some(w) = p.worker.take() {
                 w.stop();
             }
@@ -1217,7 +1387,7 @@ impl PluginManager {
         let plugin = self.get(id).await.ok()?;
         let plugin = plugin.lock().await;
         (plugin.revision == revision && plugin.entry.effective_enabled() && !plugin.retired)
-            .then(|| json!([plugin.code_digest, plugin.entry.endpoint, plugin.entry.settings]))
+            .then(|| json!([plugin.code_digest, plugin.entry.endpoint, plugin.entry.site_override, plugin.entry.settings, plugin.entry.image_rules]))
     }
 
     pub(crate) async fn http_cache_bytes(&self, clear: bool) -> usize {
@@ -1232,7 +1402,7 @@ impl PluginManager {
     pub(crate) async fn with_asset_provider(
         &self,
         id: &str,
-        register: impl FnOnce(&Meta, Arc<Network>, String) -> Result<Value>,
+        register: impl FnOnce(&Meta, Arc<Network>, String, &[crate::repair::ImageRepairRule]) -> Result<Value>,
     ) -> Result<Value> {
         let plugin = self.get(id).await?;
         let plugin = plugin.lock().await;
@@ -1246,6 +1416,7 @@ impl PluginManager {
             &plugin.entry.meta,
             plugin.network.clone(),
             plugin.revision.clone(),
+            &plugin.entry.image_rules,
         )
     }
     pub async fn meta(&self, id: &str) -> Result<Meta> {

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::PathBuf, sync::Mutex};
-use tauri::{LogicalSize, Manager, PhysicalPosition, Window, WindowEvent};
+use tauri::{LogicalSize, Manager, PhysicalPosition, WebviewWindow, Window, WindowEvent};
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 struct Geometry {
@@ -44,29 +44,11 @@ pub fn activate_main(app: &tauri::AppHandle) {
     }
 }
 
-pub fn restore(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or("main window exists before restoring its size")?;
-    let path = app.path().app_data_dir()?.join("window.json");
-    let stored = match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            eprintln!("无法读取窗口设置：{error}");
-            SavedWindow::default()
-        }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => SavedWindow::default(),
-        Err(error) => {
-            eprintln!("无法读取窗口设置：{error}");
-            SavedWindow::default()
-        }
-    };
-    let saved = stored.geometry.filter(|geometry| {
-        stored.remember
-            && geometry.width.is_finite()
-            && geometry.height.is_finite()
-            && geometry.width > 0.0
-            && geometry.height > 0.0
-    });
+fn apply_geometry(
+    app: &tauri::AppHandle,
+    window: &WebviewWindow,
+    saved: Option<Geometry>,
+) -> tauri::Result<Geometry> {
     let saved_monitor = match saved {
         Some(geometry) => {
             window.monitor_from_point(f64::from(geometry.x), f64::from(geometry.y))?
@@ -89,7 +71,7 @@ pub fn restore(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .windows
             .iter()
             .find(|config| config.label == "main")
-            .ok_or("main window config exists")?;
+            .ok_or(tauri::Error::WindowNotFound)?;
         let width = width.clamp(
             config.min_width.unwrap_or_default().min(available.width),
             available.width,
@@ -113,15 +95,64 @@ pub fn restore(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         window.set_position(position)?;
         window.set_size(size.to_physical::<u32>(scale))?;
     }
-    let (remember, mut geometry) = (stored.remember, snapshot(&window.as_ref().window())?);
+    let mut geometry = snapshot(&window.as_ref().window())?;
     if maximized {
         window.maximize()?;
         geometry.maximized = true;
     }
+    Ok(geometry)
+}
+
+pub fn restore(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or("main window exists before restoring its size")?;
+    let path = app.path().app_data_dir()?.join("window.json");
+    let stored = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            eprintln!("无法读取窗口设置：{error}");
+            SavedWindow::default()
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => SavedWindow::default(),
+        Err(error) => {
+            eprintln!("无法读取窗口设置：{error}");
+            SavedWindow::default()
+        }
+    };
+    let saved = stored.geometry.filter(|geometry| {
+        stored.remember
+            && geometry.width.is_finite()
+            && geometry.height.is_finite()
+            && geometry.width > 0.0
+            && geometry.height > 0.0
+    });
+    let (remember, geometry) = (
+        stored.remember,
+        apply_geometry(app.handle(), &window, saved)?,
+    );
     app.manage(WindowState {
         path,
         current: Mutex::new(CurrentWindow { remember, geometry }),
     });
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn apply_current(app: &tauri::AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
+    let Some(state) = app.try_state::<WindowState>() else {
+        return Ok(());
+    };
+    let saved = {
+        let current = lock_current(&state);
+        let geometry = current.geometry;
+        (geometry.width.is_finite()
+            && geometry.height.is_finite()
+            && geometry.width > 0.0
+            && geometry.height > 0.0)
+            .then_some(geometry)
+    };
+    let applied = apply_geometry(app, window, saved)?;
+    lock_current(&state).geometry = applied;
     Ok(())
 }
 
@@ -166,6 +197,10 @@ pub fn on_event(window: &Window, event: &WindowEvent) {
     if window.label() != "main" {
         return;
     }
+    #[cfg(target_os = "windows")]
+    if crate::windows_webview_recovery::is_recovering(window.app_handle()) {
+        return;
+    }
     let Some(state) = window.try_state::<WindowState>() else {
         return;
     };
@@ -184,7 +219,10 @@ pub fn on_event(window: &Window, event: &WindowEvent) {
             if window.is_maximized()? {
                 current.geometry.maximized = true;
             } else {
-                current.geometry = snapshot(window)?;
+                let next = snapshot(window)?;
+                if next.width > 0.0 && next.height > 0.0 {
+                    current.geometry = next;
+                }
             }
             Ok(())
         })();

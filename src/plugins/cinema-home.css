@@ -42,6 +42,10 @@
   height: 100%; display: flex; flex-direction: column; align-items: center;
   justify-content: center; gap: 14px; background: radial-gradient(ellipse at top,#353535,var(--cinema-home-background) 72%);
 }
+.cinema-snapshot-cover[data-cover-state="loading"] {
+  width: min(50%, 240px);
+  aspect-ratio: 3 / 4;
+}
 .cinema-home-empty h1 { font-size: var(--hg-page-title-size); font-weight: 650; line-height: 1.2; }
 .cinema-history h2 { font-size: clamp(18px, 2vw, 24px); font-weight: 650; }
 .cinema-home-empty button:not([data-glass-host]), .cinema-hero-controls .cinema-actions button:not([data-glass-host]), .cinema-pager button:not([data-glass-host]) {

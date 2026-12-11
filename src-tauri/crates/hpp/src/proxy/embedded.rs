@@ -721,6 +721,60 @@ impl Engine {
         self.choices.lock().unwrap().revision
     }
 
+    pub(super) async fn predicted_egress(&self, profile: &Builtin, target: &Url) -> Option<String> {
+        let host = target.host_str()?.trim_matches(['[', ']']);
+        let port = target.port_or_known_default()?;
+        let dst_ip = host.parse::<std::net::IpAddr>().ok();
+        let metadata = Metadata {
+            host: host.into(),
+            dst_ip,
+            dst_port: port,
+            ..Default::default()
+        };
+        let selected = self.tunnel.inner().resolve_proxy(&metadata).await?;
+        if rejected(selected.adapter.as_ref()) {
+            return None;
+        }
+        let candidates = {
+            let choices = self.choices.lock().unwrap();
+            let mut candidates = Vec::with_capacity(1);
+            let mut ctx = CandidateContext {
+                table: &selected.route,
+                metadata: &metadata,
+                pins: &profile.nodes,
+                choices: &choices,
+                hedge_options: &self.hedge_options,
+                max_candidates: 1,
+                path: Vec::new(),
+                observers: Vec::new(),
+                hedge: None,
+            };
+            collect_candidates(selected.adapter, &mut ctx, &mut candidates);
+            candidates
+        };
+        let first = candidates.first()?;
+        let adapter = &first.adapter;
+        if rejected(adapter.as_ref())
+            || adapter.has_configured_dialer()
+            || matches!(
+                adapter.adapter_type(),
+                AdapterType::Selector
+                    | AdapterType::Fallback
+                    | AdapterType::UrlTest
+                    | AdapterType::Auto
+                    | AdapterType::LoadBalance
+                    | AdapterType::Relay
+            )
+        {
+            return None;
+        }
+        Some(if adapter.adapter_type() == AdapterType::Direct {
+            "direct".into()
+        } else {
+            format!("builtin:{}:{}", profile.id, adapter.name())
+        })
+    }
+
     pub(super) fn start_health_checks(&self) {
         if self.health_checks.is_empty() {
             return;

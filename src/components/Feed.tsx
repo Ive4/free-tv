@@ -35,14 +35,14 @@ type SurfacePanel = PlayerPanel | "more";
 export interface FeedPresentation {
   playIntent?: number; mode?: "preview" | "feed" | "full"; onOpenDetail?: () => void;
   sourceName?: string; onBeginPlayback?: () => void; onChooseSource?: MouseEventHandler<HTMLButtonElement>;
-  title?: string; author?: string; description?: string; score?: number; poster?: string;
+  title?: string; author?: string; description?: string; score?: number; poster?: string; posterPending?: boolean;
   episodeLabel?: string; qualityLabel?: string; episodeCount?: number; favorite?: boolean; onFavorite?: () => void;
   panels?: Partial<Record<PlayerPanel, ReactNode>>; social?: ReactNode;
   onPanelChange?: (panel: PlayerPanel) => void;
   onRemoteSources?: () => void;
   onBack?: () => void; onNext?: () => void; onPrevious?: () => void; onNextEpisode?: () => void; onPreviousEpisode?: () => void;
   queueIndex?: number; total?: number;
-  previousPreview?: { title: string; poster?: string }; nextPreview?: { title: string; poster?: string };
+  previousPreview?: { title: string; poster?: string; posterPending?: boolean }; nextPreview?: { title: string; poster?: string; posterPending?: boolean };
 }
 export interface FeedProps extends FeedPresentation {
   initialHandoff?: InitialHandoff;
@@ -77,7 +77,7 @@ function PlaybackLoading({ buffering = false }: { buffering?: boolean }) {
 /** Restored from 5f88442 Feed: shared desktop chrome and mobile gestures.
  * Plugin adapters own metadata, sessions and persistence; this component owns presentation. */
 export default function Feed({media, position, initialHandoff, handoffEpisode, autoPlay=true, active=true, live=false, preparing=false, error="", diagnosisId, onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
- title="", author="", sourceName, onBeginPlayback, onChooseSource, poster:posterUrl, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
+ title="", author="", sourceName, onBeginPlayback, onChooseSource, poster:posterUrl, posterPending=false, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
  playIntent=0, mode="full", onOpenDetail, panels={}, social, onPanelChange, onRemoteSources, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
   const { prefs } = useHost();
   const { glassEnabled: _, motionOff } = useGlassPreferences();
@@ -781,7 +781,7 @@ const isTouch = isMobile && !isTv;
   return (
     <div className="hg-swipe-viewport absolute inset-0 overflow-hidden bg-black">
       {!isDesktop && swipe.offset !== 0 && [previousPreview, nextPreview].map((item, i) => <div key={i} aria-hidden="true" className="hg-swipe-neighbor" style={{transform:'translate3d(0,' + (swipe.offset + (i ? swipe.height : -swipe.height)) + 'px,0)',transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}>
-        <CoverImage src={item?.poster}/><strong>{item?.title || (i ? '加载下一条…' : '上一条')}</strong>
+        <CoverImage src={item?.poster} pending={item?.posterPending}/><strong>{item?.title || (i ? '加载下一条…' : '上一条')}</strong>
       </div>)}
     <div
       style={{touchAction:isTouch&&!panel?'none':undefined,transform:swipe.offset ? 'translate3d(0,' + swipe.offset + 'px,0)' : undefined,transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}
@@ -793,7 +793,7 @@ const isTouch = isMobile && !isTv;
       {/* 氛围背景（全屏时隐藏，避免透出封面底图） */}
       {preview && !fs && (
         <div className="absolute inset-0 scale-110 blur-3xl opacity-25 pointer-events-none">
-          <CoverImage src={posterUrl} className="w-full h-full object-cover"/>
+          <CoverImage src={posterUrl} pending={posterPending} className="w-full h-full object-cover"/>
         </div>
       )}
 
@@ -964,7 +964,7 @@ const isTouch = isMobile && !isTv;
                 </div>
               ) : (
                 <div className="absolute inset-0">
-                  <CoverImage src={posterUrl} className="w-full h-full object-contain"/>
+                  <CoverImage src={posterUrl} pending={posterPending} className="w-full h-full object-contain"/>
                   <div className="absolute inset-0" style={{ background: "rgba(0,0,0,.25)" }} />
                   {!error && <PlaybackLoading/>}
                 </div>

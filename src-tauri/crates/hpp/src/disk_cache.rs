@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 const MIB: u64 = 1024 * 1024;
 const MAX_LIMIT_MB: u64 = 102_400;
 const PLUGIN_LIMIT_MB: u64 = 16;
-const CONTENT_LIMIT_MB: u64 = 16;
+const CONTENT_LIMIT_MB: u64 = 32;
 const SUBTITLE_LIMIT_MB: u64 = 64;
 const KINDS: [Kind; 5] = [Kind::Images, Kind::Video, Kind::Plugins, Kind::Content, Kind::Subtitles];
 
@@ -462,11 +462,11 @@ impl Entry {
 }
 
 impl Metadata {
-    pub(crate) fn snapshot() -> Self {
+    pub(crate) fn snapshot_with_ttl(ttl_ms: u64) -> Self {
         Self {
             headers: BTreeMap::new(),
-            fresh_until: 0,
-            revalidate: true,
+            fresh_until: store::now().saturating_add(ttl_ms),
+            revalidate: false,
         }
     }
     pub(crate) fn fresh(&self) -> bool {

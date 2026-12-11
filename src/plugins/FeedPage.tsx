@@ -6,7 +6,7 @@ import type { Episode, MediaDetail, MediaItem, Page } from "./protocol";
 import { pluginCommand, pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import { useHost, libraryKey, type LocalProgress } from "./HostContext";
-import { Notice } from "./BrowsePages";
+import { Notice, useManualInvalidAction } from "./BrowsePages";
 import ContentPlayer from "./ContentPlayer";
 import CommentsPanel from "./CommentsPanel";
 import MediaInteractions from "./MediaInteractions";
@@ -18,6 +18,7 @@ export default function FeedPage({ plugin, onBack, active, openMedia }: {
   plugin: InstalledPlugin; onBack: () => void; active: boolean; openMedia: (mediaId: string) => void;
 }) {
   const request = usePluginRequests(), host = useHost(), epoch = useRef(0), lock = useRef(false);
+  const { marking, markError, markInvalid } = useManualInvalidAction(plugin, onBack);
   const [page, setPage] = useState<Page<MediaItem> | null>(null), [index, setIndex] = useState(0);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const failedCursor = useRef<string | undefined>(undefined), advanceAfterRetry = useRef(false);
@@ -60,10 +61,13 @@ export default function FeedPage({ plugin, onBack, active, openMedia }: {
       <Button size="sm" onClick={onBack}>返回</Button>
       <div>
         <h1>{plugin.meta.name} · 信息流</h1>
-        <Notice error={error}/>
+        <Notice error={error || markError}/>
         {busy && <p role="status">正在读取信息流…</p>}
         {!busy && !error && <p>暂无信息流</p>}
-        {!busy && <Button size="sm" onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</Button>}
+        {!busy && <div className="cinema-content-actions">
+          <Button size="sm" onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</Button>
+          {!plugin.sourceInvalid && <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>}
+        </div>}
       </div>
     </div>}
     {current && error && <div className="hpp-home-errors">

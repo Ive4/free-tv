@@ -323,6 +323,7 @@ impl PluginManager {
         let session = Session {
             version: 0,
             refresh_input: None,
+            live: false,
             prepared: Mutex::new(Some(prepared.clone())),
             playback: AtomicBool::new(true),
             background: AtomicU64::new(0),

@@ -64,6 +64,12 @@ struct PluginSnapshot {
     origin: Option<PluginOrigin>,
     endpoint: Value,
     source_invalid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    site_override: Option<super::SiteOverride>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    site_auto_adjust: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    image_rules: Vec<crate::repair::ImageRepairRule>,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -264,6 +270,13 @@ impl Configuration {
                                 true,
                             )
                             .is_ok())
+                        || snapshot.site_override.as_ref().is_some_and(|ov| {
+                            super::endpoints::validate_site_origin(&ov.url, true, false).is_err()
+                                || ov.from_origin.as_deref().is_some_and(|from| {
+                                    super::endpoints::validate_site_origin(from, true, false).is_err()
+                                })
+                        })
+                        || crate::repair::validate_image_rules(&snapshot.image_rules, true, false).is_err()
                 })
             })
         {
@@ -494,6 +507,9 @@ impl LocalConfiguration {
                 origin: entry.origin.clone(),
                 endpoint: entry.endpoint.clone(),
                 source_invalid: entry.source_invalid,
+                site_override: entry.site_override.clone(),
+                site_auto_adjust: entry.site_auto_adjust,
+                image_rules: entry.image_rules.clone(),
             });
         }
         Ok(())
@@ -512,6 +528,9 @@ impl LocalConfiguration {
                     &entry.source,
                     &entry.origin,
                     &entry.endpoint,
+                    &entry.site_override,
+                    entry.site_auto_adjust,
+                    &entry.image_rules,
                     entry.source_invalid,
                 )
             })
@@ -560,6 +579,10 @@ impl LocalConfiguration {
                 if let Some(snapshot) = &preference.snapshot {
                     entry.endpoint = snapshot.endpoint.clone();
                     entry.source_invalid = snapshot.source_invalid;
+                    entry.site_override = snapshot.site_override.clone();
+                    entry.site_auto_adjust = snapshot.site_auto_adjust;
+                    entry.image_rules = snapshot.image_rules.clone();
+                    entry.detected_site_change = None;
                 }
                 let mut count = 0;
                 for definition in &current.meta.settings {
@@ -593,6 +616,9 @@ impl LocalConfiguration {
                 || entry.group_disabled != current.group_disabled
                 || entry.settings != current.settings
                 || entry.endpoint != current.endpoint
+                || entry.site_override != current.site_override
+                || entry.site_auto_adjust != current.site_auto_adjust
+                || entry.image_rules != current.image_rules
                 || entry.source_invalid != current.source_invalid
             {
                 changes.entries.insert(id.clone(), entry);

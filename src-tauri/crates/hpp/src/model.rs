@@ -384,7 +384,7 @@ pub fn media_item(v: Value, http: bool) -> Result<Value> {
     }
     Ok(Value::Object(o))
 }
-pub fn resource(v: Value, http: bool) -> Result<Value> {
+fn resource_candidate(v: Value, http: bool) -> Result<Value> {
     if let Some(s) = v.as_str() {
         url(s, http, false)?;
         return Ok(v);
@@ -392,6 +392,32 @@ pub fn resource(v: Value, http: bool) -> Result<Value> {
     let mut o = object(v)?;
     url(&required(&o, "url")?, http, false)?;
     keep(&mut o, &["url", "headers", "transform"]);
+    Ok(Value::Object(o))
+}
+
+pub fn resource(v: Value, http: bool) -> Result<Value> {
+    if let Some(s) = v.as_str() {
+        url(s, http, false)?;
+        return Ok(v);
+    }
+    let mut o = object(v)?;
+    url(&required(&o, "url")?, http, false)?;
+    keep(&mut o, &["url", "headers", "transform", "fallbacks"]);
+    if let Some(fallbacks) = o.remove("fallbacks") {
+        if !fallbacks.is_null() {
+            let items = fallbacks
+                .as_array()
+                .ok_or_else(|| PluginError::internal("fallbacks 必须为数组"))?;
+            let valid: Vec<Value> = items
+                .iter()
+                .filter_map(|item| resource_candidate(item.clone(), http).ok())
+                .take(3)
+                .collect();
+            if !valid.is_empty() {
+                o.insert("fallbacks".into(), Value::Array(valid));
+            }
+        }
+    }
     Ok(Value::Object(o))
 }
 fn episode(v: Value, http: bool) -> Result<Value> {

@@ -287,7 +287,7 @@ dialog:has(> [data-glass-ready]){background:transparent !important;border-color:
 .hg-proxy-dialog h2 { font-size: 20px; font-weight: 700; }
 .hg-proxy-dialog h3 { min-width: 0; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
 .hg-proxy-dialog p { color: var(--p-mut); font-size: 13px; line-height: 1.5; }
-.hg-proxy-dialog :is(button, input, select):focus-visible { outline: 2px solid var(--hg-focus); outline-offset: 2px; }
+.hg-proxy-dialog :is(button, input, select):not([data-glass-host] input):focus-visible { outline: 2px solid var(--hg-focus); outline-offset: 2px; }
 .hg-proxy-dialog .hg-button { min-height: 44px; font-size: 13px; }
 .hg-proxy-dialog button:disabled { opacity: .45; }
 
@@ -355,7 +355,6 @@ dialog:has(> [data-glass-ready]){background:transparent !important;border-color:
 .hg-proxy-dialog .hg-proxy-danger { color: var(--p-danger); }
 .hg-proxy-editor { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--surface-border); }
 .hg-proxy-editor .hg-proxy-actions { justify-content: flex-end; }
-.hg-proxy-editor input { background: var(--p-s1); }
 .hg-proxy-groups { display: grid; gap: 8px; }
 .hg-proxy-test-address { padding-top: 14px; border-top: 1px solid var(--surface-border); }
 

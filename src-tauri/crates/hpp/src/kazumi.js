@@ -178,6 +178,22 @@ export default function (hg) {
   const firstJson = (value, path) => path ? jsonPath(value, path)[0] : undefined;
   let recentResults;
   let cacheWrite = Promise.resolve();
+  const DETAIL_TTL_MS = 60_000;
+  const DETAIL_LIMIT = 8;
+  const detailCache = new Map();
+  function cachedDetail(id) {
+    const hit = detailCache.get(id);
+    if (!hit) return undefined;
+    if (hit.expiresAt <= Date.now()) { detailCache.delete(id); return undefined; }
+    detailCache.delete(id);
+    detailCache.set(id, hit);
+    return hit.value;
+  }
+  function rememberDetail(id, value) {
+    detailCache.delete(id);
+    detailCache.set(id, { value, expiresAt: Date.now() + DETAIL_TTL_MS });
+    while (detailCache.size > DETAIL_LIMIT) detailCache.delete(detailCache.keys().next().value);
+  }
 
   async function recentRecords() {
     if (recentResults) return recentResults;
@@ -223,7 +239,7 @@ export default function (hg) {
     return response;
   }
 
-  function apiRequest(config, vars, ctx) {
+  function apiRequest(config, vars, ctx, extra = {}) {
     const url = httpUrl(template(hg, config.url.trim(), vars, true));
     const method = text(config.method ?? "GET").toUpperCase();
     if (method !== "GET" && method !== "POST") {
@@ -236,7 +252,7 @@ export default function (hg) {
       if (config.bodyType === "json") body = { json: render(hg, config.body, vars) };
       if (config.bodyType === "form") body = { form: renderFields(hg, config.body, vars) };
     }
-    return request(url, { method, headers, body, query: renderFields(hg, config.query, vars), responseType: "json" }, ctx)
+    return request(url, { method, headers, body, query: renderFields(hg, config.query, vars), responseType: "json", ...extra }, ctx)
       .then(response => response.data);
   }
 
@@ -385,8 +401,12 @@ export default function (hg) {
     return { url, direct: direct && mediaFormat(direct) ? direct : undefined };
   }
 
-  async function detail(id, ctx, remember = false) {
+  async function detail(id, ctx, remember = false, fresh = false, bypassHttp = false) {
     if (!/^[0-9a-f]{64}$/.test(id)) throw new hg.PluginError("NOT_FOUND", "Kazumi 作品记录不存在");
+    if (!fresh) {
+      const hit = cachedDetail(id);
+      if (hit) return hit;
+    }
     const key = "media:" + id;
     const recent = (await recentRecords()).get(id);
     const saved = !recent || remember ? await hg.storage.get(key) : undefined;
@@ -396,9 +416,10 @@ export default function (hg) {
       await storeRecords(key, record);
     }
     const vars = Object.assign(Object.create(null), { source: record.source });
+    const cacheOption = bypassHttp ? { cache: { ttlSec: 0 } } : {};
     let roads;
     if (chapterApi) {
-      const response = await apiRequest(chapterApi.request, vars, ctx);
+      const response = await apiRequest(chapterApi.request, vars, ctx, cacheOption);
       for (const [name, path] of captures) {
         const value = firstJson(response, path);
         if (value == null) throw new hg.PluginError("UPSTREAM_CHANGED", "Kazumi 选集响应缺少变量 " + name);
@@ -407,7 +428,7 @@ export default function (hg) {
       roads = apiRoads(response);
     } else {
       const address = httpUrl(record.source, base.href);
-      const { data: html } = await request(address, address?.origin === base.origin ? {} : { credentials: "omit" }, ctx);
+      const { data: html } = await request(address, { ...(address?.origin === base.origin ? {} : { credentials: "omit" }), ...cacheOption }, ctx);
       roads = xpath(document(html), chapterPaths.roads).map(node => ({
         episodes: xpath(node, chapterPaths.episodes).map(({ handle }) => ({
           label: text(handle.text()).replace(/\s+/g, ""), href: text(handle.attr("href")),
@@ -453,7 +474,9 @@ export default function (hg) {
       }
     }
     if (!playlists.length) throw new hg.PluginError("UPSTREAM_CHANGED", "Kazumi 作品没有匹配到可用剧集");
-    return { id, title: record.title, type: "anime", playlists };
+    const result = { id, title: record.title, type: "anime", playlists };
+    rememberDetail(id, result);
+    return result;
   }
 
   function stream(url, headers) {
@@ -473,7 +496,7 @@ export default function (hg) {
     search: { search },
     media: {
       async getDetail({ id }, ctx) {
-        const result = await detail(id, ctx, true);
+        const result = await detail(id, ctx, true, true);
         return {
           ...result,
           playlists: result.playlists.map(({ episodes, ...road }) => ({
@@ -481,8 +504,8 @@ export default function (hg) {
           })),
         };
       },
-      async resolvePlayback({ mediaId, playlistId, episodeId }, ctx) {
-        const result = await detail(mediaId, ctx);
+      async resolvePlayback({ mediaId, playlistId, episodeId, reason }, ctx) {
+        const result = await detail(mediaId, ctx, false, reason === "refresh", reason === "refresh");
         for (const playlist of result.playlists) {
           if (playlistId !== undefined && playlist.id !== playlistId) continue;
           const episode = playlist.episodes.find(item => item.id === episodeId);

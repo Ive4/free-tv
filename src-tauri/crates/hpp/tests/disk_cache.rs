@@ -652,3 +652,116 @@ async fn hls_keeps_raw_playlist_validators_separate_from_video_data() {
     assert_eq!(state.hits["no-store.ts"], 2);
     server.abort();
 }
+
+#[tokio::test]
+async fn search_and_detail_snapshots_report_freshness_and_isolate_private_sources() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().fallback(|uri: axum::http::Uri| async move {
+                match uri.path() {
+                    "/public.json" => (
+                        StatusCode::OK,
+                        [("cache-control", "public, max-age=60")],
+                        r#"{"title":"公开搜索结果"}"#,
+                    )
+                        .into_response(),
+                    "/private.json" => (
+                        StatusCode::OK,
+                        [("cache-control", "no-store")],
+                        r#"{"title":"隐私搜索结果"}"#,
+                    )
+                        .into_response(),
+                    _ => StatusCode::NOT_FOUND.into_response(),
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let manager = open();
+    let public_code = format!(
+        r#"
+        export const meta = {{id:'fixture.snap-public',name:'Snap',version:'1.0.0',protocol:1,allowInsecureHttp:true}};
+        export default hg => ({{
+            search: {{
+                async search({{query, cursor}}) {{
+                    const r = await hg.http.fetch({{url: `{base}/${{query==='private'?'private.json':'public.json'}}`}});
+                    const data = JSON.parse(r.data);
+                    return {{items:[{{id: cursor || 'item-1', title: data.title}}], next: cursor ? null : 'page2'}};
+                }},
+                trending() {{ return ['热门一', '热门二']; }},
+                getFilters() {{ return [{{id:'year', label:'年份', options:[{{id:'2026', label:'2026'}}]}}]; }}
+            }},
+            media: {{
+                getDetail({{id}}) {{ return {{id, title:'详情页 '+id, playlists:[{{id:'main', episodes:[{{id:'ep1', index:1}}]}}]}}; }},
+                resolvePlayback() {{ return {{streams:[]}}; }}
+            }}
+        }});
+        "#
+    );
+    let auth_code = r#"
+        export const meta = {id:'fixture.snap-auth',name:'AuthSnap',version:'1.0.0',protocol:1};
+        export default () => ({
+            auth: { getMethods() { return []; }, submit() { return {}; }, getProfile() { return null; }, logout() {} },
+            search: { search() { return {items:[{id:'a1',title:'私有'}]}; } },
+            media: { getDetail({id}) { return {id,title:'私有详情',playlists:[{id:'main',episodes:[{id:'ep1',index:1}]}]}; }, resolvePlayback() { return {streams:[]}; } }
+        });
+    "#;
+    manager.import_code(public_code, None, false).await.unwrap();
+    manager.import_code(auth_code.into(), None, false).await.unwrap();
+
+    for (id, method, args) in [
+        ("fixture.snap-public", "media.getDetail", json!({"id":"m1"})),
+        ("fixture.snap-public", "search.search", json!({"query":"public","filters":{},"limit":40})),
+        ("fixture.snap-public", "search.search", json!({"query":"public","filters":{},"cursor":"page2","limit":40})),
+        ("fixture.snap-public", "search.search", json!({"query":"private","filters":{},"limit":40})),
+        ("fixture.snap-public", "search.trending", json!({})),
+        ("fixture.snap-public", "search.getFilters", json!({})),
+        ("fixture.snap-auth", "search.search", json!({"query":"auth","filters":{},"limit":40})),
+        ("fixture.snap-auth", "media.getDetail", json!({"id":"m1"})),
+    ] {
+        dispatch(
+            &manager,
+            "call".into(),
+            json!({"id":id,"method":method,"args":args,"requestId":uuid::Uuid::new_v4().to_string(),"saveSnapshot":true}),
+        )
+        .await
+        .unwrap();
+    }
+
+    drop(manager);
+    let manager = open();
+
+    let detail = dispatch(&manager, "content.snapshot".into(), json!({"id":"fixture.snap-public","method":"media.getDetail","args":{"id":"m1"},"withMeta":true})).await.unwrap();
+    assert_eq!(detail["fresh"], true);
+    assert_eq!(detail["value"]["title"], "详情页 m1");
+
+    let search = dispatch(&manager, "content.snapshot".into(), json!({"id":"fixture.snap-public","method":"search.search","args":{"query":"public","filters":{},"limit":40},"withMeta":true})).await.unwrap();
+    assert_eq!(search["fresh"], true);
+    assert_eq!(search["value"]["items"][0]["title"], "公开搜索结果");
+
+    let trending = dispatch(&manager, "content.snapshot".into(), json!({"id":"fixture.snap-public","method":"search.trending","args":{},"withMeta":true})).await.unwrap();
+    assert_eq!(trending["fresh"], true);
+    assert_eq!(trending["value"], json!(["热门一", "热门二"]));
+
+    let filters = dispatch(&manager, "content.snapshot".into(), json!({"id":"fixture.snap-public","method":"search.getFilters","args":{},"withMeta":true})).await.unwrap();
+    assert_eq!(filters["fresh"], true);
+    assert_eq!(filters["value"][0]["id"], "year");
+
+    // Paginated search, no-store upstream response, and auth.* plugin must not produce disk snapshots.
+    assert_eq!(dispatch(&manager, "content.snapshot".into(), json!({"id":"fixture.snap-public","method":"search.search","args":{"query":"public","filters":{},"cursor":"page2","limit":40},"withMeta":true})).await.unwrap(), Value::Null);
+    assert_eq!(dispatch(&manager, "content.snapshot".into(), json!({"id":"fixture.snap-public","method":"search.search","args":{"query":"private","filters":{},"limit":40},"withMeta":true})).await.unwrap(), Value::Null);
+    assert_eq!(dispatch(&manager, "content.snapshot".into(), json!({"id":"fixture.snap-auth","method":"search.search","args":{"query":"auth","filters":{},"limit":40},"withMeta":true})).await.unwrap(), Value::Null);
+    assert_eq!(dispatch(&manager, "content.snapshot".into(), json!({"id":"fixture.snap-auth","method":"media.getDetail","args":{"id":"m1"},"withMeta":true})).await.unwrap(), Value::Null);
+
+    dispatch(&manager, "cache.clear".into(), json!({"kind":"content"})).await.unwrap();
+    assert_eq!(dispatch(&manager, "content.snapshot".into(), json!({"id":"fixture.snap-public","method":"media.getDetail","args":{"id":"m1"},"withMeta":true})).await.unwrap(), Value::Null);
+    assert_eq!(dispatch(&manager, "content.snapshot".into(), json!({"id":"fixture.snap-public","method":"search.search","args":{"query":"public","filters":{},"limit":40},"withMeta":true})).await.unwrap(), Value::Null);
+    server.abort();
+}

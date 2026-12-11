@@ -2,24 +2,30 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui";
 import type { Page } from "./protocol";
 import { pluginError, type InstalledPlugin } from "./client";
+import { peekMetadata } from "./metadataCache";
 import { usePluginRequests } from "./usePluginRequests";
+
+const CACHEABLE_PAGED = new Set(['catalog.list', 'home.getSections', 'home.listSection', 'feed.list']);
 
 /** Append by opaque ID; consumed cursors belong to one query, including under StrictMode. */
 export function usePagedPlugin<T extends { id: string }>({ plugin, method, args = {}, limit = 40, enabled = true }: {
   plugin: InstalledPlugin; method: string; args?: Record<string, unknown>; limit?: number; enabled?: boolean;
 }) {
   const request = usePluginRequests(), epoch = useRef(0), lock = useRef(false), consumed = useRef(new Set<string>());
-  const current = useRef<Page<T> | null>(null), failed = useRef<string | undefined>(undefined);
-  const [page, setPage] = useState<Page<T> | null>(null), [busy, setBusy] = useState(enabled), [error, setError] = useState(""), [warning, setWarning] = useState("");
+  const cacheable = CACHEABLE_PAGED.has(method);
+  const initial = enabled && cacheable ? peekMetadata<Page<T>>(plugin, method, { ...args, cursor: undefined, limit }) ?? null : null;
+  const current = useRef<Page<T> | null>(initial), failed = useRef<string | undefined>(undefined);
+  const [page, setPage] = useState<Page<T> | null>(initial), [busy, setBusy] = useState(enabled && !initial), [error, setError] = useState(""), [warning, setWarning] = useState("");
   const key = JSON.stringify([plugin.meta.id, plugin.revision, method, args, limit, enabled]);
   const load = async (cursor?: string, refresh = false) => {
     if (!enabled || lock.current || cursor !== undefined && consumed.current.has(cursor)) return;
     lock.current = true; const n = epoch.current;
-    failed.current = cursor; setBusy(true); setError(""); setWarning("");
+    failed.current = cursor; if (cursor !== undefined || refresh || !current.current) setBusy(true);
+    setError(""); setWarning("");
     try {
-      const result = ['catalog.list', 'home.getSections', 'home.listSection', 'feed.list'].includes(method)
+      const result = cacheable
         ? await request.read<Page<T>>(plugin, method, { ...args, cursor, limit }, refresh,
-          cursor === undefined ? saved => { if (n === epoch.current && !current.current) setPage({ ...saved, next: null }); } : undefined)
+          cursor === undefined ? saved => { if (n === epoch.current && (!current.current || !saved.next)) setPage({ ...saved, next: null }); } : undefined)
         : await request<Page<T>>("call", { id: plugin.meta.id, method, args: { ...args, cursor, limit } });
       if (n !== epoch.current) return;
       if (cursor === undefined) consumed.current.clear(); else consumed.current.add(cursor);
@@ -32,8 +38,10 @@ export function usePagedPlugin<T extends { id: string }>({ plugin, method, args 
     finally { if (n === epoch.current) { lock.current = false; setBusy(false); } }
   };
   useEffect(() => {
-    epoch.current++; lock.current = false; consumed.current.clear(); current.current = null;
-    setPage(null); setError(""); setWarning(""); setBusy(false);
+    epoch.current++; lock.current = false; consumed.current.clear();
+    const cached = enabled && cacheable ? peekMetadata<Page<T>>(plugin, method, { ...args, cursor: undefined, limit }) ?? null : null;
+    current.current = cached;
+    setPage(cached); setError(""); setWarning(""); setBusy(enabled && !cached);
     if (enabled) void load();
     return () => { epoch.current++; lock.current = false; request.cancelAll(); };
   }, [key, request]);

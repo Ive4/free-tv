@@ -20,10 +20,14 @@ struct Saved {
     meta: Metadata,
     stable: bool,
     public: bool,
+    via_proxy: bool,
     used: Instant,
 }
 
 impl Cache {
+    pub(super) fn generation(&self) -> u64 {
+        self.0.lock().unwrap().generation
+    }
     pub(super) fn remove_provider(&self, id: &str) {
         let prefix = format!("{id}:");
         let mut state = self.0.lock().unwrap();
@@ -85,31 +89,39 @@ pub(super) async fn proxy(
     manager: &PluginManager,
     session: &Session,
     id: &str,
-    resource: &Resource,
+    resource_index: usize,
+    resource: &mut Resource,
     route: &crate::proxy::Route,
     incoming: &HeaderMap,
 ) -> Result<Option<Response<Body>>> {
     let (network, revision) = &session.providers[&resource.provider];
-    let mut headers = network::headers(&resource.headers)?;
+    let headers = network::headers(&resource.headers)?;
     let Some(target) = network.cache_target(&resource.url, &headers) else {
         return Ok(None);
     };
     let Some(scope) = manager.disk_media_scope(&resource.provider, revision).await else {
         return Ok(None);
     };
-    let key = format!(
-        "{}:{}",
-        resource.provider,
-        json!([
-            target.as_str(),
-            resource.headers,
-            scope,
-            network.strict(),
-            route.cache_key()
-        ])
-    );
+    route.prefer_proxy(resource.proxy_hint);
+    let make_key = |route_key: &str| {
+        format!(
+            "{}:{}",
+            resource.provider,
+            json!([
+                target.as_str(),
+                resource.headers,
+                scope,
+                network.strict(),
+                route_key
+            ])
+        )
+    };
+    let pre_route_key = network.cache_route_key(route, &target).await;
     let cache = &manager.sessions.playlists;
-    let (generation, old) = cache.get(&key);
+    let (generation, old) = match pre_route_key.as_deref() {
+        Some(rk) => cache.get(&make_key(rk)),
+        None => (cache.generation(), None),
+    };
     let force = session.version > 1
         || incoming
             .get("cache-control")
@@ -121,41 +133,100 @@ pub(super) async fn proxy(
         if session.cancel.is_cancelled() {
             return Err(PluginError::cancelled());
         }
+        resource.proxy_hint = Some(entry.via_proxy).or(resource.proxy_hint);
+        let parsed_text = parse(&entry.bytes)?;
+        let static_playlist = !parsed_text.contains("#EXTINF:") || is_ended(parsed_text);
         let data = rewrite(
             manager,
             session,
             id,
             resource,
-            parse(&entry.bytes)?,
+            parsed_text,
             &target,
             entry.public,
         )?;
-        return playlist_response(data, incoming).map(Some);
+        if static_playlist {
+            if let Some(rk) = pre_route_key.as_deref() {
+                super::preload::record_playlist(
+                    manager,
+                    session,
+                    id,
+                    resource_index,
+                    resource,
+                    rk,
+                    &data,
+                );
+            }
+        }
+        let mut response = playlist_response(data, incoming)?;
+        if let Some(rk) = pre_route_key {
+            response.extensions_mut().insert(network::Egress {
+                path: Some(rk),
+                via_proxy: entry.via_proxy,
+            });
+        }
+        return Ok(Some(response));
     }
-    headers.insert("cache-control", "no-cache".parse().unwrap());
+    let mut request_headers = headers;
+    request_headers.insert("cache-control", "no-cache".parse().unwrap());
     let validator = old.as_ref().and_then(|old| old.meta.validator());
-    let mut upstream = tokio::time::timeout(
-        Duration::from_secs(20),
-        network.request_with_validator(
+    let upstream_url = resource.url.clone();
+    let send_upstream = |validator| {
+        let request_headers = request_headers.clone();
+        let upstream_url = upstream_url.clone();
+        async move {
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                network.request_with_validator(
+                    route,
+                    &upstream_url,
+                    Method::GET,
+                    request_headers,
+                    None,
+                    true,
+                    true,
+                    network::Queue::Media,
+                    &session.cancel,
+                    validator,
+                ),
+            )
+            .await
+            .map_err(|_| PluginError::timeout())?
+        }
+    };
+    let mut upstream = send_upstream(validator).await?;
+    let mut egress = upstream.extensions().get::<network::Egress>().cloned();
+    super::check_session_egress(
+        session,
+        resource,
+        route,
+        upstream.url(),
+        upstream.status(),
+        egress.as_ref(),
+    )?;
+    let same_egress = pre_route_key.is_some()
+        && egress.as_ref().and_then(|e| e.path.as_deref()) == pre_route_key.as_deref();
+    let eligible_304 = Network::cacheable_response(&upstream, &target)
+        && !upstream.headers().contains_key("set-cookie");
+    if upstream.status() == StatusCode::NOT_MODIFIED && !(eligible_304 && same_egress) {
+        upstream = send_upstream(None).await?;
+        egress = upstream.extensions().get::<network::Egress>().cloned();
+        super::check_session_egress(
+            session,
+            resource,
             route,
-            &resource.url,
-            Method::GET,
-            headers,
-            None,
-            true,
-            true,
-            network::Queue::Media,
-            &session.cancel,
-            validator,
-        ),
-    )
-    .await
-    .map_err(|_| PluginError::timeout())??;
+            upstream.url(),
+            upstream.status(),
+            egress.as_ref(),
+        )?;
+    }
     let eligible = Network::cacheable_response(&upstream, &target)
         && !upstream.headers().contains_key("set-cookie");
     let status = upstream.status();
     let final_url = upstream.url().clone();
-    let (bytes, previous) = if status == StatusCode::NOT_MODIFIED && eligible {
+    let actual_key = egress.as_ref().and_then(|e| e.path.as_deref());
+    let same_egress = pre_route_key.is_some() && actual_key == pre_route_key.as_deref();
+    let (bytes, previous) = if status == StatusCode::NOT_MODIFIED && eligible && same_egress {
         let Some(old) = old else {
             return Err(PluginError::new(
                 "UPSTREAM_ERROR",
@@ -168,7 +239,9 @@ pub(super) async fn proxy(
         (Arc::<[u8]>::from(data), None)
     } else {
         if !status.is_server_error() {
-            cache.replace(key, generation, None);
+            if let Some(rk) = actual_key {
+                cache.replace(make_key(rk), generation, None);
+            }
         }
         return Ok(Some(
             Response::builder()
@@ -177,6 +250,7 @@ pub(super) async fn proxy(
                 .unwrap(),
         ));
     };
+    resource.proxy_hint = egress.as_ref().map(|e| e.via_proxy).or(resource.proxy_hint);
     let text = parse(&bytes)?;
     let stable = is_ended(text);
     let meta = eligible
@@ -201,22 +275,41 @@ pub(super) async fn proxy(
                 let name = directive.split('=').next().unwrap_or("").trim();
                 !name.eq_ignore_ascii_case("private") && !name.eq_ignore_ascii_case("no-store")
             });
+    let static_playlist = stable || !text.contains("#EXTINF:");
     let data = rewrite(manager, session, id, resource, text, &final_url, public)?;
     if session.cancel.is_cancelled() {
         return Err(PluginError::cancelled());
     }
-    cache.replace(
-        key,
-        generation,
-        meta.map(|meta| Saved {
-            bytes,
-            meta,
-            stable,
-            public,
-            used: Instant::now(),
-        }),
-    );
-    playlist_response(data, incoming).map(Some)
+    if let Some(rk) = actual_key {
+        if static_playlist {
+            super::preload::record_playlist(
+                manager,
+                session,
+                id,
+                resource_index,
+                resource,
+                rk,
+                &data,
+            );
+        }
+        cache.replace(
+            make_key(rk),
+            generation,
+            meta.map(|meta| Saved {
+                bytes,
+                meta,
+                stable,
+                public,
+                via_proxy: egress.as_ref().is_some_and(|e| e.via_proxy),
+                used: Instant::now(),
+            }),
+        );
+    }
+    let mut response = playlist_response(data, incoming)?;
+    if let Some(egress) = egress {
+        response.extensions_mut().insert(egress);
+    }
+    Ok(Some(response))
 }
 
 fn playlist_response(data: Vec<u8>, incoming: &HeaderMap) -> Result<Response<Body>> {

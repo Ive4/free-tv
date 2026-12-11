@@ -201,11 +201,32 @@ impl Engine {
         })
     }
     fn inspect(&self, source: &str) -> Result<Meta> {
+        self.inspect_with_site(source, None)
+    }
+    fn inspect_with_site(
+        &self,
+        source: &str,
+        site_rewrite: Option<&(String, url::Url)>,
+    ) -> Result<Meta> {
         let deadline = Instant::now() + Duration::from_secs(5);
         *self.initialization_deadline.borrow_mut() = Some(deadline);
         *self.slice.borrow_mut() = Instant::now();
         let result = (|| {
-            let miru = miru::has_header(source).then(|| miru::metadata(source)).transpose()?;
+            let miru = miru::has_header(source)
+                .then(|| miru::metadata(source))
+                .transpose()?
+                .map(|(meta, mut config)| {
+                    if let Some((from_origin, to_origin)) = site_rewrite {
+                        if let Some(website) = config["webSite"].as_str() {
+                            if let Ok(parsed) = url::Url::parse(website) {
+                                if parsed.origin().ascii_serialization() == *from_origin {
+                                    config["webSite"] = json!(to_origin.origin().ascii_serialization());
+                                }
+                            }
+                        }
+                    }
+                    (meta, config)
+                });
             self.miru.set(miru.is_some());
             let (namespace, promise, adapt) = self
                 .context
@@ -537,9 +558,10 @@ impl Worker {
                 }
             };
             let run = async move {
+                let site_rewrite = network.site_rewrite_pair();
                 let make = || {
                     let e = Engine::new(logs.clone(), token_map.clone(), stop.clone())?;
-                    e.inspect(&source)?;
+                    e.inspect_with_site(&source, site_rewrite.as_ref())?;
                     let spider = matches!(tvbox, Some(TvBoxOrigin::Spider)).then(|| {
                         spider::Host::new(
                             spider::Services {
@@ -838,6 +860,17 @@ impl Worker {
                         } else {
                             HttpCacheMode::Default
                         };
+                        let detect_site = matches!(
+                            c.method.as_str(),
+                            "feed.list"
+                                | "media.getDetail"
+                                | "media.listEpisodes"
+                                | "live.getGroups"
+                                | "live.listChannels"
+                        ) || c.method.starts_with("home.")
+                            || c.method.starts_with("catalog.")
+                            || c.method.starts_with("search.")
+                            || c.method.starts_with("articles.");
                         let cancel = c.cancel.child_token();
                         tasks.insert(id.clone(), (scope, cancel.clone()));
                         let store = store.clone();
@@ -851,7 +884,7 @@ impl Worker {
                                 p.validate(8 * 1024 * 1024)?;
                                 let op = msg["op"].as_str().unwrap_or("");
                                 if op == "http" {
-                                    network.fetch(p, cancel.clone(), cache).await
+                                    network.fetch_scoped(p, cancel.clone(), cache, detect_site).await
                                 } else if let Some(op) = op.strip_prefix("storage.") {
                                     store.operation(op, &p)
                                 } else if let Some(op) = op.strip_prefix("cookies.") {

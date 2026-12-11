@@ -38,14 +38,92 @@ export type ProxyConfig = {
   builtinAvailable: boolean; profile: ProxyProfile | null;
 };
 
+export interface SiteOverride {
+  fromOrigin?: string;
+  url: string;
+  auto?: boolean;
+  updatedAt: number;
+}
+export interface DetectedSiteChange {
+  fromOrigin: string;
+  toOrigin: string;
+  status: number;
+  finalStatus?: number;
+  detectedAt: number;
+}
+export type ImageIssueKind =
+  | "encryptedOrNonImage"
+  | "htmlResponse"
+  | "decryptFailed"
+  | "forbidden"
+  | "notFound"
+  | "upstreamError"
+  | "network";
+export interface ImageFailureSample {
+  kind: ImageIssueKind;
+  host: string;
+  url: string;
+  status?: number;
+  contentType?: string;
+  headHex?: string;
+  at: number;
+}
+export interface ImageDiagnosticsSummary {
+  okCount: number;
+  failCount: number;
+  recentFailure: boolean;
+  dominantKind?: ImageIssueKind;
+  summary?: string;
+  affectedHosts: string[];
+  samples: ImageFailureSample[];
+  updatedAt: number;
+}
+export interface ImageAesOverride {
+  key: string;
+  iv: string;
+  padding?: "pkcs7" | "none";
+}
+export interface ImageRepairRule {
+  id: string;
+  enabled: boolean;
+  hostPattern: string;
+  rewriteHost?: string;
+  aesCbc?: ImageAesOverride;
+  headers?: Record<string, string>;
+  stripReferer?: boolean;
+  fallbackOriginal?: boolean;
+}
+export interface AiPromptResult {
+  prompt: string;
+  sourceKind: string;
+  sourceBytes: number;
+  truncated: boolean;
+  hasIssues: boolean;
+}
+export interface RepairPreviewResult {
+  mode: "repair-rules" | "code-patch" | "full-source" | "kazumi-rule";
+  newVersion?: string;
+  needsDowngradeConfirm?: boolean;
+  changes: string[];
+  warnings?: string[];
+}
+export interface RepairApplyResult {
+  mode: "repair-rules" | "code-patch" | "full-source" | "kazumi-rule";
+  summary: string;
+  plugin: InstalledPlugin;
+}
 export interface InstalledPlugin {
   meta: PluginMeta; enabled: boolean; source?: string; status: "ready" | "unloaded" | "failed" | "incompatible" | "disabled";
   configuredEnabled?: boolean; groupEnabled?: boolean;
-  methods: string[]; error?: PluginFailure; endpoint: { id: string; label?: string; url: string } | null; revision: string;
+  methods: string[]; error?: PluginFailure; endpoint: { id: string; label?: string; url: string } | null;
+  siteBaseUrl?: string; siteOverride?: SiteOverride; siteAutoAdjust?: boolean; detectedSiteChange?: DetectedSiteChange;
+  revision: string;
   origin?: { kind: string; location: string; manifest?: string; manifestName?: string }; canRestore?: boolean;
   sourceCheck?: SourceCheck;
   sourceCheckQuery?: string;
   sourceInvalid?: boolean;
+  imageRules?: ImageRepairRule[];
+  imageDiagnostics?: ImageDiagnosticsSummary;
   proxyMode: PluginProxyMode;
   defaultProxyEnabled: boolean;
   defaultProxyPolicy: ProxyPolicy;
@@ -97,7 +175,7 @@ export async function pluginCommand<T>(action: string, params: Record<string, un
     if (action === "proxy.set" || action === "proxy.plugin.set") window.dispatchEvent(new Event("hpp.proxy.changed"));
     if (["updates.startup", "updates.tick", "updates.install"].includes(action) && (result as { changed?: boolean })?.changed) window.dispatchEvent(new Event("hpp.changed"));
     if (["updates.check", "updates.policy.set", "updates.install", "updates.dismiss", "subscriptions.save", "subscriptions.remove", "sync.apply"].includes(action)) window.dispatchEvent(new Event("hpp.updates.changed"));
-    if (["import", "enable", "groups.enable", "retry", "remove", "restore", "distribution.apply", "settings.set", "endpoint.set", "endpoint.list", "sync.apply"].includes(action)) window.dispatchEvent(new Event("hpp.changed"));
+    if (["import", "enable", "groups.enable", "retry", "remove", "restore", "distribution.apply", "settings.set", "endpoint.set", "endpoint.list", "site.set", "site.reset", "site.setAutoAdjust", "site.applyDetected", "site.dismissDetected", "site.detect", "sync.apply", "repair.apply", "repair.rules.set", "repair.rules.clear", "repair.diagnostics.clear"].includes(action)) window.dispatchEvent(new Event("hpp.changed"));
     const isAuth = action === "form.submit" && (params.target as { kind?: string })?.kind === "auth" || action === "call" && params.method === "auth.submit";
     if (action === 'call' && params.method === 'auth.logout') window.dispatchEvent(new Event('hpp.changed'));
     if (isAuth && typeof params.id === "string" && (result as { status?: string })?.status === "ok") {

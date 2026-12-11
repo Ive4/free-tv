@@ -7,7 +7,7 @@ import ResizeHandles from "./components/ResizeHandles";
 import Plugins from "./pages/Plugins";
 import { HostProvider, useHost } from "./plugins/HostContext";
 import PluginImportToast from "./plugins/PluginImportToast";
-import { BrowseFrame, PluginRecommendations, PluginCategory, PluginSearch } from "./plugins/BrowsePages";
+import { BrowseFrame, PluginRecommendations, PluginCategory, PluginSearch, type OpenMedia as OpenPluginMedia } from "./plugins/BrowsePages";
 import PluginMediaDetail from "./plugins/PluginMediaDetail";
 import LibraryPage from "./plugins/LibraryPage";
 import ApplicationSettings from "./plugins/ApplicationSettings";
@@ -18,6 +18,7 @@ import SectionPage from "./plugins/SectionPage";
 import LivePage from "./plugins/LivePage";
 import ArticlePage, { ArticleList } from "./plugins/ArticlePage";
 import FeedPage from "./plugins/FeedPage";
+import type { MediaItem } from "./plugins/protocol";
 import type { SourceStart } from "./plugins/sourceMatching";
 import { normalizedTitle } from "./plugins/searchModel";
 import { pendingUpdates } from "./plugins/updateClient";
@@ -110,7 +111,7 @@ function Application() {
         const match = history[0];
         if (!match) return "没有找到可续播的本地观看记录。";
         const { entry, progress: { playlistId, episodeId } } = match;
-        const page = { kind: "media", pluginId: entry.pluginId, mediaId: entry.mediaId, start: { playlistId, episodeId } } as const;
+        const page = { kind: "media", pluginId: entry.pluginId, mediaId: entry.mediaId, start: { playlistId, episodeId, resume: true } } as const;
         if (top?.kind === "media") {
           await remotePlayback({ kind: "pause" });
           app.replace(page);
@@ -181,7 +182,7 @@ function Application() {
     };
   }, [app.platform, isTv]);
   const manage=(focusId?:string)=>{host.clearAuth();app.push({kind:"plugins",focusId});};
-  const open=(pluginId:string,mediaId:string)=>app.push({kind:"media",pluginId,mediaId});
+  const open=(pluginId:string,mediaId:string,item?:MediaItem)=>app.push({kind:"media",pluginId,mediaId,item});
   useEffect(()=>{const fn=(e:KeyboardEvent)=>{
     root.current!.dataset.input = "keyboard";
     if(isSelectPickerOpen(e.target))return;
@@ -233,7 +234,7 @@ function Application() {
           : page.kind==="remoteSmart" ? <SmartRemoteSettings onBack={app.pop}/>
           : page.kind==="remoteSearch" ? <PluginSearch open={open} manage={()=>manage()} active={page === canvasPage} initialQuery={page.query}/>
           : page.kind==="section" ? <SectionRoute {...page} open={open} onBack={app.pop}/>
-          : page.kind==="media" ? <MediaPage pluginId={page.pluginId} mediaId={page.mediaId} start={page.start} reportHandoff={handoff.report} onBack={app.pop} manage={manage} active={i===app.stack.length-1} onSwitch={(pluginId,mediaId,start)=>app.replace({kind:"media",pluginId,mediaId,start})}/>
+          : page.kind==="media" ? <MediaPage pluginId={page.pluginId} mediaId={page.mediaId} item={page.item} start={page.start} reportHandoff={handoff.report} onBack={app.pop} manage={manage} active={i===app.stack.length-1} onSwitch={(pluginId,mediaId,start)=>app.replace({kind:"media",pluginId,mediaId,start})}/>
           : <ContentRoute page={page} active={i===app.stack.length-1}/>}
       </div>)}
       {host.authPrompt&&<div className="hpp-global-auth" role="status"><span>{host.authPrompt.message}</span><Button size="sm" onClick={()=>manage(host.authPrompt?.id)}>前往插件登录</Button><Button size="sm" onClick={host.clearAuth}>关闭</Button></div>}
@@ -251,17 +252,17 @@ function ContentRoute({ page, active }: { page: Extract<import("./store").Page, 
   const host = useHost(), app = useStore(), plugin = host.sources.find(p => p.meta.id === page.pluginId);
   if (!plugin) return <BrowseFrame title="来源不可用" tools={<Button size="sm" onClick={app.pop}>返回</Button>}><p>请重新启用该来源。</p></BrowseFrame>;
   const key = plugin.meta.id + plugin.revision;
-  if (page.kind === "recommendations") return <PluginRecommendations key={key} plugin={plugin} open={(pluginId,mediaId)=>app.push({kind:"media",pluginId,mediaId})} openSection={(pluginId,sectionId,title)=>app.push({kind:"section",pluginId,sectionId,title})} onBack={app.pop}/>;
+  if (page.kind === "recommendations") return <PluginRecommendations key={key} plugin={plugin} open={(pluginId,mediaId,item)=>app.push({kind:"media",pluginId,mediaId,item})} openSection={(pluginId,sectionId,title)=>app.push({kind:"section",pluginId,sectionId,title})} onBack={app.pop}/>;
   if (page.kind === "feed") return <FeedPage key={key} plugin={plugin} active={active} onBack={app.pop} openMedia={mediaId => app.push({ kind: "media", pluginId: plugin.meta.id, mediaId })}/>;
   if (page.kind === "live") return <LivePage key={key} plugin={plugin} active={active} onBack={app.pop}/>;
   if (page.kind === "articles") return <ArticleList key={key} plugin={plugin} onBack={app.pop} open={articleId => app.push({ kind: "article", pluginId: plugin.meta.id, articleId })}/>;
   return <ArticlePage key={key + page.articleId} plugin={plugin} articleId={page.articleId} active={active} onBack={app.pop} openMedia={mediaId => app.push({ kind: "media", pluginId: plugin.meta.id, mediaId })}/>;
 }
-function SectionRoute({pluginId,sectionId,title,open,onBack}:{pluginId:string;sectionId:string;title?:string;open:(pluginId:string,mediaId:string)=>void;onBack:()=>void}) {
+function SectionRoute({pluginId,sectionId,title,open,onBack}:{pluginId:string;sectionId:string;title?:string;open:OpenPluginMedia;onBack:()=>void}) {
   const plugin=useHost().sources.find(p=>p.meta.id===pluginId);
   return plugin?<SectionPage key={pluginId+sectionId+plugin.revision} plugin={plugin} sectionId={sectionId} title={title} open={open} onBack={onBack}/>:<BrowseFrame title="来源不可用" tools={<Button size="sm" onClick={onBack}>返回</Button>}><p>请启用该分区的数据源。</p></BrowseFrame>;
 }
-function MediaPage({pluginId,mediaId,onBack,manage,active,start,onSwitch,reportHandoff}: {pluginId:string;mediaId:string;onBack:()=>void;manage:()=>void;active:boolean;start?:SourceStart | HandoffStart;reportHandoff: ReturnType<typeof usePlaybackHandoffReceiver>["report"];onSwitch:(pluginId:string,mediaId:string,start?:SourceStart)=>void}) {
+function MediaPage({pluginId,mediaId,item,onBack,manage,active,start,onSwitch,reportHandoff}: {pluginId:string;mediaId:string;item?:MediaItem;onBack:()=>void;manage:()=>void;active:boolean;start?:SourceStart | HandoffStart;reportHandoff: ReturnType<typeof usePlaybackHandoffReceiver>["report"];onSwitch:(pluginId:string,mediaId:string,start?:SourceStart)=>void}) {
   const host=useHost(),plugin=host.sources.find(p=>p.meta.id===pluginId);
-  return plugin?<PluginMediaDetail key={pluginId+mediaId+plugin.revision} plugin={plugin} mediaId={mediaId} onBack={onBack} manage={manage} active={active} start={start} reportHandoff={reportHandoff} onSwitch={onSwitch}/>:<BrowseFrame title="来源不可用" tools={<Button size="sm" onClick={onBack}>返回</Button>}><p>请重新导入或启用该作品的数据源。</p><Button size="sm" onClick={manage}>管理插件</Button></BrowseFrame>;
+  return plugin?<PluginMediaDetail key={pluginId+mediaId+plugin.revision} plugin={plugin} mediaId={mediaId} entryItem={item} onBack={onBack} manage={manage} active={active} start={start} reportHandoff={reportHandoff} onSwitch={onSwitch}/>:<BrowseFrame title="来源不可用" tools={<Button size="sm" onClick={onBack}>返回</Button>}><p>请重新导入或启用该作品的数据源。</p><Button size="sm" onClick={manage}>管理插件</Button></BrowseFrame>;
 }

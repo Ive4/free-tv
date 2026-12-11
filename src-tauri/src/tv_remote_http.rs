@@ -22,9 +22,14 @@ use serde_json::json;
 use std::net::SocketAddr;
 #[cfg(not(target_os = "android"))]
 use std::net::{IpAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex};
 use std::time::{Duration, Instant};
-use tokio::{net::TcpListener, sync::Mutex, task::JoinHandle};
+use tokio::{
+    net::TcpListener,
+    sync::{Mutex, Notify},
+    task::JoinHandle,
+};
 use uuid::Uuid;
 
 use hghub_remote_core::{CSS, JS, WEB};
@@ -48,11 +53,20 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.state.control().sessions.disconnect();
+        self.state.stopped.store(true, Ordering::Release);
+        {
+            let mut control = self.state.control();
+            control.sessions.disconnect();
+            control.bump_revision();
+        }
+        self.state.notify_changed();
         self.task.abort();
         self.app_task.abort();
     }
 }
+
+const IDLE_POLL_WAIT: Duration = Duration::from_secs(20);
+const ACTIVE_POLL_WAIT: Duration = Duration::from_millis(500);
 
 struct HttpState {
     authority: String,
@@ -61,6 +75,9 @@ struct HttpState {
     tv_id: String,
     plugins: Arc<PluginManager>,
     plugin_transfer: Mutex<()>,
+    changed: Notify,
+    stopped: AtomicBool,
+    poll_generation: AtomicU64,
     inner: SyncMutex<Control>,
 }
 
@@ -70,6 +87,10 @@ impl HttpState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    fn notify_changed(&self) {
+        self.changed.notify_waiters();
+    }
 }
 
 struct Control {
@@ -78,6 +99,13 @@ struct Control {
     pairings: Pairings,
     field: Option<Field>,
     playback: Option<Playback>,
+    revision: u64,
+}
+
+impl Control {
+    fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -155,6 +183,7 @@ pub struct PollReply {
     pending: Option<Pending>,
     #[serde(rename = "playbackId")]
     playback_id: Option<Uuid>,
+    revision: u64,
 }
 
 #[cfg(not(target_os = "android"))]
@@ -230,12 +259,16 @@ pub async fn tv_remote_start(
         tv_id,
         plugins: host.manager(&app).await.map_err(|error| error.message)?.clone(),
         plugin_transfer: Mutex::new(()),
+        changed: Notify::new(),
+        stopped: AtomicBool::new(false),
+        poll_generation: AtomicU64::new(0),
         inner: SyncMutex::new(Control {
             handoff_ready: false,
             sessions: RemoteSessions::default(),
             field: None,
             playback: None,
             pairings,
+            revision: 1,
         }),
     });
     let router = router(state.clone());
@@ -288,10 +321,18 @@ pub async fn tv_remote_stop(
 
 #[tauri::command]
 pub async fn tv_remote_disconnect(remote: tauri::State<'_, TvRemote>) -> Result<(), String> {
-    if let Some(server) = remote.0.lock().await.server.as_ref() {
-        let mut control = server.state.control();
-        control.sessions.disconnect();
-        control.sessions.clear_code();
+    let state = {
+        let guard = remote.0.lock().await;
+        guard.server.as_ref().map(|server| Arc::clone(&server.state))
+    };
+    if let Some(state) = state {
+        {
+            let mut control = state.control();
+            control.sessions.disconnect();
+            control.sessions.clear_code();
+            control.bump_revision();
+        }
+        state.notify_changed();
     }
     Ok(())
 }
@@ -333,30 +374,101 @@ pub async fn tv_remote_code(
     }))
 }
 
+fn build_poll_reply(control: &mut Control, now: Instant, superseded: bool) -> PollReply {
+    let connection = control.sessions.connection(now);
+    let approval = control.pairings.pending(now);
+    let phones = control.pairings.records();
+    let pending = if superseded {
+        None
+    } else {
+        control.sessions.take(now)
+    };
+    PollReply {
+        connection,
+        approval,
+        phones,
+        pending,
+        active_handoff: control.sessions.active_handoff(now),
+        playback_id: control.playback.as_ref().map(|playing| playing.id),
+        revision: control.revision,
+    }
+}
+
+async fn poll_state(
+    state: Arc<HttpState>,
+    field: Option<Field>,
+    playback: Option<PlaybackUpdate>,
+    handoff_ready: Option<bool>,
+    after_revision: Option<u64>,
+    idle_wait: Duration,
+    active_wait: Duration,
+) -> Result<PollReply, String> {
+    let generation = state
+        .poll_generation
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
+    state.notify_changed();
+
+    let notified = state.changed.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+
+    let wait = {
+        let mut control = state.control();
+        if state.stopped.load(Ordering::Acquire) {
+            return Err("手机遥控服务未开启。".into());
+        }
+        control.field = field;
+        control.handoff_ready = handoff_ready.unwrap_or_default();
+        if let Some(update) = playback {
+            control.playback = update.current;
+        }
+        let now = Instant::now();
+        let superseded = state.poll_generation.load(Ordering::Acquire) != generation;
+        let reply = build_poll_reply(&mut control, now, superseded);
+        if superseded || reply.pending.is_some() || after_revision != Some(reply.revision) {
+            return Ok(reply);
+        }
+        if reply.connection.is_some() || reply.approval.is_some() {
+            active_wait
+        } else {
+            idle_wait
+        }
+    };
+
+    let _ = tokio::time::timeout(wait, notified).await;
+    if state.stopped.load(Ordering::Acquire) {
+        return Err("手机遥控服务未开启。".into());
+    }
+    let mut control = state.control();
+    let now = Instant::now();
+    let superseded = state.poll_generation.load(Ordering::Acquire) != generation;
+    Ok(build_poll_reply(&mut control, now, superseded))
+}
+
 #[tauri::command]
 pub async fn tv_remote_poll(
     remote: tauri::State<'_, TvRemote>,
     field: Option<Field>,
     playback: Option<PlaybackUpdate>,
     handoff_ready: Option<bool>,
+    after_revision: Option<u64>,
 ) -> Result<PollReply, String> {
-    let guard = remote.0.lock().await;
-    let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
-    let mut control = server.state.control();
-    control.field = field;
-    control.handoff_ready = handoff_ready.unwrap_or_default();
-    if let Some(update) = playback {
-        control.playback = update.current;
-    }
-    let now = Instant::now();
-    Ok(PollReply {
-        connection: control.sessions.connection(now),
-        approval: control.pairings.pending(now),
-        phones: control.pairings.records(),
-        pending: control.sessions.take(now),
-        active_handoff: control.sessions.active_handoff(now),
-        playback_id: control.playback.as_ref().map(|playing| playing.id),
-    })
+    let state = {
+        let guard = remote.0.lock().await;
+        let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
+        Arc::clone(&server.state)
+    };
+    poll_state(
+        state,
+        field,
+        playback,
+        handoff_ready,
+        after_revision,
+        IDLE_POLL_WAIT,
+        ACTIVE_POLL_WAIT,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -366,11 +478,24 @@ pub async fn tv_remote_handoff_update(
     request_id: u32,
     event: hghub_remote_core::tv_remote_handoff::PlaybackHandoffEvent,
 ) -> Result<bool, String> {
-    let guard = remote.0.lock().await;
-    let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
-    let result = server.state.control().sessions.update_handoff(
-        connection_id, request_id, event, Instant::now(),
-    );
+    let state = {
+        let guard = remote.0.lock().await;
+        let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
+        Arc::clone(&server.state)
+    };
+    let result = {
+        let mut control = state.control();
+        let result = control.sessions.update_handoff(
+            connection_id, request_id, event, Instant::now(),
+        );
+        if result {
+            control.bump_revision();
+        }
+        result
+    };
+    if result {
+        state.notify_changed();
+    }
     Ok(result)
 }
 
@@ -380,13 +505,21 @@ pub async fn tv_remote_decide(
     id: Uuid,
     decision: Decision,
 ) -> Result<(), String> {
-    let guard = remote.0.lock().await;
-    let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
-    let mut control = server.state.control();
-    control
-        .pairings
-        .decide(id, decision, Instant::now())
-        .map_err(|err| err.message().to_owned())
+    let state = {
+        let guard = remote.0.lock().await;
+        let server = guard.server.as_ref().ok_or("手机遥控服务未开启。")?;
+        Arc::clone(&server.state)
+    };
+    {
+        let mut control = state.control();
+        control
+            .pairings
+            .decide(id, decision, Instant::now())
+            .map_err(|err| err.message().to_owned())?;
+        control.bump_revision();
+    }
+    state.notify_changed();
+    Ok(())
 }
 
 #[tauri::command]
@@ -413,14 +546,18 @@ pub async fn tv_remote_manage(
 ) -> Result<(), String> {
     let guard = remote.0.lock().await;
     if let Some(server) = guard.server.as_ref() {
-        let mut control = server.state.control();
-        control
-            .pairings
-            .remove(&install, blocked)
-            .map_err(|err| err.message().to_owned())?;
-        if !blocked {
-            control.sessions.revoke(&install);
+        {
+            let mut control = server.state.control();
+            control
+                .pairings
+                .remove(&install, blocked)
+                .map_err(|err| err.message().to_owned())?;
+            if !blocked {
+                control.sessions.revoke(&install);
+            }
+            control.bump_revision();
         }
+        server.state.notify_changed();
     } else {
         let dir = crate::remote_platform::storage(&app).await?;
         let mut pairings =
@@ -498,26 +635,31 @@ async fn pair(
     let context = format!("{}\0{code}\0{name}", input.id);
     let (install, credential) = verified(&input.proof, binding, "pair", &context)?;
     let now = Instant::now();
-    let mut control = state.control();
-    control.pairings.can_request(&install, now)?;
-    if !code.is_empty() {
-        control.sessions.consume_code(code, now)?;
-    }
-    let comparison = if code.is_empty() {
-        binding.comparison()
-    } else {
-        String::new()
+    let prompt = {
+        let mut control = state.control();
+        control.pairings.can_request(&install, now)?;
+        if !code.is_empty() {
+            control.sessions.consume_code(code, now)?;
+        }
+        let comparison = if code.is_empty() {
+            binding.comparison()
+        } else {
+            String::new()
+        };
+        let prompt = control.pairings.request(
+            PairRequest {
+                id: input.id,
+                install,
+                name: name.into(),
+                credential,
+                comparison,
+            },
+            now,
+        )?;
+        control.bump_revision();
+        prompt
     };
-    let prompt = control.pairings.request(
-        PairRequest {
-            id: input.id,
-            install,
-            name: name.into(),
-            credential,
-            comparison,
-        },
-        now,
-    )?;
+    state.notify_changed();
     Ok(no_store(json!({ "id": prompt.id })))
 }
 
@@ -549,10 +691,14 @@ async fn pair_cancel(
     Json(input): Json<AttemptInput>,
 ) -> Result<StatusCode, HttpError> {
     let (install, credential) = verified(&input.proof, binding, "cancel", &input.id.to_string())?;
-    state
-        .control()
-        .pairings
-        .cancel(input.id, &install, &credential, Instant::now())?;
+    {
+        let mut control = state.control();
+        control
+            .pairings
+            .cancel(input.id, &install, &credential, Instant::now())?;
+        control.bump_revision();
+    }
+    state.notify_changed();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -572,22 +718,27 @@ async fn app_connect(
     let code = input.code.as_deref().unwrap_or_default();
     let context = connect_context(code, input.takeover);
     let (install, credential) = verified(&input.proof, binding, "connect", &context)?;
-    let mut control = state.control();
-    let name = control.pairings.check(&install, &credential)?.to_owned();
-    let now = Instant::now();
-    if control.pairings.pending(now).is_some() {
-        return Err(PairError::Pending.into());
-    }
-    if !code.is_empty() {
-        control.sessions.check_code(code, now)?;
-    }
-    let peer = Peer::App {
-        install: install.clone(),
-        name,
+    let token = {
+        let mut control = state.control();
+        let name = control.pairings.check(&install, &credential)?.to_owned();
+        let now = Instant::now();
+        if control.pairings.pending(now).is_some() {
+            return Err(PairError::Pending.into());
+        }
+        if !code.is_empty() {
+            control.sessions.check_code(code, now)?;
+        }
+        let peer = Peer::App {
+            install: install.clone(),
+            name,
+        };
+        control.sessions.check_slot(&peer, input.takeover, now)?;
+        control.pairings.connected(&install)?;
+        let token = control.sessions.start(peer, now);
+        control.bump_revision();
+        token
     };
-    control.sessions.check_slot(&peer, input.takeover, now)?;
-    control.pairings.connected(&install)?;
-    let token = control.sessions.start(peer, now);
+    state.notify_changed();
     Ok(no_store(json!({ "token": token, "version": 1 })))
 }
 
@@ -597,14 +748,21 @@ async fn app_forget(
     Json(proof): Json<Proof>,
 ) -> Result<StatusCode, HttpError> {
     let (install, credential) = verified(&proof, binding, "forget", "")?;
-    let mut control = state.control();
-    match control.pairings.check(&install, &credential) {
-        Ok(_) => {
-            control.pairings.remove(&install, false)?;
-            control.sessions.revoke(&install);
+    let changed = {
+        let mut control = state.control();
+        match control.pairings.check(&install, &credential) {
+            Ok(_) => {
+                control.pairings.remove(&install, false)?;
+                control.sessions.revoke(&install);
+                control.bump_revision();
+                true
+            }
+            Err(PairError::NeedsApproval | PairError::Blocked) => false,
+            Err(err) => return Err(err.into()),
         }
-        Err(PairError::NeedsApproval | PairError::Blocked) => {}
-        Err(err) => return Err(err.into()),
+    };
+    if changed {
+        state.notify_changed();
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -739,12 +897,17 @@ async fn redeem(
     Json(input): Json<Redeem>,
 ) -> Result<impl IntoResponse, HttpError> {
     expected_origin(&headers, &state)?;
-    let mut control = state.control();
-    let now = Instant::now();
-    if control.pairings.pending(now).is_some() {
-        return Err(PairError::Pending.into());
-    }
-    let token = control.sessions.redeem(&input.code, input.takeover, now)?;
+    let token = {
+        let mut control = state.control();
+        let now = Instant::now();
+        if control.pairings.pending(now).is_some() {
+            return Err(PairError::Pending.into());
+        }
+        let token = control.sessions.redeem(&input.code, input.takeover, now)?;
+        control.bump_revision();
+        token
+    };
+    state.notify_changed();
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({"token": token})),
@@ -829,10 +992,13 @@ async fn action(
                 return Err(RemoteError::Unsupported.into());
             }
         }
-        control
+        let result = control
             .sessions
-            .submit(token, input.id, input.action, now)?
+            .submit(token, input.id, input.action, now)?;
+        control.bump_revision();
+        result
     };
+    state.notify_changed();
     Ok(action_receipt(result).await)
 }
 
@@ -870,10 +1036,13 @@ async fn plugin_transfer(
         let now = Instant::now();
         let mut control = state.control();
         control.sessions.check_transport(&token, true, now)?;
-        control.sessions.submit_with(&token, input.id, now, || Action::ReviewPlugins {
+        let result = control.sessions.submit_with(&token, input.id, now, || Action::ReviewPlugins {
             preview: json!(create_preview()),
-        })?
+        })?;
+        control.bump_revision();
+        result
     };
+    state.notify_changed();
     drop(transfer);
     Ok(action_receipt(result).await)
 }
@@ -906,11 +1075,15 @@ async fn disconnect(
     if !encrypted {
         expected_origin(&headers, &state)?;
     }
-    let mut control = state.control();
-    control
-        .sessions
-        .check_transport(token(&headers)?, encrypted, Instant::now())?;
-    control.sessions.disconnect();
+    {
+        let mut control = state.control();
+        control
+            .sessions
+            .check_transport(token(&headers)?, encrypted, Instant::now())?;
+        control.sessions.disconnect();
+        control.bump_revision();
+    }
+    state.notify_changed();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1022,12 +1195,16 @@ mod tests {
             tv_id: tv_id.clone(),
             plugins: Arc::new(PluginManager::open(storage.path().join("hpp")).unwrap()),
             plugin_transfer: Mutex::new(()),
+            changed: Notify::new(),
+            stopped: AtomicBool::new(false),
+            poll_generation: AtomicU64::new(0),
             inner: SyncMutex::new(Control {
                 handoff_ready: false,
                 sessions: RemoteSessions::default(),
                 field: None,
                 playback: None,
                 pairings: Pairings::load(storage.path().join("devices.json")).unwrap(),
+                revision: 1,
             }),
         });
         let server = tokio::spawn(tls::serve(listener, config, app_router(state.clone())));
@@ -1316,12 +1493,16 @@ mod tests {
             tv_id: String::new(),
             plugins: Arc::new(PluginManager::open(storage.path().join("hpp")).unwrap()),
             plugin_transfer: Mutex::new(()),
+            changed: Notify::new(),
+            stopped: AtomicBool::new(false),
+            poll_generation: AtomicU64::new(0),
             inner: SyncMutex::new(Control {
                 handoff_ready: false,
                 sessions: RemoteSessions::default(),
                 field: None,
                 playback: None,
                 pairings: Pairings::load(storage.path().join("devices.json")).unwrap(),
+                revision: 1,
             }),
         });
         let code = state
@@ -1525,5 +1706,201 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         server.abort();
+    }
+
+    fn test_http_state(storage: &std::path::Path) -> Arc<HttpState> {
+        Arc::new(HttpState {
+            authority: String::new(),
+            origin: String::new(),
+            app_address: "127.0.0.1:1".parse().unwrap(),
+            tv_id: String::new(),
+            plugins: Arc::new(PluginManager::open(storage.join("hpp")).unwrap()),
+            plugin_transfer: Mutex::new(()),
+            changed: Notify::new(),
+            stopped: AtomicBool::new(false),
+            poll_generation: AtomicU64::new(0),
+            inner: SyncMutex::new(Control {
+                handoff_ready: false,
+                sessions: RemoteSessions::default(),
+                field: None,
+                playback: None,
+                pairings: Pairings::load(storage.join("devices.json")).unwrap(),
+                revision: 1,
+            }),
+        })
+    }
+
+    #[tokio::test]
+    async fn tv_remote_poll_wakes_immediately_on_remote_change() {
+        let storage = tempfile::tempdir().unwrap();
+        let state = test_http_state(storage.path());
+
+        let initial = poll_state(
+            Arc::clone(&state),
+            None,
+            None,
+            None,
+            None,
+            Duration::from_secs(10),
+            Duration::from_millis(500),
+        )
+        .await
+        .unwrap();
+        assert_eq!(initial.revision, 1);
+
+        let token = {
+            let mut control = state.control();
+            let now = Instant::now();
+            let code = control.sessions.new_code(now);
+            let token = control.sessions.redeem(&code, None, now).unwrap();
+            control.bump_revision();
+            token
+        };
+        let connected = poll_state(
+            Arc::clone(&state),
+            None,
+            None,
+            None,
+            Some(initial.revision),
+            Duration::from_secs(10),
+            Duration::from_millis(500),
+        )
+        .await
+        .unwrap();
+        assert!(connected.connection.is_some());
+        assert_eq!(connected.revision, 2);
+
+        let waiter_state = Arc::clone(&state);
+        let started = Instant::now();
+        let waiter = tokio::spawn(async move {
+            poll_state(
+                waiter_state,
+                None,
+                None,
+                None,
+                Some(connected.revision),
+                Duration::from_secs(10),
+                Duration::from_secs(10),
+            )
+            .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let _receipt = {
+            let mut control = state.control();
+            let receipt = control
+                .sessions
+                .submit(&token, 1, Action::Back, Instant::now())
+                .unwrap();
+            control.bump_revision();
+            receipt
+        };
+        state.notify_changed();
+
+        let reply = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("poll did not wake within 1s")
+            .unwrap()
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(reply.pending.is_some());
+        assert_eq!(reply.revision, 3);
+    }
+
+    #[tokio::test]
+    async fn tv_remote_poll_wakes_immediately_when_stopped() {
+        let storage = tempfile::tempdir().unwrap();
+        let state = test_http_state(storage.path());
+
+        let waiter_state = Arc::clone(&state);
+        let waiter = tokio::spawn(async move {
+            poll_state(
+                waiter_state,
+                None,
+                None,
+                None,
+                Some(1),
+                Duration::from_secs(10),
+                Duration::from_secs(10),
+            )
+            .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        state.stopped.store(true, Ordering::Release);
+        state.notify_changed();
+
+        let result = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("poll did not wake on stop")
+            .unwrap();
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn newer_tv_remote_poll_supersedes_stale_waiter_without_stealing_pending() {
+        let storage = tempfile::tempdir().unwrap();
+        let state = test_http_state(storage.path());
+
+        let token = {
+            let mut control = state.control();
+            let now = Instant::now();
+            let code = control.sessions.new_code(now);
+            control.sessions.redeem(&code, None, now).unwrap()
+        };
+
+        let stale_state = Arc::clone(&state);
+        let stale = tokio::spawn(async move {
+            poll_state(
+                stale_state,
+                None,
+                None,
+                None,
+                Some(1),
+                Duration::from_secs(10),
+                Duration::from_secs(10),
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let fresh_state = Arc::clone(&state);
+        let fresh = tokio::spawn(async move {
+            poll_state(
+                fresh_state,
+                None,
+                None,
+                None,
+                Some(1),
+                Duration::from_secs(10),
+                Duration::from_secs(10),
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let _receipt = {
+            let mut control = state.control();
+            let receipt = control
+                .sessions
+                .submit(&token, 2, Action::Back, Instant::now())
+                .unwrap();
+            control.bump_revision();
+            receipt
+        };
+        state.notify_changed();
+
+        let stale_reply = tokio::time::timeout(Duration::from_secs(1), stale)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let fresh_reply = tokio::time::timeout(Duration::from_secs(1), fresh)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(stale_reply.pending.is_none());
+        assert!(fresh_reply.pending.is_some());
     }
 }
