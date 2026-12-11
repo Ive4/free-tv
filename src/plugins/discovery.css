@@ -23,8 +23,7 @@
 .discovery-page.refined-search .refined-source-list:not(:empty),
 .discovery-page.refined-search .refined-search-recents > section,
 .discovery-page .category-listing .browse-filters,
-.discovery-page .refined-category-directory nav,
-.discovery-page.hpp-library-page .library-history {
+.discovery-page .refined-category-directory nav {
   background: var(--p-s1);
   border: 1px solid var(--surface-border);
   border-radius: var(--r-lg);
@@ -146,10 +145,6 @@ html.theme-light .discovery-page.hpp-category-page .refined-category-directory n
   grid-template-columns: 58px minmax(0, 1fr);
 }
 
-.discovery-page.refined-mobile.hpp-library-page .hpp-local-library:not(.library-history) {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
 @media (min-width: 600px) {
   .discovery-page.refined-mobile.refined-search .refined-results-grid {
     grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
@@ -169,9 +164,6 @@ html.theme-light .discovery-page.hpp-category-page .refined-category-directory n
   .discovery-page.refined-mobile.refined-search .refined-results-detail .legacy-search-poster {
     background: var(--p-s1);
     border: 0;
-  }
-  .discovery-page.refined-mobile.hpp-library-page .hpp-local-library:not(.library-history) {
-    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
   }
 }
 

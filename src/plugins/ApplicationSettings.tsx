@@ -4,7 +4,7 @@ import { playbackSources, SourcePicker, type SourcePickerOpening } from "./Immer
 import { IPlugin, IBack, IChevR, IGrid, IHome, IMoon, ISun, IVolMute, IPlayF, IRefresh, IHeart, IHist, IInfo, ISparkF, ITelevision, ISquare, ISource, INext, IShuffle, ILayers, ITimer, IDownload, IEye, IShield } from "../icons";
 import type { ReactNode } from "react";
 import { Button, GlassNativeSelect, IconButton, Panel, Toggle } from "../components/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { checkAppUpdate, type AppRelease } from "../appUpdates";
 import { useStore, type Tab } from "../store";
@@ -46,16 +46,64 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
     try { await request("updates.policy.set", { ...host.updates.policy, ...changes }); await host.refreshUpdates(); }
     catch (e) { setError(pluginError(e)); } finally { setClearing(false); }
   };
+  const gridRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const grid = gridRef.current;
+    if (!grid) return;
+    const layout = () => {
+      const style = getComputedStyle(grid);
+      const isGrid = style.display === "grid";
+      const columns = isGrid ? style.gridTemplateColumns.split(/\s+/).filter(Boolean).length : 1;
+      const groups = Array.from(grid.children).filter(
+        (child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains("refined-settings-group"),
+      );
+      if (!isGrid || columns <= 1) {
+        delete grid.dataset.masonry;
+        for (const el of groups) el.style.gridRowEnd = "";
+        return;
+      }
+      grid.dataset.masonry = "true";
+      const gap = Number.parseFloat(style.columnGap) || 18;
+      const rowUnit = 4;
+      for (const el of groups) {
+        const span = `span ${Math.max(1, Math.ceil((el.getBoundingClientRect().height + gap) / rowUnit))}`;
+        if (el.style.gridRowEnd !== span) el.style.gridRowEnd = span;
+      }
+    };
+    layout();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => layout());
+    if (observer) {
+      observer.observe(grid);
+      for (const child of grid.children) {
+        if (child instanceof HTMLElement && child.classList.contains("refined-settings-group")) observer.observe(child);
+      }
+    }
+    const onToggle = () => layout();
+    grid.addEventListener("toggle", onToggle, { capture: true });
+    let live = true;
+    void document.fonts?.ready.then(() => { if (live) layout(); });
+    return () => {
+      live = false;
+      observer?.disconnect();
+      grid.removeEventListener("toggle", onToggle, { capture: true });
+    };
+  }, []);
   return <div className={"absolute inset-0 flex flex-col legacy-settings refined-page cinema-settings cinema-management"+(isMobile?" refined-mobile":"")}>
     <header className="cinema-management-header">
       <IconButton onClick={onBack} aria-label="返回" className="pressable"><IBack size={20}/></IconButton>
       <h1>设置</h1>
       <GlassButton material="clear" blur={6} tint={theme === "dark" ? 0.16 : 0.56} swell={!motionOff} optics={FREETV_BUTTON_OPTICS} className="cinema-settings-plugin" onClick={managePlugins} aria-label="插件中心" data-tv-remote-confirm>
-        <Setting icon={<IPlugin size={19}/>} title="插件中心" description={updates ? `${updates} 个插件有更新` : undefined}><IChevR size={17}/></Setting>
+        <span className="cinema-settings-plugin-body" data-icon-trigger>
+          <IPlugin size={18} className="cinema-settings-plugin-icon" />
+          <span className="cinema-settings-plugin-copy">
+            <span className="cinema-settings-plugin-title">插件中心</span>
+            {updates > 0 && <span className="cinema-settings-plugin-meta">{updates} 个插件有更新</span>}
+          </span>
+          <IChevR size={16} className="cinema-settings-plugin-chevron" />
+        </span>
       </GlassButton>
     </header>
-    <div className="cinema-settings-scroll flex-1 min-h-0 scroll-y"><div className="refined-settings-grid">
-      <Notice error={error||app.error}/>
+    <div className="cinema-settings-scroll flex-1 min-h-0 scroll-y"><Notice error={error||app.error}/><div ref={gridRef} className="refined-settings-grid">
       <Section title="外观" className="settings-appearance"><Setting remoteConfirm icon={app.theme==="dark"?<IMoon size={16}/>:<ISun size={16}/>} title="深色外观" description="切换应用的深色与浅色外观"><Toggle label="深色外观" on={app.theme==="dark"} onChange={on=>app.setTheme(on?"dark":"light")}/></Setting>
         <Setting icon={<ISparkF size={16}/>} title="界面动效">
           <GlassNativeSelect className="settings-select" aria-label="界面动效" value={app.motionLevel} onChange={event => {
@@ -72,7 +120,6 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
             onChange={on=>void app.setRememberWindow(on).catch(e=>setError(pluginError(e)))}/>
         </Setting>}
       </Section>
-      <div className="refined-settings-column">
       <Section title="播放">
         <Setting icon={<IPlayF size={16}/>} title="首页自动播放"><Toggle label="首页自动播放" on={host.prefs.homeAutoPlay} onChange={homeAutoPlay=>host.setPrefs({homeAutoPlay})}/></Setting>
         <button type="button" className="settings-entry" onClick={event=>setPicker(event.detail>0?"pointer":"keyboard")} aria-haspopup="dialog"><Setting icon={<ISource size={16}/>} title="首页播放片源" description={host.prefs.homeMode==="all"?`全部片源 · ${available.length} 个`:host.prefs.homeMode==="single"?selected[0]?.meta.name||"尚未选择片源":`已选择 ${selected.length} 个片源`}><IChevR size={16}/></Setting></button>
@@ -109,7 +156,7 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
           </GlassNativeSelect>
         </Setting>
         <Setting icon={<ISource size={16}/>} title="默认搜索测试词" description="逗号分隔，依次回退。单插件可单独覆盖。">
-          <GlassInput className="settings-select" type="text" aria-label="默认搜索测试词" maxLength={200}
+          <GlassInput size="sm" className="settings-select settings-input w-[136px] max-w-full" type="text" aria-label="默认搜索测试词" maxLength={200}
             value={host.prefs.sourceCheckDefaultQuery}
             placeholder={DEFAULT_SOURCE_CHECK_QUERY}
             onValueChange={value => host.setPrefs({ sourceCheckDefaultQuery: value })}
@@ -122,7 +169,7 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
         <Setting icon={<IDownload size={16}/>} title="自动安装插件更新" description="在当前播放结束后安装更高版本"><Toggle label="自动安装插件更新" on={host.updates.policy.autoInstall} disabled={clearing} onChange={autoInstall=>void updatePolicy({autoInstall})}/></Setting>
         <Setting icon={<IEye size={16}/>} title="显示成人内容" description="控制来源中的成人内容展示"><Toggle label="显示成人内容" on={host.prefs.mature} onChange={mature=>host.setPrefs({mature})}/></Setting>
       </Section>
-      </div><div className="refined-settings-column"><Section title="本地数据"><Setting icon={<IHeart size={16}/>} title="本地片库" description={`${host.library.filter(e=>e.favorite).length} 部收藏 · ${host.library.filter(e=>e.lastProgress).length} 条观看记录`}/>
+      <Section title="本地数据"><Setting icon={<IHeart size={16}/>} title="本地片库" description={`${host.library.filter(e=>e.favorite).length} 部收藏 · ${host.library.filter(e=>e.lastProgress).length} 条观看记录`}/>
         <details className="hpp-resolver-preferences" aria-label="解析器站点偏好">
           <summary className="settings-entry">
             <Setting icon={<IHist size={16}/>} title="解析器站点偏好"><IChevR size={16} className="settings-disclosure-arrow"/></Setting>
@@ -145,13 +192,11 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
         <ProxySettings/>
         <Setting icon={<IShield size={16}/>} title="严格安全模式" description="用于插件与媒体请求。自建服务需要访问局域网时可关闭。"><Toggle label="严格安全模式" on={app.strictSecurity} disabled={!app.strictSecurityReady||app.securityPending} onChange={on=>void app.setStrictSecurity(on).catch(e=>setError(pluginError(e)))}/></Setting>
       </Section>
-      <div className="refined-settings-column">
-        <Section title="存储">
-          <CacheSettingsEntry/>
-        </Section>
-        <Section title="关于"><Setting icon={<IInfo size={16}/>} title={`FreeTV ${APP_VERSION}`} description="由用户自行导入内容源与解析器的插件视频播放器"/><AppUpdateSetting/></Section>
-      </div>
-    </div></div></div>
+      <Section title="存储">
+        <CacheSettingsEntry/>
+      </Section>
+      <Section title="关于"><Setting icon={<IInfo size={16}/>} title={`FreeTV ${APP_VERSION}`} description="由用户自行导入内容源与解析器的插件视频播放器"/><AppUpdateSetting/></Section>
+    </div></div>
     <SourcePicker opening={picker} plugins={available} close={()=>setPicker(null)} manage={managePlugins}/>
   </div>;
 }
@@ -201,4 +246,4 @@ function AppUpdateSetting() {
 }
 
 // Reused Settings row/section structure from 5f88442.
-function Section({title,children,className=""}:{title:string;children:ReactNode;className?:string}) {return <div className={`refined-settings-group ${className}`}><h2 className="text-[10.5px] font-semibold text-dim tracking-wide px-1 mt-4 mb-1.5">{title}</h2><Panel as="section" className="divide-y divide-(--surface-border)">{children}</Panel></div>;}
+function Section({title,children,className=""}:{title:string;children:ReactNode;className?:string}) {return <div className={`refined-settings-group ${className}`}><h2 className="text-[10.5px] font-semibold text-dim tracking-wide px-1 mb-1.5">{title}</h2><Panel as="section" className="divide-y divide-(--surface-border)">{children}</Panel></div>;}

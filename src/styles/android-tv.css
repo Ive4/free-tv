@@ -28,12 +28,15 @@
   outline-offset: -3px;
 }
 
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .refined-page .hg-search-bar input:focus {
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .refined-page .hg-search-bar input:focus,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page :is(.library-filter-input, .library-sync-input) input:focus {
   outline: none !important;
 }
 
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .refined-page .hg-search-bar:focus-within {
-  outline-width: 3px;
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .refined-page .hg-search-bar:focus-within,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page :is(.library-filter-input, .library-sync-input):focus-within {
+  outline: 3px solid var(--hg-control-focus, var(--hg-focus)) !important;
+  outline-offset: 2px;
 }
 
 [data-tv] input[data-tv-adjusting]:focus {
@@ -118,6 +121,7 @@
 
 [data-tv] .cinema-hero-controls .cinema-actions .cinema-play {
   width: auto;
+  height: var(--tv-control);
   aspect-ratio: auto;
   padding: 0 1em;
 }
@@ -167,6 +171,7 @@
 .hg-tv-player-panel :is(button, select) { min-height: var(--tv-control); }
 
 [data-tv] .refined-page .hpp-content { padding-inline: var(--tv-x); }
+[data-tv] .refined-page.cinema-settings > .cinema-settings-scroll { padding-inline: var(--tv-x); }
 [data-tv] .refined-page > header { padding-inline: var(--tv-x) !important; }
 [data-tv] .refined-page :is(.hpp-provider-tabs, .refined-search-scroll) { padding-inline: var(--tv-x); }
 [data-tv] .refined-page .refined-search-console { margin-inline: var(--tv-x); }
@@ -175,4 +180,25 @@
 [data-tv] .refined-page .refined-search-console > button {
   min-height: var(--tv-control);
   font-size: var(--tv-label);
+}
+
+[data-tv] .hpp-library-page .hpp-local-library {
+  grid-template-columns: repeat(auto-fill, minmax(clamp(168px, 24vh, 210px), 1fr));
+  gap: 24px 18px;
+}
+[data-tv] .hpp-library-page .library-sync-trigger,
+[data-tv] .hpp-library-page .library-header-action,
+[data-tv] .hpp-library-page .library-device-button,
+[data-tv] .hpp-library-page .library-sort-wrap,
+[data-tv] .hpp-library-page .library-refresh,
+[data-tv] .hpp-library-page .hpp-library-toolbar button {
+  min-height: var(--tv-control);
+}
+[data-tv] .hpp-library-page .library-refresh {
+  width: var(--tv-control);
+  height: var(--tv-control);
+}
+[data-tv] .hpp-library-page .library-card-menu > summary {
+  width: 36px;
+  height: 36px;
 }

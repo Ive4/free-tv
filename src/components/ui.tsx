@@ -3,7 +3,7 @@ import { clsx } from "clsx";
 import { GlassButton, type GlassButtonProps, type GlassButtonSize } from "./liquid-glass/glass-button";
 import { GlassCard } from "./liquid-glass/glass-card";
 import { GlassDialog, GlassDialogContent } from "./liquid-glass/glass-dialog";
-import { GlassLayer } from "./liquid-glass/glass-layer";
+import { GlassLayer, useGlassDisabled } from "./liquid-glass/glass-layer";
 import { GlassLens } from "./liquid-glass/glass-lens";
 import { drawTrack, scaleOptics } from "./liquid-glass/controls/glass/draw";
 import { PRESS, pressedLens, saturate, sliderOptics, stepSpring, type Spring } from "./liquid-glass/controls/glass/physics";
@@ -298,7 +298,7 @@ const SWITCH_PAD = (SWITCH_TRACK.h - SWITCH_KNOB.h) / 2;
 const SWITCH_MARGIN = { x: 60, top: 50, bottom: 130 };
 const SWITCH_HEIGHT = 26;
 const SWITCH_UNIT = SWITCH_HEIGHT / SWITCH_TRACK.h;
-const SWITCH_W = Math.round(SWITCH_TRACK.w * SWITCH_UNIT);
+const SWITCH_W = SWITCH_TRACK.w * SWITCH_UNIT;
 const SWITCH_H = SWITCH_HEIGHT;
 const SWITCH_TRAVEL = SWITCH_TRACK.w - SWITCH_KNOB.w - SWITCH_PAD * 2;
 const SWITCH_FLICK = { speed: 0.11, window: 80 };
@@ -380,7 +380,8 @@ function ToggleGlassCanvas({ on, accent, sim }: {
 
 export function Toggle({ on, onChange, label, disabled = false }: { on: boolean; onChange: (b: boolean) => void; label?: string; disabled?: boolean }) {
   const { glassEnabled, theme } = useGlassPreferences();
-  const showGlass = glassEnabled && hasWebGL2Glass();
+  const glassDisabled = useGlassDisabled();
+  const showGlass = glassEnabled && !glassDisabled && hasWebGL2Glass();
   const accent = theme === "dark" ? "#30d158" : "#34c759";
 
   const sim = useRef({

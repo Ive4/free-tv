@@ -44,7 +44,16 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   const appearanceRow = page.locator("[data-icon-trigger]").filter({ has: page.getByText("深色外观", { exact: true }) });
   const appearanceIcon = appearanceRow.locator(".hg-icon");
   assert.equal(await appearanceIcon.getAttribute("data-icon"), "Moon01Icon");
-  assert.equal(await page.locator(".settings-appearance > section").evaluate(panel => getComputedStyle(panel).gridTemplateColumns.split(" ").length), 3);
+  const settingsLayout = await page.locator(".refined-settings-grid").evaluate(grid => {
+    const style = getComputedStyle(grid);
+    const groups = Array.from(grid.querySelectorAll(":scope > .refined-settings-group"));
+    return {
+      columns: style.gridTemplateColumns.split(/\s+/).filter(Boolean).length,
+      masonry: grid.getAttribute("data-masonry"),
+      spanned: groups.length > 0 && groups.every(el => el.style.gridRowEnd.startsWith("span ")),
+    };
+  });
+  assert.deepEqual(settingsLayout, { columns: 3, masonry: "true", spanned: true });
   await appearanceRow.getByText("深色外观", { exact: true }).hover();
   assert(await iconFrames(appearanceIcon) > 1, "Settings icons animate when their row is hovered");
   const motionLevel = page.getByRole("combobox", { name: "界面动效", exact: true });

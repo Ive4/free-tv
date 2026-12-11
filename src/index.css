@@ -166,7 +166,7 @@ html.theme-light [data-theme="dark"] {
   --color-on-danger: var(--p-on-danger);
 }
 
-html, body, #root { height: 100%; overflow: hidden; overscroll-behavior: none; }
+html, body, #root { height: 100%; overflow: hidden; overflow: clip; overscroll-behavior: none; }
 body {
   margin: 0;
   background: var(--p-canvas);
@@ -280,12 +280,22 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 }
 .win-caption-tool:hover { background: var(--p-hover); color: var(--p-on); }
 .win-caption-buttons { display: flex; align-items: center; margin-left: 4px; }
-.win-caption-buttons button {
+.win-caption-buttons[data-glass-host] { gap: 2px; }
+.win-caption-buttons:not([data-glass-host]) button {
   width: 44px; height: 30px; border: 0; background: transparent; box-shadow: none; color: var(--p-mut);
   display: inline-flex; align-items: center; justify-content: center; border-radius: 0;
 }
-.win-caption-buttons button:hover { background: var(--hg-button-glass); color: var(--p-on); }
-.win-caption-buttons .win-close:hover { background: #c42b1c; color: #fff; }
+.win-caption-buttons:not([data-glass-host]) button:hover { background: var(--hg-button-glass); color: var(--p-on); }
+.win-caption-buttons:not([data-glass-host]) .win-close:hover { background: #c42b1c; color: #fff; }
+.win-caption-buttons[data-glass-host] button {
+  width: 34px; height: 28px; border: 0; background: transparent; box-shadow: none; color: var(--p-mut);
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 999px;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.win-caption-buttons[data-glass-host] button:not(.win-close):hover { background: rgba(255, 255, 255, .14); color: var(--p-on); }
+.theme-light .win-caption-buttons[data-glass-host] button:not(.win-close):hover { background: rgba(0, 0, 0, .08); color: var(--p-on); }
+.win-caption-buttons[data-glass-host] button.win-close:hover { background: rgba(229, 57, 53, .88); color: #fff; }
+.win-caption-buttons[data-glass-host] button.win-close:active { background: #c42b1c; color: #fff; }
 
 .win-sidebar { width: 236px; flex: none; background: var(--p-bg); display: flex; flex-direction: column; }
 .win-sidebar.is-compact { width: 72px; }

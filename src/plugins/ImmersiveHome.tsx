@@ -55,7 +55,7 @@ export default function ImmersiveHome(props: { open: OpenMedia; manage: () => vo
     <div className="cinema-home-stage">
       {paused ? <div className="cinema-home-empty">{pluginList.kind !== "ready" ? <PluginListFeedback state={pluginList} retry={reload} media/> : <>
         <h1>{hasSelection?"首页播放已暂停":available.length?"选择首页片源":"添加片源后开始观看"}</h1>
-        {hasSelection && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!text-white" aria-label="开始首页播放" title="开始首页播放" onClick={() => setStarted(true)}><IPlayF size={22}/></GlassButton>}
+        {hasSelection && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="cinema-home-play !text-white" aria-label="开始首页播放" title="开始首页播放" onClick={() => setStarted(true)}><IPlayF size={22}/></GlassButton>}
         <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!text-white" onClick={available.length ? choose : props.manage}>{available.length ? "选择片源" : "添加片源"}</GlassButton>
       </>}</div> : <HomePlayback {...props} settings={choose}/>}
     </div>

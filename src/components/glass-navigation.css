@@ -27,10 +27,10 @@
   right: 8px;
   top: 8px;
   border-radius: 999px;
-  overflow: hidden;
 }
 
 .hg-titlebar > .win-caption-buttons:not([data-glass-host]) {
+  overflow: hidden;
   border: 1px solid var(--surface-border);
   background: var(--hg-quiet-button-glass);
   box-shadow: var(--hg-quiet-button-rim);
@@ -46,7 +46,17 @@
   backdrop-filter: var(--hg-button-blur);
 }
 .hg-titlebar-overlay > .win-caption-buttons button,
-.hg-watch-window-actions button { color: white; }
+.hg-watch-window-actions button { color: rgba(255, 255, 255, .92); }
+.win-root .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button:not(.win-close):hover,
+.win-root .hg-watch-window-actions[data-glass-host] button:not(.win-close):hover {
+  background: rgba(255, 255, 255, .18);
+  color: #fff;
+}
+.win-root .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button.win-close:hover,
+.win-root .hg-watch-window-actions[data-glass-host] button.win-close:hover {
+  background: rgba(229, 57, 53, .9);
+  color: #fff;
+}
 
 .hg-main-nav {
   --nav-ink: var(--p-on);

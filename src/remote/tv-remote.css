@@ -100,33 +100,6 @@
   margin-bottom: 1rem;
 }
 
-.tv-remote-switch-track {
-  width: 46px;
-  height: 26px;
-  flex: none;
-  padding: 3px;
-  border-radius: 999px;
-  background: var(--p-s4);
-}
-
-.tv-remote-switch-track::before {
-  content: "";
-  display: block;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--p-mut);
-}
-
-.tv-remote-switch[aria-checked="true"] .tv-remote-switch-track {
-  background: var(--p-primary);
-}
-
-.tv-remote-switch[aria-checked="true"] .tv-remote-switch-track::before {
-  transform: translateX(20px);
-  background: white;
-}
-
 .tv-remote-devices {
   grid-area: devices;
   max-height: min(25rem, 45vh);

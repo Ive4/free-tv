@@ -185,30 +185,6 @@
   justify-items: center;
   align-self: center;
 }
-.hg-smart-remote-page .hg-smart-control > button[aria-pressed] {
-  width: 3rem;
-  height: 2.75rem;
-  padding: 0;
-  border-radius: var(--r-md);
-  background: transparent;
-}
-.hg-smart-control > button::before {
-  position: absolute;
-  inset: .5625rem 0;
-  border: 1px solid var(--p-dim);
-  border-radius: 1rem;
-  background: var(--p-s3);
-  content: "";
-}
-.hg-smart-control > button[aria-pressed="true"]::before {
-  border-color: var(--p-primary);
-  background: var(--p-primary);
-}
-.hg-smart-control > button > span {
-  top: .75rem;
-  left: .25rem;
-}
-.hg-smart-control > button[aria-pressed="true"] > span { left: 1.5rem; }
 .hg-smart-voice-detail {
   display: grid;
   gap: .375rem;

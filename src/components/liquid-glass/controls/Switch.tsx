@@ -6,6 +6,7 @@
 import { Switch as SwitchControl } from '@ui-sdk/react/switch'
 import { useId, useRef, type PointerEvent } from 'react'
 
+import { getGlassEngine } from '../engine'
 import { useGlassDisabled } from '../glass-layer'
 import { drawTrack, scaleOptics } from './glass/draw'
 import { PRESS, pressedLens, saturate, sliderOptics, stepSpring, type Spring } from './glass/physics'
@@ -65,7 +66,7 @@ export function Switch({
 }: SwitchProps) {
   const generatedId = useId()
   const id = idProp ?? generatedId
-  const glassDisabled = useGlassDisabled()
+  const glassDisabled = useGlassDisabled() || !getGlassEngine()
   const [on, setOn] = useSyncedState(checked, onChange)
   const unit = heights[size] / TRACK.h
   const w = TRACK.w * unit
@@ -186,7 +187,7 @@ export function Switch({
       onPointerMove={glassDisabled ? undefined : onPointerMove}
       onPointerUp={glassDisabled ? undefined : onPointerUp}
       onPointerCancel={glassDisabled ? undefined : onPointerUp}
-      className={`relative shrink-0 cursor-pointer touch-none rounded-full disabled:cursor-not-allowed disabled:opacity-40 ${glassDisabled ? 'transition-colors duration-200 border border-black/15 dark:border-white/20' : ''} ${focusRing} ${className}`}
+      className={`relative shrink-0 cursor-pointer touch-none overflow-visible rounded-full disabled:cursor-not-allowed disabled:opacity-40 ${glassDisabled ? 'transition-colors duration-200 border border-black/15 dark:border-white/20' : 'bg-transparent'} ${focusRing} ${className}`}
       style={{
         width: w,
         height: h,
@@ -200,7 +201,7 @@ export function Switch({
           style={{
             width: Math.max(12, h - 4),
             height: Math.max(12, h - 4),
-            left: on ? Math.max(2, w - (h - 2)) : 2,
+            left: on ? Math.max(1, w - h + 1) : 1,
           }}
         />
       ) : (

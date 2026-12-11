@@ -12,24 +12,81 @@
   padding: 0 var(--management-gutter) 40px;
   scroll-padding-block: 12px;
 }
-.cinema-settings .refined-settings-grid { gap: clamp(14px, 2vw, 24px); }
+.cinema-settings > .cinema-settings-scroll > .hpp-error {
+  margin: 0 0 16px;
+}
+.refined-page.cinema-settings .refined-settings-grid {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+}
 .cinema-settings .cinema-settings-plugin {
   position: relative;
   isolation: isolate;
   width: auto;
   height: auto;
   min-height: 44px;
+  padding: 6px 14px 6px 16px;
+  border-radius: 999px;
   text-align: start;
+}
+.cinema-settings .cinema-settings-plugin:not([data-glass-ready]) {
+  border: 1px solid var(--surface-border);
+  background: var(--hg-quiet-button-glass);
+  box-shadow: var(--hg-quiet-button-rim);
+}
+.cinema-settings .cinema-settings-plugin:hover:not([data-glass-ready]) {
+  background: var(--hg-button-glass);
+}
+.cinema-settings .cinema-settings-plugin[data-glass-ready] {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
 }
 .cinema-settings .cinema-settings-plugin > :not(canvas) {
   position: relative;
   z-index: 1;
 }
-.cinema-settings .cinema-settings-plugin [data-icon-trigger] { gap: 8px; padding: 5px 10px; }
-.cinema-settings .cinema-settings-plugin:hover { background: var(--hg-button-glass); }
-.cinema-settings .cinema-settings-plugin .text-on { font-size: 15px; font-weight: 650; }
+.cinema-settings .cinema-settings-plugin-body {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.cinema-settings .cinema-settings-plugin-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--p-on);
+  opacity: .92;
+}
+.cinema-settings .cinema-settings-plugin-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.2;
+}
+.cinema-settings .cinema-settings-plugin-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--p-on);
+}
+.cinema-settings .cinema-settings-plugin-meta {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--p-mut);
+  margin-top: 1px;
+}
+.cinema-settings .cinema-settings-plugin-chevron {
+  flex: none;
+  color: var(--p-mut);
+  margin-inline-start: 2px;
+}
+.cinema-settings .refined-settings-group {
+  margin: 0;
+  min-width: 0;
+}
 .cinema-settings .refined-settings-group > h2 {
-  margin-inline: 8px;
+  margin: 0 8px 8px;
   font-size: 14px;
   color: var(--p-mut);
 }
@@ -41,35 +98,35 @@
   .cinema-settings .settings-entry:hover { background: var(--p-hover); }
 }
 .cinema-settings .settings-action { font-size: 13px; white-space: nowrap; }
-.cinema-settings .settings-select { min-height: 36px; max-width: 100%; }
-.cinema-settings .settings-appearance { grid-column: 1 / -1; }
-.cinema-settings .settings-appearance > section {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0 12px;
-}
-.cinema-settings .settings-appearance [data-icon-trigger] {
-  min-width: 0;
-  min-height: 60px;
-  padding: 10px;
-  gap: 8px;
-  border-width: 0;
-}
-@media (max-width: 900px) {
-  .cinema-settings .settings-appearance > section { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
+.cinema-settings .settings-select { min-height: 36px; max-width: min(100%, 156px); }
+.cinema-settings .settings-input { width: 136px; min-width: 96px; }
 @media (max-width: 600px) {
   .refined-page.cinema-settings { --management-gutter: 16px; }
   .cinema-settings > .cinema-settings-scroll { padding-bottom: 28px; }
-  .cinema-settings .settings-appearance > section { grid-template-columns: minmax(0, 1fr); }
 }
-@media (min-width: 1440px) {
-  .cinema-settings:not(.refined-mobile) .refined-settings-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .cinema-settings:not(.refined-mobile) .refined-settings-grid > .refined-settings-column { display: contents; }
-  .cinema-settings:not(.refined-mobile) .settings-appearance { grid-column: auto; }
-  .cinema-settings:not(.refined-mobile) .settings-appearance > section { grid-template-columns: minmax(0, 1fr); }
-  .cinema-settings:not(.refined-mobile) .settings-appearance [data-icon-trigger] + [data-icon-trigger] {
-    border-top: 1px solid var(--surface-border);
+@media (min-width: 700px) {
+  .refined-page.cinema-settings .refined-settings-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: clamp(14px, 2vw, 24px);
+  }
+  .refined-page.cinema-settings .refined-settings-grid[data-masonry="true"] {
+    grid-auto-rows: 4px;
+    grid-auto-flow: dense;
+    row-gap: 0;
+    column-gap: clamp(14px, 2vw, 24px);
+  }
+}
+@media (min-width: 900px) {
+  [data-tv] .refined-page.cinema-settings .refined-settings-grid,
+  [data-desktop-tv] .refined-page.cinema-settings .refined-settings-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1080px) {
+  .refined-page.cinema-settings .refined-settings-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 .hpp-plugins-page.cinema-management .cinema-management-header { flex-wrap: wrap; }
@@ -212,22 +269,8 @@
 
 .hpp-plugins-page.cinema-management .plugin-enable-switch {
   flex: none;
-  margin: 0;
+  margin: 0 8px 0 4px;
 }
-.hpp-plugins-page.cinema-management .plugin-enable-switch::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  pointer-events: none;
-  z-index: -1;
-  border-radius: 999px;
-  background: var(--p-s3);
-}
-.hpp-plugins-page.cinema-management .plugin-enable-switch[aria-checked=true]::before {
-  background: var(--p-success);
-}
-.hpp-plugins-page.cinema-management .plugin-enable-switch::after { content: none; }
 .hpp-plugins-page.cinema-management .plugin-reorder-handle { height: 44px; }
 .hpp-plugins-page.cinema-management .plugin-source-status {
   color: var(--p-mut);
@@ -236,12 +279,7 @@
 .hpp-plugins-page.cinema-management .plugin-source-status.failed,
 .hpp-plugins-page.cinema-management .plugin-source-status.incompatible { color: var(--p-danger); }
 
-.cinema-settings .cinema-settings-plugin {
-  border: 1px solid var(--surface-border);
-  border-radius: var(--r-lg);
-  background: var(--hg-quiet-button-glass);
-  box-shadow: var(--hg-quiet-button-rim);
-}
+
 
 .hpp-plugins-page.cinema-management :is(
   .plugin-overview,.source-check-detail,.source-detail-progress,
@@ -353,9 +391,6 @@
 .refined-mobile.hpp-plugins-page.cinema-management .plugin-config-sync { padding: 14px; }
 
 @media (min-width: 800px) {
-  .refined-mobile.cinema-settings .refined-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .refined-mobile.cinema-settings .settings-appearance { margin-bottom: 0; }
-  .refined-mobile.cinema-settings .refined-settings-column + .refined-settings-column { margin-top: 0; }
   .refined-mobile.hpp-plugins-page.cinema-management .plugin-distribution-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -66,6 +66,8 @@
 #root .win-root button.hg-toggle {
   width: 46px;
   height: 26px;
+  padding: 0;
+  border: 0;
   border-radius: 999px;
   background: var(--p-s3);
   box-shadow: inset 0 0 0 1px var(--p-dim);
@@ -81,10 +83,28 @@
   box-shadow: inset 0 0 0 1px var(--p-toggle-on);
 }
 
+html.theme-light #root .win-root button.hg-toggle:not([aria-pressed="true"]):not(.hg-glass-switch) {
+  background: #c7c7cc;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08);
+}
+
 #root .win-root button.hg-toggle.hg-glass-switch,
-#root .win-root button.hg-toggle.hg-glass-switch[aria-pressed="true"] {
+#root .win-root button.hg-toggle.hg-glass-switch:hover,
+#root .win-root button.hg-toggle.hg-glass-switch[aria-pressed="true"],
+#root .win-root button.hg-toggle.hg-glass-switch[aria-pressed="true"]:hover {
   overflow: visible;
   background: transparent;
+  box-shadow: none;
+}
+
+#root .win-root button[role="switch"] {
+  padding: 0;
+  border-radius: 999px;
+  box-shadow: none;
+  overflow: visible;
+}
+
+#root .win-root button[role="switch"]:hover {
   box-shadow: none;
 }
 

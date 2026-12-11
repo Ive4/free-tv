@@ -1,7 +1,8 @@
 import { useEffect, useId, useState } from "react";
-import { Button } from "../components/ui";
-import { GlassAccordion, GlassAccordionContent, GlassAccordionItem, GlassAccordionTrigger } from "../components/liquid-glass/glass-accordion";
+import { Button, Panel } from "../components/ui";
 import { GlassInput } from "../components/liquid-glass/glass-input";
+import { FREETV_INPUT_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
+import { IChevronDown, IRefresh } from "../icons";
 import { pluginCommand, pluginError } from "./client";
 
 export const librarySyncEvent = "hpp.library.sync.result";
@@ -24,13 +25,16 @@ export function syncLibrary(automatic: boolean) {
   return pending;
 }
 
-export default function LibrarySyncControls({ active }: { active: boolean }) {
+export function useLibrarySync(active: boolean) {
   const passwordId = useId();
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
   const [config, setConfig] = useState<SyncConfig>();
   const [password, setPassword] = useState("");
   const [lastSuccessAt, setLastSuccessAt] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
   useEffect(() => {
     if (!active) return;
     let live = true;
@@ -69,6 +73,7 @@ export default function LibrarySyncControls({ active }: { active: boolean }) {
       setBusy(false);
     }
   }
+
   async function synchronize() {
     setError("");
     setBusy(true);
@@ -76,21 +81,84 @@ export default function LibrarySyncControls({ active }: { active: boolean }) {
     setBusy(false);
   }
 
-  return <GlassAccordion variant="tiles">
-    <GlassAccordionItem value="webdav-library-sync">
-      <GlassAccordionTrigger>WebDAV 片库同步</GlassAccordionTrigger>
-      <GlassAccordionContent>
-        {config?.enabled ? <div className="hpp-header-tools">
-          <Button size="sm" disabled={busy} onClick={() => void synchronize()}>{busy ? "正在同步…" : "立即同步"}</Button>
-          <Button size="sm" disabled={busy} onClick={() => void configure(false)}>停用同步</Button>
-        </div> : config?.configured ? <form className="flex flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); void configure(true); }}>
-          <label htmlFor={passwordId}>片库同步密码</label>
-          <GlassInput id={passwordId} type="password" autoComplete="off" value={password} onValueChange={setPassword}/>
-          <Button variant="primary" size="sm" type="submit" disabled={busy || !password}>启用同步</Button>
-        </form> : config ? <p>请先在插件配置同步中保存 WebDAV 连接。</p> : null}
-        {config?.enabled && <p role="status">{lastSuccessAt ? "上次成功 " + new Date(lastSuccessAt).toLocaleString() : "等待首次同步"}</p>}
-        {error && <p role="alert">{error}</p>}
-      </GlassAccordionContent>
-    </GlassAccordionItem>
-  </GlassAccordion>;
+  return {
+    passwordId,
+    panelId,
+    open,
+    setOpen,
+    config,
+    password,
+    setPassword,
+    lastSuccessAt,
+    error,
+    busy,
+    configure,
+    synchronize,
+  };
+}
+
+export type LibrarySyncState = ReturnType<typeof useLibrarySync>;
+
+export function LibrarySyncTrigger({ sync }: { sync: LibrarySyncState }) {
+  const state = sync.error ? "error" : sync.config?.enabled ? "on" : "idle";
+  return (
+    <Button
+      className="library-sync-trigger"
+      aria-expanded={sync.open}
+      aria-controls={sync.panelId}
+      onClick={() => sync.setOpen(v => !v)}
+    >
+      <span className="library-sync-dot" data-state={state} aria-hidden="true" />
+      <span>WebDAV 片库同步</span>
+      <IChevronDown size={14} className="library-sync-chevron" />
+    </Button>
+  );
+}
+
+export function LibrarySyncPanel({ sync }: { sync: LibrarySyncState }) {
+  const { theme } = useGlassPreferences();
+  if (!sync.open) return null;
+  const state = sync.error ? "error" : sync.config?.enabled ? "on" : "idle";
+
+  return (
+    <Panel as="section" id={sync.panelId} className="library-sync-panel" aria-label="WebDAV 片库同步">
+      {sync.config?.enabled ? (
+        <div className="library-sync-row">
+          <p className="library-sync-status" role="status">
+            <span className="library-sync-dot" data-state={state} aria-hidden="true" />
+            <span>{sync.lastSuccessAt ? "上次成功 " + new Date(sync.lastSuccessAt).toLocaleString() : "等待首次同步"}</span>
+          </p>
+          <div className="library-sync-actions">
+            <Button variant="primary" size="sm" disabled={sync.busy} onClick={() => void sync.synchronize()}>
+              <IRefresh size={14} />{sync.busy ? "正在同步…" : "立即同步"}
+            </Button>
+            <Button size="sm" disabled={sync.busy} onClick={() => void sync.configure(false)}>停用同步</Button>
+          </div>
+        </div>
+      ) : sync.config?.configured ? (
+        <form className="library-sync-form" onSubmit={event => { event.preventDefault(); void sync.configure(true); }}>
+          <label htmlFor={sync.passwordId}>片库同步密码</label>
+          <GlassInput
+            size="sm"
+            data-theme={theme}
+            className="library-sync-input max-w-full"
+            id={sync.passwordId}
+            type="password"
+            autoComplete="off"
+            clearLabel="清空密码"
+            placeholder="输入备份密码…"
+            value={sync.password}
+            onValueChange={sync.setPassword}
+            blur={6}
+            tint={theme === "dark" ? 0.62 : 0.82}
+            optics={FREETV_INPUT_OPTICS}
+          />
+          <Button variant="primary" size="sm" type="submit" disabled={sync.busy || !sync.password}>启用同步</Button>
+        </form>
+      ) : sync.config ? (
+        <p className="library-sync-hint">请先在插件配置同步中保存 WebDAV 连接。</p>
+      ) : null}
+      {sync.error && <p className="library-sync-error" role="alert">{sync.error}</p>}
+    </Panel>
+  );
 }
