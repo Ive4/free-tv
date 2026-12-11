@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { Button } from "../components/ui";
+import { GlassButton } from "../components/liquid-glass/glass-button";
+import { FREETV_MEDIA_OPTICS } from "../components/liquidGlassSupport";
 import type { MediaDetail } from "./protocol";
 import { onPluginAuthFailure, onPluginAuthSuccess, pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
@@ -29,10 +32,10 @@ export default function MediaInteractions({ plugin, detail, kind = "media", comp
   };
   if (!methods.some(m => ["interact.like", "interact.favorite"].includes(m)) && !(detail.author && methods.includes("interact.follow"))) return null;
   const target = kind === "article" ? { kind, articleId: detail.id } : { kind, mediaId: detail.id };
-  if (compact) return methods.includes("interact.like") ? <><button aria-label={liked ? "取消云端点赞" : "云端点赞"} disabled={busy} aria-pressed={!!liked} onClick={()=>void act("interact.like",{target,on:!liked},()=>setLiked(!liked))}>{liked?<IHeartF size={30} className="text-neon"/>:<IHeart size={30}/>}<span>点赞</span></button>{error&&<span role="alert" className="text-xs max-w-24">{error}</span>}</> : null;
+  if (compact) return methods.includes("interact.like") ? <><GlassButton material="clear" size="sm" optics={FREETV_MEDIA_OPTICS} className="!text-white" aria-label={liked ? "取消云端点赞" : "云端点赞"} disabled={busy} aria-pressed={!!liked} onClick={()=>void act("interact.like",{target,on:!liked},()=>setLiked(!liked))}>{liked?<IHeartF size={30} className="text-neon"/>:<IHeart size={30}/>}<span>点赞</span></GlassButton>{error&&<span role="alert" className="text-xs max-w-24">{error}</span>}</> : null;
   return <section aria-label="云端互动" className="hpp-interactions"><p className="hpp-muted">云端互动 · {plugin.meta.name}</p><Notice error={error}/><div className="hpp-source-tabs">
-    {methods.includes("interact.like") && <button disabled={busy} aria-pressed={!!liked} onClick={() => void act("interact.like", { target, on: !liked }, () => setLiked(!liked))}>{liked ? "取消云端点赞" : "云端点赞"}</button>}
-    {methods.includes("interact.favorite") && <button disabled={busy} aria-pressed={!!favorite} onClick={() => void act("interact.favorite", { target, on: !favorite }, () => setFavorite(!favorite))}>{favorite ? "取消云端收藏" : "云端收藏"}</button>}
-    {detail.author && methods.includes("interact.follow") && <button disabled={busy} aria-pressed={followed} onClick={() => void act("interact.follow", { authorId: detail.author!.id, on: !followed }, () => setFollowed(!followed))}>{followed ? "取消关注作者" : "关注作者"} · {detail.author.name}</button>}
+    {methods.includes("interact.like") && <Button size="sm" disabled={busy} aria-pressed={!!liked} onClick={() => void act("interact.like", { target, on: !liked }, () => setLiked(!liked))}>{liked ? "取消云端点赞" : "云端点赞"}</Button>}
+    {methods.includes("interact.favorite") && <Button size="sm" disabled={busy} aria-pressed={!!favorite} onClick={() => void act("interact.favorite", { target, on: !favorite }, () => setFavorite(!favorite))}>{favorite ? "取消云端收藏" : "云端收藏"}</Button>}
+    {detail.author && methods.includes("interact.follow") && <Button size="sm" disabled={busy} aria-pressed={followed} onClick={() => void act("interact.follow", { authorId: detail.author!.id, on: !followed }, () => setFollowed(!followed))}>{followed ? "取消关注作者" : "关注作者"} · {detail.author.name}</Button>}
   </div></section>;
 }

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Button } from "../components/ui";
 import { pluginCommand, pluginError, type PlaybackDiagnosis } from "./client";
 
 const stages = { plugin: "插件", resolve: "解析", media: "媒体读取", player: "播放器" };
@@ -38,13 +39,13 @@ export function PlaybackDiagnosisView({ diagnosis, requestId, session }: {
     }
   };
   return <div className="hpp-diagnosis">
-    <button type="button" aria-expanded={visible} onClick={() => void toggle()}>{visible ? "收起诊断" : "查看诊断"}</button>
+    <Button size="sm" aria-expanded={visible} onClick={() => void toggle()}>{visible ? "收起诊断" : "查看诊断"}</Button>
     {visible && (report ? <><ul className="source-check-evidence" aria-label="播放诊断">
       {report.steps.map(step => <li key={step.stage}>
         <strong>{stages[step.stage]} · {statuses[step.status]}</strong>
         {step.status !== "notRun" && <span>{step.message}</span>}
       </li>)}
-    </ul><button type="button" disabled={saving} onClick={() => void save()}>导出诊断</button>
+    </ul><Button size="sm" disabled={saving} onClick={() => void save()}>导出诊断</Button>
     {feedback && <p role="status">{feedback}</p>}</> : <p role="status">{lookup === undefined ? "正在读取诊断…" : "暂无本次诊断记录"}</p>)}
   </div>;
 }

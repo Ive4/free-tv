@@ -10,7 +10,11 @@
     <title>FreeTV</title>
     <script>
       try {
-        if (JSON.parse(localStorage.getItem("hpp.theme") || '"dark"') === "light") document.documentElement.classList.add("theme-light");
+        var t = JSON.parse(localStorage.getItem("hpp.theme") || '"dark"') === "light" ? "light" : "dark";
+        document.documentElement.classList.toggle("theme-light", t === "light");
+        document.documentElement.classList.toggle("dark", t === "dark");
+        document.documentElement.dataset.theme = t;
+        document.documentElement.style.colorScheme = t;
       } catch (e) {}
     </script>
     <style>html,body{background:#1a1a1a}html.theme-light,html.theme-light body{background:#f3f3f3}</style>

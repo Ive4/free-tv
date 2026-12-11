@@ -7,17 +7,17 @@
 .legacy-panel-heading nav{display:flex;gap:8px;flex:1}
 .legacy-panel-heading button{font-size:12px;padding:7px 4px;background:none}
 .legacy-panel-heading button[aria-pressed=true]{color:var(--p-primary);font-weight:700}
-.legacy-panel-heading>button{width:28px;height:28px;border-radius:50%;background:var(--hg-quiet-button-glass);display:grid;place-items:center}
+.legacy-panel-heading>button:not([data-glass-host]){width:28px;height:28px;border-radius:50%;background:var(--hg-quiet-button-glass);display:grid;place-items:center}
 .legacy-panel-body{flex:1;min-height:0;overflow:auto;padding:16px;color:var(--p-on);font-size:12px}
 .legacy-panel-body p{line-height:1.7;white-space:pre-wrap}
 .legacy-panel-body h3{font-size:12px;color:var(--p-mut);margin:18px 0 10px}
-.legacy-panel-body button{cursor:pointer;border-radius:4px;padding:7px 10px;background:var(--hg-quiet-button-glass);font-size:12px}
+.legacy-panel-body button:not([data-glass-host]):not([data-slot="accordion-trigger"]):not([data-slot="toolbar-button"]){cursor:pointer;border-radius:4px;padding:7px 10px;background:var(--hg-quiet-button-glass);font-size:12px}
 .legacy-panel-body button:disabled{opacity:.4}
 .legacy-panel-body .hpp-episodes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0}
-.legacy-panel-body .hpp-episodes button{min-height:40px;padding:6px 3px}
-.legacy-panel-body button.selected{background:var(--hg-button-glass);color:var(--p-on);box-shadow:var(--hg-button-rim)}
+.legacy-panel-body .hpp-episodes button:not([data-glass-host]){min-height:40px;padding:6px 3px}
+.legacy-panel-body button.selected:not([data-glass-host]){background:var(--hg-button-glass);color:var(--p-on);box-shadow:var(--hg-button-rim)}
 .legacy-panel-body .hpp-playlists{display:flex;flex-wrap:wrap;gap:6px}
-.legacy-panel-body select{max-width:100%;background:var(--p-s3);padding:8px;color:var(--p-on);border-radius:5px}
+.legacy-panel-body select:not(.hg-glass-native-select-control){max-width:100%;background:var(--p-s3);padding:8px;color:var(--p-on);border-radius:5px}
 .legacy-panel-body .hpp-playback-options,.legacy-panel-body .hpp-playback-options>div{display:flex;flex-direction:column;gap:12px;align-items:stretch}
 .legacy-panel-body .hpp-playback-options label{display:flex;flex-direction:column;gap:5px}
 .legacy-detail-summary{display:flex;gap:14px;margin-bottom:20px}

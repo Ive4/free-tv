@@ -305,13 +305,15 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
     ink: getComputedStyle(nav).color,
     tint: getComputedStyle(nav).backgroundColor,
     selection: getComputedStyle(nav.querySelector("[aria-current=page]")).color,
+    glassReady: !!nav.querySelector(":scope > .hg-nav-backdrop[data-glass-ready] canvas"),
   }));
   assert.equal(lightNavigation.ink, "rgb(26, 26, 26)");
   assert.equal(lightNavigation.selection, "rgb(255, 255, 255)");
-  assert.equal(lightNavigation.tint, "rgba(245, 245, 245, 0.72)");
+  assert(lightNavigation.glassReady || lightNavigation.tint === "rgba(245, 245, 245, 0.72)");
   await navigationMedia.send("Emulation.setEmulatedMedia", { features: [
     { name: "prefers-reduced-transparency", value: "reduce" },
   ] });
+  assert.equal(await rail.evaluate(nav => nav.querySelector(":scope > .hg-nav-backdrop[data-glass-ready]") === null), true);
   assert.equal(await rail.evaluate(nav => getComputedStyle(nav).backgroundColor), "rgb(232, 232, 232)");
   await navigationMedia.detach();
   await rail.getByRole("button",{name:"首页",exact:true}).click();

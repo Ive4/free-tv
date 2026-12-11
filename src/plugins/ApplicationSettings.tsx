@@ -3,7 +3,7 @@ import { CacheSettingsEntry } from "./CacheSettings";
 import { playbackSources, SourcePicker, type SourcePickerOpening } from "./ImmersiveHome";
 import { IPlugin, IBack, IChevR, IGrid, IHome, IMoon, ISun, IVolMute, IPlayF, IRefresh, IHeart, IHist, IInfo, ISparkF, ITelevision, ISquare, ISource, INext, IShuffle, ILayers, ITimer, IDownload, IEye, IShield } from "../icons";
 import type { ReactNode } from "react";
-import { Button, IconButton, Panel, Toggle } from "../components/ui";
+import { Button, GlassNativeSelect, IconButton, Panel, Toggle } from "../components/ui";
 import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { checkAppUpdate, type AppRelease } from "../appUpdates";
@@ -17,6 +17,9 @@ import { usePluginRequests } from "./usePluginRequests";
 import { pendingUpdates, type UpdatePolicy } from "./updateClient";
 import { DEFAULT_SOURCE_CHECK_QUERY, MAX_SOURCE_CHECK_CONCURRENCY, MAX_SOURCE_CHECK_TIMEOUT, SOURCE_CHECK_AUTO_DAYS_OPTIONS } from "./useSourceChecks";
 import { Setting } from "./Setting";
+import { GlassButton } from "../components/liquid-glass/glass-button";
+import { GlassInput } from "../components/liquid-glass/glass-input";
+import { FREETV_BUTTON_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 import "./cinema-management.css";
 export default function ApplicationSettings({ onBack, managePlugins, setDesktopTvMode, changingTvMode }: {
   onBack: () => void;
@@ -24,6 +27,7 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
   setDesktopTvMode: (on: boolean) => Promise<void>;
   changingTvMode: boolean;
 }) {
+  const { motionOff, theme } = useGlassPreferences();
   const app = useStore(), host = useHost(), [error, setError] = useState("");
   const [picker, setPicker] = useState<SourcePickerOpening>(null);
   const available = playbackSources(host.discoverySources), selected = available.filter(p => host.prefs.homeIds.includes(p.meta.id));
@@ -46,23 +50,23 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
     <header className="cinema-management-header">
       <IconButton onClick={onBack} aria-label="返回" className="pressable"><IBack size={20}/></IconButton>
       <h1>设置</h1>
-      <button type="button" className="cinema-settings-plugin" onClick={managePlugins} aria-label="插件中心" data-tv-remote-confirm>
+      <GlassButton material="clear" blur={6} tint={theme === "dark" ? 0.16 : 0.56} swell={!motionOff} optics={FREETV_BUTTON_OPTICS} className="cinema-settings-plugin" onClick={managePlugins} aria-label="插件中心" data-tv-remote-confirm>
         <Setting icon={<IPlugin size={19}/>} title="插件中心" description={updates ? `${updates} 个插件有更新` : undefined}><IChevR size={17}/></Setting>
-      </button>
+      </GlassButton>
     </header>
     <div className="cinema-settings-scroll flex-1 min-h-0 scroll-y"><div className="refined-settings-grid">
       <Notice error={error||app.error}/>
       <Section title="外观" className="settings-appearance"><Setting remoteConfirm icon={app.theme==="dark"?<IMoon size={16}/>:<ISun size={16}/>} title="深色外观" description="切换应用的深色与浅色外观"><Toggle label="深色外观" on={app.theme==="dark"} onChange={on=>app.setTheme(on?"dark":"light")}/></Setting>
         <Setting icon={<ISparkF size={16}/>} title="界面动效">
-          <select className="settings-select" aria-label="界面动效" value={app.motionLevel} onChange={event => {
+          <GlassNativeSelect className="settings-select" aria-label="界面动效" value={app.motionLevel} onChange={event => {
             const level = event.currentTarget.value;
             if (isMotionLevel(level)) app.setMotionLevel(level);
           }}>
             {Object.entries(MOTION_PRESETS).map(([value, option]) => <option key={value} value={value}>{option.label}</option>)}
-          </select>
+          </GlassNativeSelect>
         </Setting>
-        <Setting icon={<IGrid size={16}/>} title="每行卡片数"><select className="settings-select" aria-label="每行卡片数" value={app.cardColumns} onChange={e=>app.setCardColumns(Number(e.target.value))}><option value={0}>自动</option>{[4,5,6,7,8].map(n=><option value={n} key={n}>{n}</option>)}</select></Setting>
-        <Setting icon={<IHome size={16}/>} title="启动后打开"><select className="settings-select" aria-label="启动后打开" value={app.startPage} onChange={e=>app.setStartPage(e.target.value as Tab)}><option value="home">首页</option><option value="search">搜索</option><option value="category">分类</option><option value="profile">我的</option></select></Setting>
+        <Setting icon={<IGrid size={16}/>} title="每行卡片数"><GlassNativeSelect className="settings-select" aria-label="每行卡片数" value={app.cardColumns} onChange={e=>app.setCardColumns(Number(e.target.value))}><option value={0}>自动</option>{[4,5,6,7,8].map(n=><option value={n} key={n}>{n}</option>)}</GlassNativeSelect></Setting>
+        <Setting icon={<IHome size={16}/>} title="启动后打开"><GlassNativeSelect className="settings-select" aria-label="启动后打开" value={app.startPage} onChange={e=>app.setStartPage(e.target.value as Tab)}><option value="home">首页</option><option value="search">搜索</option><option value="category">分类</option><option value="profile">我的</option></GlassNativeSelect></Setting>
         {!isMobile&&<Setting icon={<ISquare size={16}/>} title="记住窗口位置和大小" description="下次启动恢复上次关闭时的窗口">
           <Toggle label="记住窗口位置和大小" on={app.rememberWindow === true} disabled={app.rememberWindow === null || app.windowPreferencePending}
             onChange={on=>void app.setRememberWindow(on).catch(e=>setError(pluginError(e)))}/>
@@ -85,30 +89,30 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
           <Button className="settings-action" onClick={() => app.push({kind:"openMedia"})}>打开媒体</Button>
         </Setting>
         <Setting icon={<ILayers size={16}/>} title="检测并发数" description="同时检测的插件数量。下次检测时生效。">
-          <select className="settings-select" aria-label="检测并发数" value={host.prefs.sourceCheckConcurrency}
+          <GlassNativeSelect className="settings-select" aria-label="检测并发数" value={host.prefs.sourceCheckConcurrency}
             onChange={event => host.setPrefs({ sourceCheckConcurrency: Number(event.target.value) })}>
             {Array.from({ length: MAX_SOURCE_CHECK_CONCURRENCY }, (_, index) => <option key={index + 1}>{index + 1}</option>)}
-          </select>
+          </GlassNativeSelect>
         </Setting>
         <Setting icon={<ITimer size={16}/>} title="检测超时" description="每个片源的检测时限。下次检测时生效。">
-          <select className="settings-select" aria-label="检测超时" value={host.prefs.sourceCheckTimeoutSec}
+          <GlassNativeSelect className="settings-select" aria-label="检测超时" value={host.prefs.sourceCheckTimeoutSec}
             onChange={event => host.setPrefs({ sourceCheckTimeoutSec: Number(event.target.value) })}>
             {Array.from({ length: MAX_SOURCE_CHECK_TIMEOUT }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1} 秒</option>)}
-          </select>
+          </GlassNativeSelect>
         </Setting>
         <Setting icon={<IRefresh size={16}/>} title="自动检测周期" description="到期自动检测片源并同步无效与恢复状态。">
-          <select className="settings-select" aria-label="自动检测周期" value={host.prefs.sourceCheckAutoDays}
+          <GlassNativeSelect className="settings-select" aria-label="自动检测周期" value={host.prefs.sourceCheckAutoDays}
             onChange={event => host.setPrefs({ sourceCheckAutoDays: Number(event.target.value) })}>
             {SOURCE_CHECK_AUTO_DAYS_OPTIONS.map(days => (
               <option key={days} value={days}>{days === 0 ? "关闭" : `每 ${days} 天`}</option>
             ))}
-          </select>
+          </GlassNativeSelect>
         </Setting>
         <Setting icon={<ISource size={16}/>} title="默认搜索测试词" description="逗号分隔，依次回退。单插件可单独覆盖。">
-          <input className="settings-select" type="text" aria-label="默认搜索测试词" maxLength={200}
+          <GlassInput className="settings-select" type="text" aria-label="默认搜索测试词" maxLength={200}
             value={host.prefs.sourceCheckDefaultQuery}
             placeholder={DEFAULT_SOURCE_CHECK_QUERY}
-            onChange={event => host.setPrefs({ sourceCheckDefaultQuery: event.target.value })}
+            onValueChange={value => host.setPrefs({ sourceCheckDefaultQuery: value })}
             onBlur={event => {
               const trimmed = event.target.value.trim();
               if (!trimmed) host.setPrefs({ sourceCheckDefaultQuery: DEFAULT_SOURCE_CHECK_QUERY });

@@ -10,7 +10,10 @@ import { fmtTime } from "../format";
 import { playbackRates } from "../playbackRates";
 import { useStore } from "../store";
 import { PlaybackWindowActions } from "./DesktopChrome";
-import { Sheet } from "./ui";
+import { Button, GlassNativeSelect, IconButton, Sheet } from "./ui";
+import { GlassAccordion, GlassAccordionContent, GlassAccordionItem, GlassAccordionTrigger } from "./liquid-glass/glass-accordion";
+import { GlassButton } from "./liquid-glass/glass-button";
+import { RangeSlider } from "./liquid-glass/controls/RangeSlider";
 import CoverImage from "./CoverImage";
 import VideoSurface, { type VideoHandle, type InitialHandoff } from "./VideoSurface";
 import { canRenderAss } from "../plugins/mediaCapabilities";
@@ -25,6 +28,7 @@ import type { PreparedMedia } from "../plugins/client";
 import { PlaybackDiagnosisView } from "../plugins/PlaybackDiagnosisView";
 import SaveOffline from "../plugins/SaveOffline";
 import { IMore, IHeart, IHeartF, IPip, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
+import { FREETV_MEDIA_OPTICS, useGlassPreferences } from "./liquidGlassSupport";
 
 export type PlayerPanel = "detail" | "episodes" | "comments" | "playback";
 type SurfacePanel = PlayerPanel | "more";
@@ -76,6 +80,7 @@ export default function Feed({media, position, initialHandoff, handoffEpisode, a
  title="", author="", sourceName, onBeginPlayback, onChooseSource, poster:posterUrl, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
  playIntent=0, mode="full", onOpenDetail, panels={}, social, onPanelChange, onRemoteSources, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
   const { prefs } = useHost();
+  const { glassEnabled: _, motionOff } = useGlassPreferences();
   const store=useStore(), {muted,setMuted,volume,setVolume,isTv,desktopTvMode}=store;
   const activeRef = useRef(active); activeRef.current = active;
   const isDesktop=!isMobile, preview=mode!=="full";
@@ -443,28 +448,33 @@ const isTouch = isMobile && !isTv;
     };window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key);
   },[active,controlsLocked,panel,time,onNext,onPrevious,fs,preview,onNextEpisode,onPreviousEpisode]);
   const showDetails = () => { if (!isDesktop && fs) { setPanel('detail'); return; } setPanel(null); if (onOpenDetail) onOpenDetail(); else setPanel("detail"); };
-  const panelContent=panel && <><header className="legacy-panel-heading"><h2 id={panelTitle}>{{detail:"作品详情",episodes:"选集",comments:"评论",playback:"画质与线路",more:"更多播放选项"}[panel]}</h2><button aria-label="关闭面板" onClick={()=>setPanel(null)}><IClose size={18}/></button></header><div className="legacy-panel-body">
+  const panelContent=panel && <><header className="legacy-panel-heading"><h2 id={panelTitle}>{{detail:"作品详情",episodes:"选集",comments:"评论",playback:"画质与线路",more:"更多播放选项"}[panel]}</h2><IconButton size="sm" aria-label="关闭面板" onClick={()=>setPanel(null)}><IClose size={18}/></IconButton></header><div className="legacy-panel-body">
     {panel === "more" ? <div className="hg-more-menu">
       <div className="hg-more-shortcuts">
-        <button onClick={showDetails}><IList size={22}/>作品详情</button>
-        {onFavorite && <button onClick={onFavorite} aria-label={favorite?"取消本地收藏":"本地收藏"} aria-pressed={favorite}>{favorite ? <IHeartF size={22}/> : <IHeart size={22}/>}收藏</button>}
-        {panels.playback && <button onClick={()=>setPanel("playback")}><ISettings size={22}/>画质与线路</button>}
-        {panels.comments && <button onClick={()=>setPanel("comments")}><ICommentF size={22}/>评论</button>}
+        <Button size="sm" onClick={showDetails}><IList size={22}/>作品详情</Button>
+        {onFavorite && <Button size="sm" onClick={onFavorite} aria-label={favorite?"取消本地收藏":"本地收藏"} aria-pressed={favorite}>{favorite ? <IHeartF size={22}/> : <IHeart size={22}/>}收藏</Button>}
+        {panels.playback && <Button size="sm" onClick={()=>setPanel("playback")}><ISettings size={22}/>画质与线路</Button>}
+        {panels.comments && <Button size="sm" onClick={()=>setPanel("comments")}><ICommentF size={22}/>评论</Button>}
       </div>
-      <label>播放速度<select aria-label="播放速度" value={rate} onChange={e=>changeRate(Number(e.target.value))}>{playbackRates.map(v=><option key={v} value={v}>{v}×{v===1?" · 正常":""}</option>)}</select></label>
-      <label>音量<input aria-label="音量" type="range" min="0" max="1" step=".01" value={muted?0:volume} onChange={e=>{setMuted(false);setVolume(Number(e.target.value));}}/></label>
-      {!isTv && <><button onClick={()=>{setPanel(null);void togglePip();}}><IPip size={19}/>画中画</button>
-      <button onClick={()=>{setPanel(null);lockControls();}}><ILockF size={18}/>锁定播放控制</button></>}
-      <details><summary>操作说明</summary><p>{isTv ? "方向键移动 · 确认键选择 · 确认进度条后用左右键快退或快进" : isDesktop ? "空格 播放/暂停 · ← → 快退/快进 · M 静音 · F 全屏 · E 选集" : "单击显示/隐藏控制 · 双击播放/暂停 · 横滑调整进度 · 长按临时倍速 · 双指缩放画面"}</p></details>
-      {onBack&&<button onClick={onBack}><IBack size={19}/>退出播放</button>}
+      <label>播放速度<GlassNativeSelect forcedTheme="dark" aria-label="播放速度" value={rate} onChange={e=>changeRate(Number(e.target.value))}>{playbackRates.map(v=><option key={v} value={v}>{v}×{v===1?" · 正常":""}</option>)}</GlassNativeSelect></label>
+      <label>音量<RangeSlider theme="dark" size="sm" label="" ariaLabel="音量" showValue={false} min={0} max={100} step={1} value={muted?0:Math.round(volume*100)} onChange={v=>{setMuted(false);setVolume(v/100);}} className="w-[180px] shrink-0"/></label>
+      {!isTv && <><Button size="sm" onClick={()=>{setPanel(null);void togglePip();}}><IPip size={19}/>画中画</Button>
+      <Button size="sm" onClick={()=>{setPanel(null);lockControls();}}><ILockF size={18}/>锁定播放控制</Button></>}
+      <GlassAccordion variant="tiles">
+        <GlassAccordionItem value="help">
+          <GlassAccordionTrigger>操作说明</GlassAccordionTrigger>
+          <GlassAccordionContent><p>{isTv ? "方向键移动 · 确认键选择 · 确认进度条后用左右键快退或快进" : isDesktop ? "空格 播放/暂停 · ← → 快退/快进 · M 静音 · F 全屏 · E 选集" : "单击显示/隐藏控制 · 双击播放/暂停 · 横滑调整进度 · 长按临时倍速 · 双指缩放画面"}</p></GlassAccordionContent>
+        </GlassAccordionItem>
+      </GlassAccordion>
+      {onBack&&<Button size="sm" onClick={onBack}><IBack size={19}/>退出播放</Button>}
     </div> : panels[panel]}
-    {panel==="playback"&&!!subtitles?.length&&<label className="flex flex-col gap-2 mt-4">字幕<select aria-label="字幕" value={subtitle} onChange={e=>chooseSubtitle(Number(e.target.value))}><option value={-1}>字幕关闭</option>{subtitles.map((t,i)=><option key={t.url} value={i}>{t.label||t.language||`字幕 ${i+1}`}</option>)}</select></label>}
+    {panel==="playback"&&!!subtitles?.length&&<label className="flex flex-col gap-2 mt-4">字幕<GlassNativeSelect forcedTheme="dark" aria-label="字幕" value={subtitle} onChange={e=>chooseSubtitle(Number(e.target.value))}><option value={-1}>字幕关闭</option>{subtitles.map((t,i)=><option key={t.url} value={i}>{t.label||t.language||`字幕 ${i+1}`}</option>)}</GlassNativeSelect></label>}
     {panel === "playback" && !!audioTracks?.length && <label className="flex flex-col gap-2 mt-4">
       音轨
-      <select aria-label="音轨" value={audioTrack?.id ?? ""} onChange={e => chooseAudio(e.target.value)}>
+      <GlassNativeSelect forcedTheme="dark" aria-label="音轨" value={audioTrack?.id ?? ""} onChange={e => chooseAudio(e.target.value)}>
         <option value="">视频原声</option>
         {audioTracks.map((track, index) => <option key={track.id} value={track.id}>{track.label || track.language || "音轨 " + (index + 1)}</option>)}
-      </select>
+      </GlassNativeSelect>
       {audioTrack && audioLoadingUrl === audioTrack.url && <span role="status">音轨加载中…</span>}
     </label>}
     {panel === "playback" && media?.playback.downloadable && <SaveOffline key={playKey}
@@ -853,10 +863,9 @@ const isTouch = isMobile && !isTv;
                   {/* 暂停 / 缓冲 / 报错恢复 */}
                   {paused && !err && (!isTv || preview) && (
                     <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
-                      <button aria-label="播放" onClick={()=>videoRef.current?.play()} className="pointer-events-auto w-[66px] h-[66px] rounded-full flex items-center justify-center backdrop-blur-md"
-                        style={{ background: "rgba(0,0,0,.55)", boxShadow: "inset 0 0 0 1px rgba(255,255,255,.12)" }}>
-                        <IPlayF size={28} className="hg-ink ml-0.5" />
-                      </button>
+                      <GlassButton material="clear" blur={10} tint={0.48} swell={!motionOff} optics={FREETV_MEDIA_OPTICS} aria-label="播放" onClick={()=>videoRef.current?.play()} className="pointer-events-auto !w-[66px] !h-[66px] !px-0 rounded-full flex items-center justify-center !text-white">
+                        <IPlayF size={28} className="ml-0.5" />
+                      </GlassButton>
                     </div>
                   )}
                   {waiting && !err && <PlaybackLoading buffering={buffering}/>}
@@ -866,10 +875,10 @@ const isTouch = isMobile && !isTv;
                         <span>视频暂时无法加载</span>
                         <span className="text-[10.5px] hg-ink-4 max-w-[240px] text-center break-all">{error || err}</span>
                         {playbackDiagnosis}
-                        <button className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
+                        <Button variant="primary" size="sm"
                           onClick={() => { setErr(""); onRetry?.(); }}>
                           重新加载
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   )}
@@ -901,20 +910,23 @@ const isTouch = isMobile && !isTv;
                     <>
                       <div className="absolute right-4 z-40 flex items-center gap-2"
                         style={{ top: vpLandscape ? 14 : "calc(var(--sat, 0px) + 8px)" }}>
-                        <button onClick={lockControls} aria-label="锁定播放控制" title="锁定播放控制" aria-pressed={false}
-                          className="hg-chip-strong w-9 h-9 rounded-full backdrop-blur-md flex items-center justify-center pressable elev-1">
+                        <GlassButton material="clear" size="sm" optics={FREETV_MEDIA_OPTICS} onClick={lockControls} aria-label="锁定播放控制" title="锁定播放控制" aria-pressed={false}
+                          className="!w-9 !h-9 !px-0 rounded-full !text-white">
                           <ILockF size={17} />
-                        </button>
-                        {preview && openEpisodes && <button aria-label="选集" onClick={openEpisodes} className="hg-chip-strong w-9 h-9 rounded-full flex items-center justify-center"><IList size={18}/></button>}
-                        <button aria-label="更多" onClick={()=>setPanel("more")} className="hg-chip-strong w-9 h-9 rounded-full flex items-center justify-center"><IMore size={18}/></button>
+                        </GlassButton>
+                        {preview && openEpisodes && <GlassButton material="clear" size="sm" optics={FREETV_MEDIA_OPTICS} aria-label="选集" onClick={openEpisodes} className="!w-9 !h-9 !px-0 rounded-full !text-white"><IList size={18}/></GlassButton>}
+                        <GlassButton material="clear" size="sm" optics={FREETV_MEDIA_OPTICS} aria-label="更多" onClick={()=>setPanel("more")} className="!w-9 !h-9 !px-0 rounded-full !text-white"><IMore size={18}/></GlassButton>
                       </div>
                       {zoom.scale > 1.05 && (
-                        <button
+                        <GlassButton
+                          material="clear"
+                          size="sm"
+                          optics={FREETV_MEDIA_OPTICS}
                           onClick={() => setZoom({ scale: 1, x: 0, y: 0, gesturing: false })}
-                          className="hg-chip-strong absolute left-4 z-40 px-3 h-8 rounded-full backdrop-blur-md text-[11.5px] font-semibold flex items-center gap-1 pressable elev-1"
+                          className="absolute left-4 z-40 !h-8 !px-3 rounded-full text-[11.5px] font-semibold !text-white"
                           style={{ top: vpLandscape ? 14 : "calc(var(--sat, 0px) + 8px)" }}>
                           还原缩放 ({zoom.scale.toFixed(1)}x)
-                        </button>
+                        </GlassButton>
                       )}
                       <div className="desktop-controls hg-mobile-controls" onPointerDown={e => e.stopPropagation()}>
                         <div className="hg-player-times">
@@ -965,10 +977,10 @@ const isTouch = isMobile && !isTv;
                     <span>视频暂时无法加载</span>
                     <span className="text-[10.5px] hg-ink-4 max-w-[240px] text-center break-all">{error || err}</span>
                     {playbackDiagnosis}
-                    <button className="px-4 py-1.5 rounded-full hg-chip-strong hg-link text-[12.5px] font-semibold pressable"
+                    <Button variant="primary" size="sm"
                       onClick={() => { setErr(""); setPhase('loading'); onRetry?.(); }}>
                       重新加载
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
@@ -1025,29 +1037,29 @@ const isTouch = isMobile && !isTv;
               {preview && !clean && <div className="cinema-hero-controls">
                 <div className="cinema-hero-copy">
                   <div className="hg-preview-heading cinema-source">{onChooseSource
-                    ? <button onClick={onChooseSource} aria-label={`选择首页片源 · ${sourceName}`} aria-haspopup="dialog">{sourceName}<IChevronDown size={14}/></button>
+                    ? <GlassButton material="clear" size="sm" optics={FREETV_MEDIA_OPTICS} onClick={e => onChooseSource(e as unknown as React.MouseEvent<HTMLButtonElement>)} aria-label={`选择首页片源 · ${sourceName}`} aria-haspopup="dialog" className="!h-8 !px-3 !text-white">{sourceName}<IChevronDown size={14}/></GlassButton>
                     : sourceName || author}</div>
                   <h1><button title="作品详情" aria-label="作品详情" onClick={showDetails}>{title}</button></h1>
                   <p>{[episodeLabel && (/^\d+$/.test(episodeLabel) ? `第 ${episodeLabel} 集` : episodeLabel), episodeCount>0 && `共 ${episodeCount} 集`].filter(Boolean).join(" · ")}</p>
                   <div className="hg-preview-actions cinema-actions">
-                    {mode==="feed" ? onBack && <button onClick={onBack} aria-label="返回" title="返回"><IBack size={20}/></button> : <button className="cinema-play" onClick={onBeginPlayback} aria-label="播放正片" title="播放正片"><IPlayF size={22}/>{isTv && "播放正片"}</button>}
-                    {panels.episodes && (mode==="feed" || episodeCount!==1) && <button onClick={()=>setPanel("episodes")}>选集</button>}
-                    <button onClick={()=>setMuted(v=>!v)} aria-label={muted?"取消静音":"静音"} title={muted?"取消静音":"静音"}>{muted?<IVolMute size={19}/>:<IVol size={19}/>}</button>
-                    {onFavorite && <button onClick={onFavorite} aria-label={favorite?"取消本地收藏":"本地收藏"} aria-pressed={favorite} title={favorite?"取消本地收藏":"本地收藏"}>{favorite?<IHeartF size={19}/>:<IHeart size={19}/>}</button>}
-                    {mode==="feed" && <button onClick={()=>setPanel("more")} aria-label="更多" title="更多播放选项"><IMore size={19}/></button>}
+                    {mode==="feed" ? onBack && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} onClick={onBack} aria-label="返回" title="返回" className="!px-3.5 !text-white"><IBack size={20}/></GlassButton> : <GlassButton material="clear" size="md" blur={8} tint={0.44} pull={!motionOff} swell={!motionOff} optics={FREETV_MEDIA_OPTICS} className="cinema-play !text-white" onClick={onBeginPlayback} aria-label="播放正片" title="播放正片"><IPlayF size={22}/>{isTv && "播放正片"}</GlassButton>}
+                    {panels.episodes && (mode==="feed" || episodeCount!==1) && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!text-white" onClick={()=>setPanel("episodes")}>选集</GlassButton>}
+                    <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!px-3 !text-white" onClick={()=>setMuted(v=>!v)} aria-label={muted?"取消静音":"静音"} title={muted?"取消静音":"静音"}>{muted?<IVolMute size={19}/>:<IVol size={19}/>}</GlassButton>
+                    {onFavorite && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!px-3 !text-white" onClick={onFavorite} aria-label={favorite?"取消本地收藏":"本地收藏"} aria-pressed={favorite} title={favorite?"取消本地收藏":"本地收藏"}>{favorite?<IHeartF size={19}/>:<IHeart size={19}/>}</GlassButton>}
+                    {mode==="feed" && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!px-3 !text-white" onClick={()=>setPanel("more")} aria-label="更多" title="更多播放选项"><IMore size={19}/></GlassButton>}
                   </div>
                 </div>
                 {(mode==="feed"||onPrevious||onNext) && <div className="cinema-pager">
-                  {(mode==="feed"||onPrevious) && <button disabled={!onPrevious} aria-label="上一个" title={mode==="feed"?"上一条":"上一部"} onClick={()=>go(-1)}><IBack size={18}/></button>}
-                  {(mode==="feed"||onNext) && <button disabled={!onNext} aria-label="下一个" title={mode==="feed"?"下一条":"下一部"} onClick={()=>go(1)}>{mode==="feed"?"下一条":"下一部"}<IChevR size={18}/></button>}
+                  {(mode==="feed"||onPrevious) && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!text-white" disabled={!onPrevious} aria-label="上一个" title={mode==="feed"?"上一条":"上一部"} onClick={()=>go(-1)}><IBack size={18}/></GlassButton>}
+                  {(mode==="feed"||onNext) && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!text-white" disabled={!onNext} aria-label="下一个" title={mode==="feed"?"下一条":"下一部"} onClick={()=>go(1)}>{mode==="feed"?"下一条":"下一部"}<IChevR size={18}/></GlassButton>}
                 </div>}
                 <div className="hg-preview-footer cinema-seek"><input aria-label="预览进度" type="range" min={0} max={duration||1} step=".1" data-tv-step={isTv ? 5 : undefined} disabled={!duration} value={Math.min(time,duration||1)} onChange={e=>{videoRef.current?.seek(Number(e.target.value));setTime(Number(e.target.value));}} style={{"--progress":`${barProgress*100}%`} as React.CSSProperties}/></div>
               </div>}
               {!preview && !clean && !fs && !controlsLocked && (title || onBack) && <header className="hg-watch-heading"
                 onMouseDown={e=>{if(isDesktop&&e.button===0&&!(e.target as HTMLElement).closest("button,input,select,a")){e.preventDefault();const win=getCurrentWindow();void (e.detail===2?win.toggleMaximize():win.startDragging()).catch(()=>{});}}}>
-                {onBack&&<button aria-label="返回" onClick={onBack}><IBack size={22}/></button>}
+                {onBack&&<GlassButton material="clear" size="sm" optics={FREETV_MEDIA_OPTICS} className="!w-10 !h-10 !px-0 !text-white" aria-label="返回" onClick={onBack}><IBack size={22}/></GlassButton>}
                 <div className="hg-watch-title"><h1>{title}</h1><p>{episodeLabel ? `${/^第/.test(episodeLabel)?episodeLabel:`第 ${episodeLabel} 集`}${episodeCount?` / 共 ${episodeCount} 集`:""}` : author}{qualityLabel ? ` · ${qualityLabel}` : ""}</p></div>
-                  {!isDesktop&&!isTv&&<><button aria-label={muted?"取消静音":"静音"} onClick={()=>setMuted(v=>!v)}>{muted?<IVolMute size={23}/>:<IVol size={23}/>}</button><button aria-label="更多" onClick={()=>setPanel("more")}><IMore size={24}/></button></>}
+                  {!isDesktop&&!isTv&&<><GlassButton material="clear" size="sm" optics={FREETV_MEDIA_OPTICS} className="!w-10 !h-10 !px-0 !text-white" aria-label={muted?"取消静音":"静音"} onClick={()=>setMuted(v=>!v)}>{muted?<IVolMute size={23}/>:<IVol size={23}/>}</GlassButton><GlassButton material="clear" size="sm" optics={FREETV_MEDIA_OPTICS} className="!w-10 !h-10 !px-0 !text-white" aria-label="更多" onClick={()=>setPanel("more")}><IMore size={24}/></GlassButton></>}
                 {isDesktop&&store.watching&&<PlaybackWindowActions/>}
               </header>}
             </section>
@@ -1078,7 +1090,7 @@ const isTouch = isMobile && !isTv;
         />
       )}
 
-      {isTv ? panel && active && <aside className="hg-tv-player-panel" role="dialog" aria-modal="true" aria-labelledby={panelTitle}>{panelContent}</aside> : isDesktop ? <aside aria-labelledby={panel ? panelTitle : undefined} aria-hidden={!panel} data-tv-modal={desktopTvMode && panel ? true : undefined} className={`desktop-dock-panel ${panel ? "is-open" : ""}`}><div className="desktop-dock-inner">{panelContent}</div></aside> : <Sheet open={!!panel && active} z="z-[60]" onClose={() => setPanel(null)}><div role="dialog" aria-modal="true" aria-labelledby={panelTitle} aria-hidden={!panel} className="hg-player-sheet flex flex-col">{panelContent}</div></Sheet>}
+      {isTv ? panel && active && <aside className="hg-tv-player-panel" role="dialog" aria-modal="true" aria-labelledby={panelTitle}>{panelContent}</aside> : isDesktop ? <aside data-theme="dark" aria-labelledby={panel ? panelTitle : undefined} aria-hidden={!panel} data-tv-modal={desktopTvMode && panel ? true : undefined} className={`desktop-dock-panel ${panel ? "is-open" : ""}`}><div className="desktop-dock-inner">{panelContent}</div></aside> : <Sheet open={!!panel && active} theme="dark" z="z-[60]" onClose={() => setPanel(null)}><div role="dialog" aria-modal="true" aria-labelledby={panelTitle} aria-hidden={!panel} className="hg-player-sheet flex flex-col">{panelContent}</div></Sheet>}
       </div>
       {handoff.overlay}
       {hint&&<div role="status" className="absolute top-1/3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-black/70 text-white text-xs pointer-events-none">{hint}</div>}

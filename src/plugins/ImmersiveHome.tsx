@@ -15,6 +15,9 @@ import { useAssetUrls } from './MediaCards';
 import CoverImage from "../components/CoverImage";
 import { contentSnapshot, metadataCacheGeneration, readMetadata } from './metadataCache';
 import { fmtTime } from "../format";
+import { GlassButton } from "../components/liquid-glass/glass-button";
+import { GlassCard } from "../components/liquid-glass/glass-card";
+import { FREETV_DIALOG_OPTICS, FREETV_MEDIA_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 import "./cinema-home.css";
 
 type QueueItem = { plugin: InstalledPlugin; item: MediaItem };
@@ -47,13 +50,13 @@ export default function ImmersiveHome(props: { open: OpenMedia; manage: () => vo
     !!entry.lastProgress && (prefs.mature || !plugins.find(p=>p.meta.id===entry.pluginId)?.meta.mature))
     .sort((a,b)=>b.lastProgress.at-a.lastProgress.at).slice(0,3);
   const showRecent = pluginList.kind === "ready" && active && !app.watching && !app.fs && !app.clean && recent.length > 0;
-  const choose: MouseEventHandler<HTMLButtonElement> = event => setSelecting(event.detail > 0 ? "pointer" : "keyboard");
+  const choose = (event: { detail: number }) => setSelecting(event.detail > 0 ? "pointer" : "keyboard");
   return <div className={"cinema-home"+(showRecent?" has-history":"")}>
     <div className="cinema-home-stage">
       {paused ? <div className="cinema-home-empty">{pluginList.kind !== "ready" ? <PluginListFeedback state={pluginList} retry={reload} media/> : <>
         <h1>{hasSelection?"首页播放已暂停":available.length?"选择首页片源":"添加片源后开始观看"}</h1>
-        {hasSelection && <button aria-label="开始首页播放" title="开始首页播放" onClick={() => setStarted(true)}><IPlayF size={22}/></button>}
-        <button onClick={available.length ? choose : props.manage}>{available.length ? "选择片源" : "添加片源"}</button>
+        {hasSelection && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!text-white" aria-label="开始首页播放" title="开始首页播放" onClick={() => setStarted(true)}><IPlayF size={22}/></GlassButton>}
+        <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!text-white" onClick={available.length ? choose : props.manage}>{available.length ? "选择片源" : "添加片源"}</GlassButton>
       </>}</div> : <HomePlayback {...props} settings={choose}/>}
     </div>
     {showRecent && <section className="cinema-history" aria-label="继续观看"><h2>继续观看</h2><div className="cinema-history-list">{recent.map(entry=>{
@@ -77,7 +80,7 @@ function ResumeCard({ entry, available, artwork, onClick }: {entry: LibraryEntry
   </button>;
 }
 
-function HomePlayback({ open, manage, settings, active = true }: { open: OpenMedia; manage: () => void; settings: MouseEventHandler<HTMLButtonElement>; active?: boolean }) {
+function HomePlayback({ open, manage, settings, active = true }: { open: OpenMedia; manage: () => void; settings: MouseEventHandler<HTMLElement>; active?: boolean }) {
   const host = useHost(), request = usePluginRequests(), app = useStore();
   const available = playbackSources(host.discoverySources);
   const chosen = host.prefs.homeMode === "all" ? available : host.prefs.homeIds.flatMap(id => available.find(p => p.meta.id === id) || []).slice(0, host.prefs.homeMode === "single" ? 1 : undefined);
@@ -191,14 +194,15 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
         {host.pluginList.kind !== "ready" ? <PluginListFeedback state={host.pluginList} retry={host.reload} media/>
           : loadingContent ? <LoadingStatus media>正在加载首页内容…</LoadingStatus> : <>
             {!snapshot && <h1>{available.length ? "暂无可播放内容" : "添加片源后开始观看"}</h1>}
-            <button onClick={available.length ? settings : manage}>{available.length ? "选择片源" : "添加片源"}</button>
+            <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!text-white" onClick={available.length ? settings : manage}>{available.length ? "选择片源" : "添加片源"}</GlassButton>
           </>}
       </div>}
-    {!!Object.keys(errors).length&&<details className="hpp-home-errors"><summary>{Object.keys(errors).length} 个片源暂不可用</summary>{Object.values(errors).map(e=><Notice key={e} error={e}/>)}<button onClick={()=>void load()}>重试片源</button></details>}
+    {!!Object.keys(errors).length&&<details className="hpp-home-errors"><summary>{Object.keys(errors).length} 个片源暂不可用</summary>{Object.values(errors).map(e=><Notice key={e} error={e}/>)}<Button size="sm" onClick={()=>void load()}>重试片源</Button></details>}
   </div>;
 }
 
 export function SourcePicker({ opening, plugins, close, manage }: { opening: SourcePickerOpening; plugins: InstalledPlugin[]; close: () => void; manage: () => void }) {
+  const { theme } = useGlassPreferences();
   const { prefs, setPrefs, pluginList, reload } = useHost(), ref = useRef<HTMLDialogElement>(null);
   const onClose = useRef(close);
   onClose.current = close;
@@ -224,23 +228,27 @@ export function SourcePicker({ opening, plugins, close, manage }: { opening: Sou
   return <dialog ref={ref} className="hpp-source-picker" aria-labelledby="source-picker-title"
     onCancel={event => { event.preventDefault(); dismiss(); }}
     onClick={event => { if (event.target === event.currentTarget) dismiss(event.detail > 0); }}>
-    <div className="hpp-picker-heading">
-      <div><h2 id="source-picker-title">选择首页片源</h2><p>从选中的片源随机播放，选择会自动记住</p></div>
-      <IconButton aria-label="关闭片源选择" onClick={event => dismiss(event.detail > 0)}><IClose size={20}/></IconButton>
-    </div>
-    <SegmentedControl className="hpp-picker-modes" label="片源选择模式" value={mode}
-      options={[{ value: "single", label: "单选" }, { value: "multiple", label: "多选" }, { value: "all", label: "全选" }]}
-      onChange={nextMode => {
-        setMode(nextMode);
-        if (nextMode === "single") setIds(ids.filter(id => plugins.some(plugin => plugin.meta.id === id)).slice(0, 1));
-      }}/>
-    <div className="hpp-picker-list">{plugins.map(p => <label key={p.meta.id}><span className="hpp-plugin-icon"><IGrid size={20}/></span><span><strong>{p.meta.name}</strong><small>{p.meta.description || "已启用的数据源"}</small></span><input name="home-source" type={mode === "single" ? "radio" : "checkbox"} disabled={mode === "all"} checked={mode === "all" || ids.includes(p.meta.id)} onChange={e => setIds(mode === "single" ? [p.meta.id] : e.target.checked ? [...ids, p.meta.id] : ids.filter(id => id !== p.meta.id))}/></label>)}</div>
-    {!plugins.length && (pluginList.kind !== "ready" ? <PluginListFeedback state={pluginList} retry={reload}/>
-      : <p className="hpp-muted">还没有可播放的片源。</p>)}
-    <footer>
-      <Button onClick={() => { dismiss(); manage(); }}>管理插件</Button>
-      <Button onClick={() => { setMode("multiple"); setIds([]); }}>清空选择</Button>
-      <Button variant="primary" onClick={event => { setPrefs({ homeMode: mode, homeIds: ids }); dismiss(event.detail > 0); }}>保存选择</Button>
-    </footer>
+    <GlassCard as="div" blur={12} tint={theme === "dark" ? 0.8 : 0.9} optics={FREETV_DIALOG_OPTICS} className="hpp-picker-frame hg-dialog-glass-frame">
+      <div className="hg-dialog-scroll hpp-picker-scroll">
+        <div className="hpp-picker-heading">
+          <div><h2 id="source-picker-title">选择首页片源</h2><p>从选中的片源随机播放，选择会自动记住</p></div>
+          <IconButton aria-label="关闭片源选择" onClick={event => dismiss(event.detail > 0)}><IClose size={20}/></IconButton>
+        </div>
+        <SegmentedControl className="hpp-picker-modes" label="片源选择模式" value={mode}
+          options={[{ value: "single", label: "单选" }, { value: "multiple", label: "多选" }, { value: "all", label: "全选" }]}
+          onChange={nextMode => {
+            setMode(nextMode);
+            if (nextMode === "single") setIds(ids.filter(id => plugins.some(plugin => plugin.meta.id === id)).slice(0, 1));
+          }}/>
+        <div className="hpp-picker-list">{plugins.map(p => <label key={p.meta.id}><span className="hpp-plugin-icon"><IGrid size={20}/></span><span><strong>{p.meta.name}</strong><small>{p.meta.description || "已启用的数据源"}</small></span><input name="home-source" type={mode === "single" ? "radio" : "checkbox"} disabled={mode === "all"} checked={mode === "all" || ids.includes(p.meta.id)} onChange={e => setIds(mode === "single" ? [p.meta.id] : e.target.checked ? [...ids, p.meta.id] : ids.filter(id => id !== p.meta.id))}/></label>)}</div>
+        {!plugins.length && (pluginList.kind !== "ready" ? <PluginListFeedback state={pluginList} retry={reload}/>
+          : <p className="hpp-muted">还没有可播放的片源。</p>)}
+        <footer>
+          <Button onClick={() => { dismiss(); manage(); }}>管理插件</Button>
+          <Button onClick={() => { setMode("multiple"); setIds([]); }}>清空选择</Button>
+          <Button variant="primary" onClick={event => { setPrefs({ homeMode: mode, homeIds: ids }); dismiss(event.detail > 0); }}>保存选择</Button>
+        </footer>
+      </div>
+    </GlassCard>
   </dialog>;
 }

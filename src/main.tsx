@@ -6,6 +6,8 @@ import App from "./App";
 import CacheSettings from "./plugins/CacheSettings";
 import { AppProvider } from "./store";
 import { invoke } from "@tauri-apps/api/core";
+import { GlassStyles } from "./components/liquid-glass/glass-layer";
+import { useSyncGlassGlobals } from "./components/liquidGlassSupport";
 
 
 /* 运行期错误统一落到 debug.log，便于自查 */
@@ -24,12 +26,19 @@ const cacheWindow = view.get("view") === "cache-settings";
 if (cacheWindow) {
   const theme = view.get("theme") === "light" ? "light" : "dark";
   document.documentElement.classList.toggle("theme-light", theme === "light");
+  document.documentElement.classList.toggle("dark", theme === "dark");
+  document.documentElement.dataset.theme = theme;
   document.documentElement.style.colorScheme = theme;
+}
+
+function CacheWindowRoot() {
+  useSyncGlassGlobals();
+  return <><GlassStyles/><CacheSettings/></>;
 }
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    {cacheWindow ? <CacheSettings/> : <AppProvider>
+    {cacheWindow ? <CacheWindowRoot/> : <AppProvider>
       <App />
     </AppProvider>}
   </React.StrictMode>,

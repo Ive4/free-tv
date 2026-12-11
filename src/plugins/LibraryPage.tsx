@@ -8,11 +8,14 @@ import CoverImage from "../components/CoverImage";
 import { syncTracking } from "./tracking";
 import LibrarySyncControls from "./LibrarySync";
 import type { MediaDetail } from "./protocol";
-import { Button, SegmentedControl } from "../components/ui";
+import { Button, GlassNativeSelect, SegmentedControl } from "../components/ui";
+import { Checkbox } from "../components/liquid-glass/controls/Checkbox";
 import { PhoneRemotePanel } from "../remote/PhoneRemote";
 import { useStore } from "../store";
 import { isMobile } from "../environment";
 import { ICheck, IHist, IMore, IPhone, IRefresh, ISearch, ISparkF, IStar, ITelevision, ITrash } from "../icons";
+import { GlassLayer } from "../components/liquid-glass/glass-layer";
+import { FREETV_INPUT_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 
 type FavoriteSort = "updates" | "watched" | "title";
 
@@ -27,6 +30,7 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
   active: boolean;
 }) {
   const app = useStore();
+  const { glassEnabled, theme } = useGlassPreferences();
   const host = useHost(), request = usePluginRequests(), [kind, setKind] = useState<"favorite" | "history" | "tv">("favorite");
   const openSmart = () => app.push({ kind: "remoteSmart" });
   const [favoriteSort, setFavoriteSort] = useState<FavoriteSort>("updates");
@@ -176,21 +180,22 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
       {!isMobile && tabs}
       <LibrarySyncControls active={active}/>
       <div className="library-control-bar">
-        <div className="library-search hg-search-bar" role="search" aria-label="筛选片库">
+        <div className="library-search hg-search-bar" data-glass-host={glassEnabled ? "" : undefined} role="search" aria-label="筛选片库">
+          {glassEnabled && <GlassLayer material="clear" blur={8} tint={theme === "dark" ? 0.62 : 0.82} swell={false} optics={FREETV_INPUT_OPTICS}/>}
           <div className="library-search-field">
             <ISearch size={17}/>
             <input className="library-filter" aria-label="筛选片库作品" placeholder="筛选作品…"
               value={filter} onChange={event => setFilter(event.target.value)}/>
           </div>
           {kind === "favorite" && <div className="library-search-actions">
-            <select className="library-sort" aria-label="收藏排序" value={favoriteSort} onChange={event => {
+            <GlassNativeSelect className="library-sort" aria-label="收藏排序" value={favoriteSort} onChange={event => {
               const value = event.currentTarget.value;
               if (value === "updates" || value === "watched" || value === "title") setFavoriteSort(value);
             }}>
               <option value="updates">更新优先</option>
               <option value="watched">最近观看</option>
               <option value="title">按片名</option>
-            </select>
+            </GlassNativeSelect>
             <Button variant="primary" className="library-refresh" aria-label="检查追更" title={busy ? "检查中…" : "检查追更"}
               aria-busy={busy || undefined} disabled={busy} onClick={() => void checkUpdates()}>
               <IRefresh size={17}/>
@@ -234,17 +239,18 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
         </section>
       </>}
       {!visible.length&&<div className="hpp-empty">{kind==="history"?<IHist size={38}/>:<IStar size={38}/>}<h2>{filter.trim()?"没有匹配的作品":kind==="history"?"暂无观看历史":"暂无收藏或追更"}</h2>
-        {filter.trim() ? <button onClick={()=>setFilter("")}>清除筛选</button> : <p>{kind==="history"?"播放过的作品与观看进度会自动保存。":"在播放器或作品详情中收藏，无需登录。"}</p>}
+        {filter.trim() ? <Button size="sm" onClick={()=>setFilter("")}>清除筛选</Button> : <p>{kind==="history"?"播放过的作品与观看进度会自动保存。":"在播放器或作品详情中收藏，无需登录。"}</p>}
       </div>}
     </>}
   </div></div></div>;
 }
 function LibraryCard({entry,open,history,fail,selection}:{entry:LibraryEntry;open:OpenMedia;history:boolean;fail:(error:string)=>void;selection?:{checked:boolean;disabled:boolean;change:(checked:boolean)=>void}}) {
+  const { theme } = useGlassPreferences();
   const host=useHost(),plugin=host.sources.find(p=>p.meta.id===entry.pluginId),installed=host.plugins.find(p=>p.meta.id===entry.pluginId);
   const urls=useAssetUrls(entry.pluginId,plugin&&entry.item.cover?[entry.item.cover]:[]),progress=entry.lastProgress;
   const update = plugin && entry.trackingUpdate ? `更新至${entry.trackingUpdate.label}` : undefined;
   return <article className="hpp-local-entry">
-    {selection && <label className="history-selection"><input type="checkbox" aria-label={"选择历史 · "+entry.item.title} checked={selection.checked} disabled={selection.disabled} onChange={e=>selection.change(e.target.checked)}/>选择</label>}
+    {selection && <div className="history-selection"><Checkbox size="sm" theme={theme} ariaLabel={"选择历史 · "+entry.item.title} label="选择" checked={selection.checked} disabled={selection.disabled} onChange={selection.change}/></div>}
     <button className="hpp-library-cover" aria-label={history ? "继续观看" : "查看作品"} disabled={!plugin?.methods.includes("media.getDetail")} onClick={()=>open(entry.pluginId,entry.mediaId)}>
       <div className="hpp-poster">
         <CoverImage src={urls[0]} loading="lazy"/>
@@ -256,7 +262,7 @@ function LibraryCard({entry,open,history,fail,selection}:{entry:LibraryEntry;ope
     <p className="hpp-muted">{installed?.meta.name||"来源已移除"}{history&&progress?` · 看到 ${Math.floor(progress.positionSec/60)}:${String(Math.floor(progress.positionSec%60)).padStart(2,"0")}`:""}</p>
     <details>
       <summary aria-label={"管理作品 · "+entry.item.title}><IMore size={17}/></summary>
-      {entry.favorite && <button onClick={()=>void host.put(entry.pluginId,entry.item,{favorite:false}).catch(e=>fail(pluginError(e)))}>取消本地收藏</button>}
+      {entry.favorite && <Button size="sm" onClick={()=>void host.put(entry.pluginId,entry.item,{favorite:false}).catch(e=>fail(pluginError(e)))}>取消本地收藏</Button>}
       <AssociatedSources entry={entry} open={open}/>
     </details>
   </article>;
@@ -270,8 +276,8 @@ function AssociatedSources({ entry, open }: { entry: LibraryEntry; open: OpenMed
     void request<LibraryEntry[]>("library.sources.get", { pluginId: entry.pluginId, mediaId: entry.mediaId }).then(result => { if (live) setSources(result); }).catch(e => { if (live) setError(pluginError(e)); });
     return () => { live = false; request.cancelAll(); };
   }, [expanded, entry.pluginId, entry.mediaId, request]);
-  return <div><button aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>关联来源</button>{expanded && <><Notice error={error}/>{sources.filter(e => host.prefs.mature || !host.plugins.find(p => p.meta.id === e.pluginId)?.meta.mature).map(source => {
+  return <div><Button size="sm" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>关联来源</Button>{expanded && <><Notice error={error}/>{sources.filter(e => host.prefs.mature || !host.plugins.find(p => p.meta.id === e.pluginId)?.meta.mature).map(source => {
     const plugin = host.sources.find(p => p.meta.id === source.pluginId);
-    return <p key={libraryKey(source.pluginId, source.mediaId)}><button disabled={!plugin?.methods.includes("media.getDetail")} onClick={() => open(source.pluginId, source.mediaId)}>{source.item.title} · {plugin?.meta.name || source.pluginId}{plugin ? (source.trackingUpdate ? ` · 更新至${source.trackingUpdate.label}` : "") : " · 来源不可用"}</button></p>;
+    return <p key={libraryKey(source.pluginId, source.mediaId)}><Button size="sm" disabled={!plugin?.methods.includes("media.getDetail")} onClick={() => open(source.pluginId, source.mediaId)}>{source.item.title} · {plugin?.meta.name || source.pluginId}{plugin ? (source.trackingUpdate ? ` · 更新至${source.trackingUpdate.label}` : "") : " · 来源不可用"}</Button></p>;
   })}{!sources.length && !error && <p className="hpp-muted">尚未关联其他来源</p>}</>}</div>;
 }

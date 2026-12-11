@@ -1,5 +1,7 @@
 import { useEffect } from "react";
 import { ILockF } from "../icons";
+import { GlassButton } from "./liquid-glass/glass-button";
+import { FREETV_MEDIA_OPTICS } from "./liquidGlassSupport";
 
 /** Shield pointer input and playback shortcuts without pausing the media. */
 export default function PlaybackLock({ active, onUnlock }: { active: boolean; onUnlock: () => void }) {
@@ -20,9 +22,9 @@ export default function PlaybackLock({ active, onUnlock }: { active: boolean; on
 
   return <div data-playback-lock-shield className="absolute inset-0 z-50" style={{ touchAction: "none" }}
     onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>
-    <button type="button" data-playback-unlock aria-label="解锁播放控制" title="解锁播放控制" aria-pressed
+    <GlassButton type="button" material="clear" blur={8} optics={FREETV_MEDIA_OPTICS} data-playback-unlock aria-label="解锁播放控制" title="解锁播放控制" aria-pressed
       onClick={onUnlock} className="playback-unlock absolute right-3 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full flex items-center justify-center">
       <ILockF size={19} />
-    </button>
+    </GlassButton>
   </div>;
 }

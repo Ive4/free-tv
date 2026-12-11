@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { registerBackHandler } from "../back";
+import { Button } from "../components/ui";
+import { GlassCard } from "../components/liquid-glass/glass-card";
+import { Switch } from "../components/liquid-glass/controls/Switch";
+import { FREETV_DIALOG_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 import { activeRemoteField, currentRemotePlayback, type TvAction } from "./tvActions";
 import type { ActivePlaybackHandoff, HandoffKey, PlaybackHandoffTarget } from "./playbackHandoff";
 import "./tv-remote.css";
@@ -156,6 +160,7 @@ export function useTvRemote(isTv: boolean, execute: (action: TvAction) => string
 }
 
 export function TvPairingPrompt({ approval, onRequestEnd }: { approval: Approval; onRequestEnd: () => void }) {
+  const { theme } = useGlassPreferences();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function decide(decision: "allow" | "deny" | "block") {
@@ -171,17 +176,17 @@ export function TvPairingPrompt({ approval, onRequestEnd }: { approval: Approval
   }
   useEffect(() => registerBackHandler(() => { void decide("deny"); return true; }, 100), [approval.id, busy]);
   return <div className="fixed inset-0 z-[60] grid place-items-center bg-black/70" data-tv-modal data-tv-local>
-    <section className="w-full max-w-lg rounded-2xl border border-border bg-bg p-6 text-on" role="dialog" aria-modal="true" aria-labelledby="remote-approval-title">
+    <GlassCard as="section" blur={12} tint={theme === "dark" ? 0.78 : 0.88} optics={FREETV_DIALOG_OPTICS} className="w-full max-w-lg rounded-2xl border border-border bg-bg p-6 text-on" role="dialog" aria-modal="true" aria-labelledby="remote-approval-title">
       <h2 id="remote-approval-title" className="text-lg font-semibold">允许手机遥控电视？</h2>
       <p className="mt-3 break-all">{approval.name} · {approval.shortId}</p>
       {approval.code && <p className="mt-3 text-mut">请确认手机上显示 <strong className="font-mono text-on">{approval.code}</strong></p>}
       <div className="mt-5 flex flex-wrap gap-3">
-        <button className="hg-chip-strong h-10 px-4" disabled={busy} onClick={() => void decide("allow")}>允许</button>
-        <button data-tv-initial className="hg-chip-strong h-10 px-4" disabled={busy} onClick={() => void decide("deny")}>拒绝本次</button>
-        <button className="h-10 px-4 text-mut" disabled={busy} onClick={() => void decide("block")}>永久拒绝</button>
+        <Button variant="primary" size="sm" disabled={busy} onClick={() => void decide("allow")}>允许</Button>
+        <Button size="sm" data-tv-initial disabled={busy} onClick={() => void decide("deny")}>拒绝本次</Button>
+        <Button size="sm" className="text-mut" disabled={busy} onClick={() => void decide("block")}>永久拒绝</Button>
       </div>
       {error && <p className="mt-3 text-mut" role="status">{error}</p>}
-    </section>
+    </GlassCard>
   </div>;
 }
 
@@ -189,6 +194,7 @@ export function TvRemotePanel({ remote, onClose }: {
   remote: ReturnType<typeof useTvRemote>;
   onClose: () => void;
 }) {
+  const { theme } = useGlassPreferences();
   const [code, setCode] = useState<PairCode | null>(null);
   const [seconds, setSeconds] = useState(0);
   const [working, setWorking] = useState(false);
@@ -260,29 +266,28 @@ export function TvRemotePanel({ remote, onClose }: {
   }
 
   return <div className="tv-remote-overlay fixed inset-0 z-50 grid place-items-center bg-black/70" data-tv-modal data-tv-local>
-    <section className="tv-remote-dialog w-full max-w-lg rounded-2xl border border-border bg-bg p-6 text-on" data-has-devices={remote.phones.length > 0 || undefined} role="dialog" aria-modal="true" aria-labelledby="tv-remote-title">
+    <GlassCard as="section" blur={12} tint={theme === "dark" ? 0.78 : 0.88} optics={FREETV_DIALOG_OPTICS} className="tv-remote-dialog w-full max-w-lg rounded-2xl border border-border bg-bg p-6 text-on" data-has-devices={remote.phones.length > 0 || undefined} role="dialog" aria-modal="true" aria-labelledby="tv-remote-title">
       <header className="tv-remote-header flex items-center justify-between gap-4">
         <h2 id="tv-remote-title" className="text-lg font-semibold">手机遥控</h2>
-        <button className="hg-chip-strong h-10 px-3" disabled={working} onClick={onClose}>关闭</button>
+        <Button size="sm" disabled={working} onClick={onClose}>关闭</Button>
       </header>
-      <button className="tv-remote-switch" type="button" role="switch" aria-checked={remote.enabled}
-        data-tv-initial disabled={busy} onClick={() => void run(async () => {
-          if (remote.enabled) {
-            setCode(null);
-            setSeconds(0);
-          }
-          await remote.setServiceEnabled(!remote.enabled);
-        })}>
-        允许手机遥控
-        <span className="tv-remote-switch-track" aria-hidden="true"/>
-      </button>
+      <div className="tv-remote-switch">
+        <Switch size="md" theme={theme} color="#30d158" data-tv-initial ariaLabel="允许手机遥控" label="允许手机遥控" labelSide="left" checked={remote.enabled} disabled={busy}
+          onChange={next => void run(async () => {
+            if (!next) {
+              setCode(null);
+              setSeconds(0);
+            }
+            await remote.setServiceEnabled(next);
+          })}/>
+      </div>
       {remote.enabled && !remote.changing && remote.connection && <div className="tv-remote-connection mt-4">
         <p role="status">{remote.connection.kind === "app" ? `${remote.connection.name} · App 已连接` : "浏览器临时连接"}</p>
         <p className="mt-1 text-sm text-mut">连接于 {new Date(remote.connection.startedAt * 1000).toLocaleString()}</p>
-        <button className="hg-chip-strong mt-3 h-10 px-3" disabled={busy} onClick={() => void run(async () => {
+        <Button size="sm" className="mt-3" disabled={busy} onClick={() => void run(async () => {
           await remote.disconnect();
           setCode(null);
-        })}>断开连接</button>
+        })}>断开连接</Button>
       </div>}
       {remote.enabled && !remote.changing && <div className="tv-remote-scan mt-4" data-has-code={(code && seconds > 0) || undefined}>
         {code && seconds > 0 && <div className="tv-remote-pair flex items-center gap-5">
@@ -294,9 +299,9 @@ export function TvRemotePanel({ remote, onClose }: {
         </div>}
         {loadingCode && seconds === 0 && <p role="status" className="text-mut">正在生成二维码…</p>}
         {!loadingCode && code && seconds === 0 && <p role="status" className="text-mut">二维码已过期。</p>}
-        <button className="hg-chip-strong mt-3 h-10 px-3" disabled={busy} onClick={() => void showCode()}>
+        <Button size="sm" className="mt-3" disabled={busy} onClick={() => void showCode()}>
           {code ? "刷新二维码" : "显示二维码"}
-        </button>
+        </Button>
       </div>}
       {remote.phones.length > 0 && <div className="tv-remote-devices mt-4 max-h-[28vh] overflow-y-auto border-t border-border pt-3">
         {[false, true].map(blocked => {
@@ -314,16 +319,16 @@ export function TvRemotePanel({ remote, onClose }: {
                   最近连接 {new Date(phone.lastConnectedAt * 1000).toLocaleString()}
                 </p>}
               </div>
-              <button className="hg-chip-strong px-3 py-2" disabled={busy} onClick={() => void run(async () => {
+              <Button size="sm" disabled={busy} onClick={() => void run(async () => {
                 await invoke("tv_remote_manage", { install: phone.id, blocked });
                 await remote.refreshPhones();
                 setCode(null);
-              })}>{blocked ? "解除拒绝" : "撤销授权"}</button>
+              })}>{blocked ? "解除拒绝" : "撤销授权"}</Button>
             </div>)}
           </section>;
         })}
       </div>}
       {(error || remote.error) && <p role="status" className="tv-remote-message mt-3 text-mut">{error || remote.error}</p>}
-    </section>
+    </GlassCard>
   </div>;
 }

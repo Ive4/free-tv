@@ -1,5 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { IconButton, SegmentedControl } from "../components/ui";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Button, GlassNativeSelect, IconButton, SegmentedControl } from "../components/ui";
+import { Checkbox } from "../components/liquid-glass/controls/Checkbox";
+import { Switch } from "../components/liquid-glass/controls/Switch";
+import { GlassCard } from "../components/liquid-glass/glass-card";
+import { GlassInput } from "../components/liquid-glass/glass-input";
 import { IBack, ICheck, IChevR, ICpu, IFileText, IList, IPlugin, IPlus, IRefresh, ISearch, ISource, ITrash } from "../icons";
 import { pluginError, type InstalledPlugin } from "../plugins/client";
 import type { Endpoint, Setting } from "../plugins/protocol";
@@ -16,6 +20,7 @@ import "../plugins/cinema-management.css";
 import { movedBefore } from "../plugins/HomeArrangement";
 import { filterGroup, groupPlugins, SourceCheckLabel, sourceCheckLabels, SourceTypeLabel, sourceType, type SourceGroup } from "../plugins/sourceGroups";
 import { canCheckSource, canScanSource, type SourceCheckProgress, type SourceCheckScope } from "../plugins/useSourceChecks";
+import { FREETV_DIALOG_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 
 type DetailSelection = Exclude<SourceCheckScope, { kind: "all" }>;
 type AvailabilityMode = "invalid" | "restore" | "undo";
@@ -51,7 +56,7 @@ function SourceAddress({ address }: { address: string }) {
     }
   }
   return <div className="source-address"><code ref={value} title={address}>{address}</code>
-    <button type="button" onClick={() => void copy()}>{message || "复制地址"}</button>
+    <Button size="sm" onClick={() => void copy()}>{message || "复制地址"}</Button>
   </div>;
 }
 
@@ -87,10 +92,10 @@ function SourceCheckAction({ scope, plugins, label, disabled, ownProgress, showQ
   }, [savedQuery, prefs.sourceCheckDefaultQuery]);
 
   if (ownProgress?.running) {
-    return <button type="button" disabled={ownProgress.stopped} onClick={stop}
+    return <Button size="sm" disabled={ownProgress.stopped} onClick={stop}
       aria-label={scope.kind === "group" ? "停止检测此组" : "停止检测此来源"}>
       {ownProgress.stopped ? "正在停止" : "停止检测"}
-    </button>;
+    </Button>;
   }
   if (showQuery) {
     const trimmed = query.trim();
@@ -110,15 +115,15 @@ function SourceCheckAction({ scope, plugins, label, disabled, ownProgress, showQ
       event.preventDefault();
       void run(plugins, scope, trimmed || undefined);
     }}>
-      <input aria-label="用于检测的片名" placeholder={prefs.sourceCheckDefaultQuery} value={query} maxLength={200}
-        disabled={disabled || saving || progress?.running} onChange={event => setQuery(event.target.value)}/>
-      <button type="submit" className="primary" disabled={disabled || saving || progress?.running}>测试</button>
-      {onSaveQuery && <button type="button" disabled={disabled || saving || progress?.running || !isModified}
-        onClick={() => void handleSave()}>{saving ? "保存中" : "保存"}</button>}
+      <GlassInput aria-label="用于检测的片名" placeholder={prefs.sourceCheckDefaultQuery} value={query} maxLength={200}
+        disabled={disabled || saving || progress?.running} onValueChange={setQuery}/>
+      <Button variant="primary" size="sm" type="submit" disabled={disabled || saving || progress?.running}>测试</Button>
+      {onSaveQuery && <Button size="sm" disabled={disabled || saving || progress?.running || !isModified}
+        onClick={() => void handleSave()}>{saving ? "保存中" : "保存"}</Button>}
     </form>;
   }
-  return <button type="button" className="primary" disabled={disabled || progress?.running}
-    onClick={() => void run(plugins, scope)}>{label}</button>;
+  return <Button variant="primary" size="sm" disabled={disabled || progress?.running}
+    onClick={() => void run(plugins, scope)}>{label}</Button>;
 }
 
 function SourceGroupDetail({ group, onSelectPlugin, onClose, onMark, busy }: {
@@ -141,8 +146,8 @@ function SourceGroupDetail({ group, onSelectPlugin, onClose, onMark, busy }: {
       <div className="source-group-detail-actions">
         <SourceCheckAction scope={{ kind: "group", key: group.key }} plugins={group.plugins} label="检测此组"
           disabled={busy || !eligible.length} ownProgress={ownProgress}/>
-        {candidates.length > 0 && <button type="button" disabled={busy || progress?.running} onClick={() => onMark(candidates)}>标记本组无效片源</button>}
-        {!isMobile && <button type="button" onClick={onClose}>收起</button>}
+        {candidates.length > 0 && <Button size="sm" disabled={busy || progress?.running} onClick={() => onMark(candidates)}>标记本组无效片源</Button>}
+        {!isMobile && <Button size="sm" onClick={onClose}>收起</Button>}
       </div>
     </header>
     {group.address && <SourceAddress key={group.address} address={group.address}/>}
@@ -175,6 +180,8 @@ function SourceGroupDetail({ group, onSelectPlugin, onClose, onMark, busy }: {
 function MarkInvalidDialog({ plugins, busy, error, onClose, onConfirm }: {
   plugins: InstalledPlugin[]; busy: boolean; error: string; onClose: () => void; onConfirm: (targets: AvailabilityTarget[]) => void;
 }) {
+  const { theme } = useGlassPreferences();
+  const listId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState(() => new Set(plugins.map(plugin => plugin.meta.id)));
   useEffect(() => {
@@ -186,22 +193,29 @@ function MarkInvalidDialog({ plugins, busy, error, onClose, onConfirm }: {
   const targets = plugins.filter(plugin => selected.has(plugin.meta.id)).map(availabilityTarget);
   return <dialog ref={dialog} className="source-invalid-dialog" aria-labelledby="source-invalid-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-    <h2 id="source-invalid-title">将片源标记为无效</h2>
-    <p className="hpp-muted">分类和搜索将隐藏这些片源及其内容。插件中心仍可复测，收藏和播放记录继续保留。</p>
-    <ErrorMessage error={error}/>
-    <ul>{plugins.map(plugin => <li key={plugin.meta.id}><label>
-      <input type="checkbox" checked={selected.has(plugin.meta.id)} disabled={busy} onChange={event => {
-        const next = new Set(selected);
-        if (event.target.checked) next.add(plugin.meta.id); else next.delete(plugin.meta.id);
-        setSelected(next);
-      }}/>
-      <span><strong>{plugin.meta.name}</strong><small>{plugin.sourceCheck?.reason}</small></span>
-    </label></li>)}</ul>
-    <div className="source-invalid-actions">
-      <button type="button" autoFocus disabled={busy} onClick={onClose}>取消</button>
-      <button type="button" className="primary" disabled={busy || !targets.length}
-        onClick={() => onConfirm(targets)}>确认标记无效（{targets.length}）</button>
-    </div>
+    <GlassCard as="div" blur={12} tint={theme === "dark" ? 0.8 : 0.9} optics={FREETV_DIALOG_OPTICS} className="hg-dialog-glass-frame source-invalid-frame">
+      <div className="hg-dialog-scroll source-invalid-scroll">
+        <h2 id="source-invalid-title">将片源标记为无效</h2>
+        <p className="hpp-muted">分类和搜索将隐藏这些片源及其内容。插件中心仍可复测，收藏和播放记录继续保留。</p>
+        <ErrorMessage error={error}/>
+        <ul>{plugins.map((plugin, index) => {
+          const itemId = `${listId}-${index}`;
+          return <li key={plugin.meta.id}><div className="flex items-start gap-2.5 py-2">
+            <Checkbox id={itemId} size="sm" theme={theme} ariaLabel={plugin.meta.name} checked={selected.has(plugin.meta.id)} disabled={busy} onChange={checked => {
+              const next = new Set(selected);
+              if (checked) next.add(plugin.meta.id); else next.delete(plugin.meta.id);
+              setSelected(next);
+            }}/>
+            <label htmlFor={itemId} className="cursor-pointer min-w-0 flex-1"><strong>{plugin.meta.name}</strong><small>{plugin.sourceCheck?.reason}</small></label>
+          </div></li>;
+        })}</ul>
+        <div className="source-invalid-actions">
+          <Button autoFocus disabled={busy} onClick={onClose}>取消</Button>
+          <Button variant="primary" disabled={busy || !targets.length}
+            onClick={() => onConfirm(targets)}>确认标记无效（{targets.length}）</Button>
+        </div>
+      </div>
+    </GlassCard>
   </dialog>;
 }
 
@@ -211,6 +225,7 @@ export default function Plugins({onBack,focusId,importResultId,remoteImport}: {o
   return <div className={`hpp-page hpp-plugins-page refined-page cinema-management${isMobile ? " refined-mobile" : ""}`}><ErrorMessage error={host.error}/><PluginManagement plugins={plugins} reload={host.reload} focusId={focusId} importResultId={importResultId} remoteImport={remoteImport} onBack={onBack}/></div>;
 }
 function PluginManagement({ plugins, reload, focusId = "", importResultId, remoteImport, onBack }: { plugins: InstalledPlugin[]; reload: () => Promise<void>; focusId?: string; importResultId?: string; remoteImport?: RemoteImport; onBack: () => void }) {
+  const { theme } = useGlassPreferences();
   const request = usePluginRequests();
   const { plugins: installedPlugins, prefs, setPrefs, sourceChecks, pluginImport, pluginList } = useHost();
   const drag = useRef<{ id: string; kind: "source" | "resolver"; pointerId: number; startY: number; y: number; timer: number; active: boolean; targetId: string; after: boolean } | null>(null);
@@ -229,7 +244,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
     finally { setBusy(false); }
   };
   const [filter,setFilter]=useState("");
-  const [kindFilter,setKindFilter]=useState("all");
+  const [kindFilter,setKindFilter]=useState<"all" | "source" | "resolver">("all");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [markDialog, setMarkDialog] = useState<InstalledPlugin[] | null>(null);
   const [lastMarked, setLastMarked] = useState<AvailabilityTarget[]>([]);
@@ -383,17 +398,17 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
         </p></div>
       </button>
       <button className="plugin-reorder-handle" aria-label={`长按拖动 ${p.meta.name} 排序`} title="长按拖动排序；键盘可用上下方向键" disabled={busy} onPointerDown={e=>beginDrag(e,p.meta.id,kind)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={clearDrag} onLostPointerCapture={clearDrag} onKeyDown={e=>{if(e.key==="ArrowUp"||e.key==="ArrowDown"){e.preventDefault();keyMove(p.meta.id,kind,e.key==="ArrowUp"?-1:1);}}}>⠿</button>
-      <button type="button" className="plugin-enable-switch" role="switch" aria-checked={configuredEnabled && !p.sourceInvalid} aria-label={"启用 "+p.meta.name} disabled={busy || p.sourceInvalid} onClick={()=>void perform("enable",{id:p.meta.id,enabled:!configuredEnabled})}><span/></button>
+      <Switch size="sm" theme={theme} color="#30d158" className="plugin-enable-switch" ariaLabel={"启用 "+p.meta.name} checked={configuredEnabled && !p.sourceInvalid} disabled={busy || p.sourceInvalid} onChange={next=>void perform("enable",{id:p.meta.id,enabled:next})}/>
     </article>;
   }
   return <><header className="hpp-header cinema-management-header">
     <IconButton aria-label="返回" onClick={showMobileDetail ? closeDetail : onBack}><IBack size={20}/></IconButton>
     <h1>{showMobileDetail ? selectedPlugin?.meta.name ?? selectedGroup?.name ?? "插件中心" : "插件中心"}</h1>
     {tab === "installed" && pluginList.kind === "ready" && !showMobileDetail &&
-      <button type="button" className="plugin-sync-trigger" aria-expanded={syncOpen}
+      <Button size="sm" className="plugin-sync-trigger" aria-expanded={syncOpen}
         aria-controls={syncOpen ? "plugin-config-sync" : undefined} onClick={() => setSyncOpen(open => !open)}>
         <IRefresh size={16}/>WebDAV 同步
-      </button>}
+      </Button>}
     <nav className="hpp-provider-tabs" aria-label="插件中心分栏" hidden={showMobileDetail} data-tv-remote-confirm>
       <SegmentedControl className="plugin-management-segments" label="插件视图" value={tab} onChange={setTab} options={[
         { value: "installed", label: <><IList size={16}/>{isMobile ? "已安装" : "已安装插件"}
@@ -410,47 +425,45 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
     {(hasPlugins || progress?.running) && <div className="source-management-tools">
       {hasPlugins && <div className="plugin-list-toolbar">
         <div className="plugin-search-field">
-          <ISearch size={17}/>
-          <input className="refined-plugin-filter" type="search" aria-label="查找来源或订阅" placeholder="查找来源或订阅"
-            value={filter} onChange={event => setFilter(event.target.value)}/>
+          <GlassInput size="sm" start={<ISearch size={15}/>} className="w-full" type="search" aria-label="查找来源或订阅" placeholder="查找来源或订阅"
+            value={filter} onValueChange={setFilter} onClear={() => setFilter("")}/>
         </div>
-        {kindFilter !== "resolver" && <select className="plugin-state-filter" aria-label="片源状态"
+        {kindFilter !== "resolver" && <GlassNativeSelect className="plugin-state-filter" aria-label="片源状态"
           value={sourceFilter} onChange={event => setSourceFilter(event.target.value)}>
           <option value="all">全部状态</option>
           {Object.entries(sourceStates).map(([id, label]) => <option key={id} value={id}>仅{label}</option>)}
-        </select>}
+        </GlassNativeSelect>}
       </div>}
       <div className="plugin-list-toolbar">
-        {hasPlugins && <nav className="plugin-kind-tabs" aria-label="插件类型">
-          {[["all", "全部"], ["source", "内容源"], ["resolver", "解析器"]].map(([id, label]) =>
-            <button type="button" key={id} aria-pressed={kindFilter === id} onClick={() => {
-              setKindFilter(id);
-              if (id === "resolver") setSourceFilter("all");
-            }}>{label}</button>)}
-        </nav>}
-        <button type="button" className="primary source-scan-trigger" disabled={busy || (progress?.running ? progress.stopped : !checkable.length)}
+        {hasPlugins && <SegmentedControl as="nav" className="plugin-kind-tabs" label="插件类型" value={kindFilter}
+          options={[{ value: "all", label: "全部" }, { value: "source", label: "内容源" }, { value: "resolver", label: "解析器" }]}
+          onChange={id => {
+            setKindFilter(id);
+            if (id === "resolver") setSourceFilter("all");
+          }}/>}
+        <Button variant="primary" size="sm" className="source-scan-trigger" disabled={busy || (progress?.running ? progress.stopped : !checkable.length)}
           onClick={() => progress?.running ? sourceChecks.stop() : void sourceChecks.run(checkable, { kind: "all" })}>
           {!progress?.running && <ICheck size={16}/>}
           {progress?.running ? progress.stopped ? "正在停止" : "停止检测" : "一键检测"}
-        </button>
+        </Button>
       </div>
       <div className="source-scan-feedback">
         <p className="source-scan-summary" role="status">{scanStatus}</p>
         {progress?.running && <progress aria-label="来源检测进度" max={progress.total} value={progress.completed}/>}
         {(invalidCandidates.length > 0 || undoTargets.length > 0) && <div className="source-scan-actions">
-          {invalidCandidates.length > 0 && <button type="button" disabled={busy || progress?.running}
-            onClick={() => openMarkDialog(invalidCandidates)}>标记无效（{invalidCandidates.length}）</button>}
-          {invalidCandidates.length > 0 && <button type="button" disabled={busy || progress?.running}
-            onClick={() => void sourceChecks.run(invalidCandidates, { kind: "all" }, undefined, { includeInvalid: true })}>仅重测无效</button>}
-          {undoTargets.length > 0 && <button type="button" disabled={busy || progress?.running}
-            onClick={() => void changeAvailability("undo", undoTargets)}>撤销标记</button>}
+          {invalidCandidates.length > 0 && <Button size="sm" disabled={busy || progress?.running}
+            onClick={() => openMarkDialog(invalidCandidates)}>标记无效（{invalidCandidates.length}）</Button>}
+          {invalidCandidates.length > 0 && <Button size="sm" disabled={busy || progress?.running}
+            onClick={() => void sourceChecks.run(invalidCandidates, { kind: "all" }, undefined, { includeInvalid: true })}>仅重测无效</Button>}
+          {undoTargets.length > 0 && <Button size="sm" disabled={busy || progress?.running}
+            onClick={() => void changeAvailability("undo", undoTargets)}>撤销标记</Button>}
         </div>}
         {progress?.error && <ErrorMessage error={progress.error}/>}
       </div>
     </div>}
     <ErrorMessage error={error} />
 
-    {!hasPlugins && <div className="hpp-empty"><ICpu size={40}/><h2>还没有安装插件</h2><p>导入数据源开始观看，或添加解析器拓展播放能力。</p><button className="primary" onClick={() => setTab("import")}>导入插件</button></div>}
+    {!hasPlugins && <div className="hpp-empty"><ICpu size={40}/><h2>还没有安装插件</h2><p>导入数据源开始观看，或添加解析器拓展播放能力。</p><Button variant="primary" onClick={() => setTab("import")}>导入插件</Button></div>}
     {hasPlugins && !matchingGroups.length && <p className="hpp-muted">没有匹配的来源或订阅。</p>}
     <div className="hpp-installed source-roster">{matchingGroups.map(({ group, matches }) => {
       const [plugin] = group.plugins;
@@ -474,15 +487,15 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
               {groupEnabled ? `${enabled} / ${group.plugins.length} 已启用${unavailable ? ` · ${unavailable} 无效` : ""}` : "整组已停用"}
             </span>
           </button>
-          <button type="button" className="source-group-expand" aria-expanded={open} disabled={!!query}
+          <IconButton size="sm" className="source-group-expand" aria-expanded={open} disabled={!!query}
             aria-label={`${open ? "收起" : "展开"} ${group.name}`}
-            onClick={() => setExpanded(old => ({ ...old, [group.key]: open ? 0 : 20 }))}><IChevR size={14}/></button>
-          <button type="button" className="plugin-enable-switch" role="switch" aria-checked={groupEnabled} aria-label={`启用 ${group.name} 插件组`} disabled={busy}
-            onClick={() => void perform("groups.enable", { id: plugin.meta.id, enabled: !groupEnabled })}><span/></button>
+            onClick={() => setExpanded(old => ({ ...old, [group.key]: open ? 0 : 20 }))}><IChevR size={14}/></IconButton>
+          <Switch size="sm" theme={theme} color="#30d158" className="plugin-enable-switch" checked={groupEnabled} ariaLabel={`启用 ${group.name} 插件组`} disabled={busy}
+            onChange={next => void perform("groups.enable", { id: plugin.meta.id, enabled: next })}/>
         </div>
         <code className="source-roster-address" title={group.address}>{group.address}</code>
         {open && <div className="source-group-members">{matches.slice(0, visible).map(p => renderPlugin(p, false))}
-          {matches.length > visible && <button className="source-more" onClick={() => setExpanded(old => ({ ...old, [group.key]: visible + 20 }))}>显示更多（{visible} / {matches.length}）</button>}
+          {matches.length > visible && <Button size="sm" className="source-more" onClick={() => setExpanded(old => ({ ...old, [group.key]: visible + 20 }))}>显示更多（{visible} / {matches.length}）</Button>}
         </div>}
       </section>;
     })}</div>
@@ -493,11 +506,11 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
         <h2>{selectedPlugin.meta.name} <small>v{selectedPlugin.meta.version}</small></h2>
         <p>{selectedPlugin.meta.id} · {selectedPlugin.sourceInvalid && selectedPlugin.enabled ? "无效" : statuses[selectedPlugin.status]} <SourceTypeLabel type={sourceType(selectedPlugin)}/></p>
         <p>{selectedPlugin.meta.description}</p>
-        {parentGroup ? <button type="button" className="source-parent-group" aria-label={`查看分组 ${parentGroup.name}`}
-          onClick={() => selectGroup(parentGroup)}>{parentGroup.name}</button>
+        {parentGroup ? <Button size="sm" className="source-parent-group" aria-label={`查看分组 ${parentGroup.name}`}
+          onClick={() => selectGroup(parentGroup)}>{parentGroup.name}</Button>
           : <small>{selectedPlugin.origin?.manifestName||selectedPlugin.source||"粘贴代码"}</small>}
         {!parentGroup && selectedPlugin.origin?.location && <SourceAddress key={selectedPlugin.origin.location} address={selectedPlugin.origin.location}/>}
-      </div><button type="button" onClick={closeDetail}>收起</button></div>
+      </div><Button size="sm" onClick={closeDetail}>收起</Button></div>
       <ErrorMessage error={selectedPlugin.error?.message||""}/>
       {selectedPlugin.meta.kind !== "resolver" && <>
         <div className="source-check-detail">
@@ -518,10 +531,10 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
               label={selectedPlugin.sourceCheck || selectedPlugin.sourceInvalid ? "复测来源" : "检测来源"}
               disabled={busy || !canCheckSource(selectedPlugin)} ownProgress={pluginProgress}/>
             {selectedPlugin.enabled && selectedPlugin.sourceInvalid && selectedPlugin.sourceCheck?.state === "available" &&
-              <button type="button" disabled={busy || progress?.running}
-                onClick={() => void changeAvailability("restore", [availabilityTarget(selectedPlugin)])}>恢复启用</button>}
-            {invalidCandidates.includes(selectedPlugin) && <button type="button" disabled={busy || progress?.running}
-              onClick={() => openMarkDialog([selectedPlugin])}>标记此片源无效</button>}
+              <Button size="sm" disabled={busy || progress?.running}
+                onClick={() => void changeAvailability("restore", [availabilityTarget(selectedPlugin)])}>恢复启用</Button>}
+            {invalidCandidates.includes(selectedPlugin) && <Button size="sm" disabled={busy || progress?.running}
+              onClick={() => openMarkDialog([selectedPlugin])}>标记此片源无效</Button>}
           </div>
         </div>
         {!!selectedPlugin.sourceCheck?.evidence?.length && <ul className="source-check-evidence" aria-label="检测证据">
@@ -534,7 +547,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
         {pluginProgress && <SourceCheckProgressView progress={pluginProgress}/>}
       </>}
       <PluginOptions key={selectedPlugin.meta.id+selectedPlugin.revision} plugin={selectedPlugin} reload={reload}>
-        <section className="plugin-maintenance"><h3>版本维护</h3>{selectedPlugin.enabled&&selectedPlugin.status!=="ready"&&<button disabled={busy} onClick={()=>void perform("retry",{id:selectedPlugin.meta.id})}>重试初始化</button>}{selectedPlugin.canRestore&&<button disabled={busy} onClick={()=>void perform("restore",{id:selectedPlugin.meta.id})}>恢复上一可用版本</button>}<button onClick={()=>setTab("import")}><IRefresh size={16}/>插件更新与订阅</button><button className="danger" disabled={busy} onClick={()=>{if(window.confirm("移除「"+selectedPlugin.meta.name+"」及其本地存储与 Cookie？"))void perform("remove",{id:selectedPlugin.meta.id});}}><ITrash size={16}/>移除插件</button></section>
+        <section className="plugin-maintenance"><h3>版本维护</h3>{selectedPlugin.enabled&&selectedPlugin.status!=="ready"&&<Button size="sm" disabled={busy} onClick={()=>void perform("retry",{id:selectedPlugin.meta.id})}>重试初始化</Button>}{selectedPlugin.canRestore&&<Button size="sm" disabled={busy} onClick={()=>void perform("restore",{id:selectedPlugin.meta.id})}>恢复上一可用版本</Button>}<Button size="sm" onClick={()=>setTab("import")}><IRefresh size={16}/>插件更新与订阅</Button><Button size="sm" className="danger" disabled={busy} onClick={()=>{if(window.confirm("移除「"+selectedPlugin.meta.name+"」及其本地存储与 Cookie？"))void perform("remove",{id:selectedPlugin.meta.id});}}><ITrash size={16}/>移除插件</Button></section>
       </PluginOptions>
     </section> : <div className="hpp-empty"><ICpu size={32}/><h2>插件详情</h2><p>从左侧选择插件或分组。</p></div>}</aside></div>}
     {markDialog && <MarkInvalidDialog plugins={markDialog} busy={busy} error={error} onClose={() => setMarkDialog(null)}
@@ -544,6 +557,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
 }
 
 function PluginOptions({ plugin: p, reload, children }: { plugin: InstalledPlugin; reload: () => Promise<void>; children?: ReactNode }) {
+  const { theme } = useGlassPreferences();
   const request = usePluginRequests();
   const [settings, setSettings] = useState<Record<string, unknown>>({}), [endpoints, setEndpoints] = useState<Endpoint[]>([]), [logs, setLogs] = useState<unknown[]>([]), [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -562,29 +576,29 @@ function PluginOptions({ plugin: p, reload, children }: { plugin: InstalledPlugi
   return <div className="hpp-options"><ErrorMessage error={error} />
     <div className="plugin-forms-column"><PluginForms plugin={p} /></div><div className="plugin-options-column">
     <label className="hpp-setting">代理访问
-      <select value={p.proxyMode} disabled={busy} onChange={e => void update("proxy.plugin.set", { mode: e.target.value })}>
+      <GlassNativeSelect value={p.proxyMode} disabled={busy} onChange={e => void update("proxy.plugin.set", { mode: e.target.value })}>
         <option value="default">跟随应用（{p.defaultProxyPolicy === "auto" ? "自动" : p.defaultProxyEnabled ? "使用默认代理" : "直连"}）</option>
         <option value="direct">直连</option>
         <option value="proxy">使用代理</option>
         <option value="auto">自动</option>
-      </select>
+      </GlassNativeSelect>
     </label>
-    {p.meta.settings?.map(s => <div className="hpp-setting" key={s.key}><label htmlFor={`setting-${s.key}`}>{s.label}<small>{s.description}</small></label><SettingInput setting={s} value={settings[s.key]} disabled={busy || !settingsLoaded} onChange={v => setSettings(old => ({ ...old, [s.key]: v }))} /><button disabled={busy || !settingsLoaded} onClick={() => void update("settings.set", { key: s.key, value: settings[s.key] })}>保存</button></div>)}
+    {p.meta.settings?.map(s => <div className="hpp-setting" key={s.key}><label htmlFor={`setting-${s.key}`}>{s.label}<small>{s.description}</small></label><SettingInput setting={s} theme={theme} value={settings[s.key]} disabled={busy || !settingsLoaded} onChange={v => setSettings(old => ({ ...old, [s.key]: v }))} /><Button size="sm" disabled={busy || !settingsLoaded} onClick={() => void update("settings.set", { key: s.key, value: settings[s.key] })}>保存</Button></div>)}
     {notice && <p role="status" className="hpp-muted">{notice}</p>}
-    {canUseEndpoints && !!endpoints.length && <label className="hpp-setting">站点线路<select value={p.endpoint?.id || ""} disabled={busy} onChange={e => void update("endpoint.set", { endpointId: e.target.value })}>{endpoints.map(e => <option value={e.id} key={e.id}>{e.label || e.id} · {e.url}</option>)}</select></label>}
-    {canUseEndpoints && <div className="hpp-distribution-buttons"><button disabled={busy} onClick={() => {
+    {canUseEndpoints && !!endpoints.length && <label className="hpp-setting">站点线路<GlassNativeSelect value={p.endpoint?.id || ""} disabled={busy} onChange={e => void update("endpoint.set", { endpointId: e.target.value })}>{endpoints.map(e => <option value={e.id} key={e.id}>{e.label || e.id} · {e.url}</option>)}</GlassNativeSelect></label>}
+    {canUseEndpoints && <div className="hpp-distribution-buttons"><Button size="sm" disabled={busy} onClick={() => {
       setBusy(true); setError(""); void request<Endpoint[]>("endpoint.list", {id:p.meta.id,refresh:true}).then(async r=>{setEndpoints(r);setProbes([]);await reload();}).catch(e=>setError(pluginError(e))).finally(()=>setBusy(false));
-    }}>刷新站点线路</button><button disabled={busy} onClick={() => {
+    }}>刷新站点线路</Button><Button size="sm" disabled={busy} onClick={() => {
       setBusy(true);setError("");void request<typeof probes>("endpoint.probe", {id:p.meta.id}).then(setProbes).catch(e=>setError(pluginError(e))).finally(()=>setBusy(false));
-    }}>探测站点线路</button></div>}
+    }}>探测站点线路</Button></div>}
     {!!probes.length && <ul className="hpp-probes">{probes.map(result=><li key={result.id}>{endpoints.find(e=>e.id===result.id)?.label||result.id} · {result.ok?`可达 · ${result.latencyMs} ms`:result.error||`HTTP ${result.status}`}</li>)}</ul>}
-    <button onClick={() => void request<unknown[]>("logs", { id: p.meta.id }).then(setLogs).catch(e => setError(pluginError(e)))}><IFileText size={16}/>读取运行日志</button>
+    <Button size="sm" onClick={() => void request<unknown[]>("logs", { id: p.meta.id }).then(setLogs).catch(e => setError(pluginError(e)))}><IFileText size={16}/>读取运行日志</Button>
     {!!logs.length && <pre className="hpp-logs">{logs.map(x => JSON.stringify(x)).join("\n")}</pre>}{children}</div>
   </div>;
 }
-function SettingInput({ setting: s, value, disabled, onChange }: { setting: Setting; value: unknown; disabled: boolean; onChange: (v: unknown) => void }) {
+function SettingInput({ setting: s, theme, value, disabled, onChange }: { setting: Setting; theme: "dark" | "light"; value: unknown; disabled: boolean; onChange: (v: unknown) => void }) {
   const id = `setting-${s.key}`;
-  if (s.type === "switch") return <input id={id} type="checkbox" disabled={disabled} checked={value === true} onChange={e => onChange(e.target.checked)} />;
-  if (s.type === "select") return <select id={id} disabled={disabled} value={String(value ?? "")} onChange={e => onChange(e.target.value)}>{s.options?.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>;
-  return <input id={id} type={s.type === "number" ? "number" : s.type === "password" ? "password" : "text"} disabled={disabled} placeholder={s.placeholder} min={s.min} max={s.max} value={String(value ?? "")} onChange={e => onChange(s.type === "number" ? Number(e.target.value) : e.target.value)} />;
+  if (s.type === "switch") return <Checkbox id={id} size="sm" theme={theme} disabled={disabled} checked={value === true} onChange={onChange} />;
+  if (s.type === "select") return <GlassNativeSelect id={id} disabled={disabled} value={String(value ?? "")} onChange={e => onChange(e.target.value)}>{s.options?.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</GlassNativeSelect>;
+  return <GlassInput id={id} type={s.type === "number" ? "number" : s.type === "password" ? "password" : "text"} disabled={disabled} placeholder={s.placeholder} min={s.min} max={s.max} value={String(value ?? "")} onValueChange={v => onChange(s.type === "number" ? Number(v) : v)} />;
 }

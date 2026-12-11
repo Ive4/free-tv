@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Button, SegmentedControl } from "../components/ui";
 import type { Channel, Page, Programme } from "./protocol";
 import { type InstalledPlugin, pluginError } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
@@ -24,7 +25,7 @@ export default function LivePage({ plugin, onBack, active }: { plugin: Installed
     finally { if (n === epoch.current) setBusy(false); }
   };
   useEffect(() => { setPage(null); void load(); return () => { epoch.current++; }; }, [group]);
-  return <BrowseFrame className="cinema-content-page" title={`${plugin.meta.name} · 直播`} tools={<button onClick={onBack}>返回</button>}>
+  return <BrowseFrame className="cinema-content-page" title={`${plugin.meta.name} · 直播`} tools={<Button size="sm" onClick={onBack}>返回</Button>}>
     <div className={channel ? "cinema-live has-channel" : "cinema-live"}>
       {channel && <section className="cinema-live-stage" aria-labelledby="live-channel-name">
         <h2 id="live-channel-name">{channel.name}</h2>
@@ -33,16 +34,13 @@ export default function LivePage({ plugin, onBack, active }: { plugin: Installed
       </section>}
       <section className="cinema-live-directory" aria-label="频道">
         <Notice error={error}/>
-        <div className="hpp-source-tabs" role="group" aria-label="频道分组">
-          <button aria-pressed={!group} onClick={() => setGroup("")}>全部频道</button>
-          {groups.map(g => <button key={g.id} aria-pressed={group === g.id} onClick={() => setGroup(g.id)}>{g.label}</button>)}
-        </div>
+        <SegmentedControl className="hpp-source-tabs" label="频道分组" value={group} onChange={setGroup} options={[{ value: "", label: "全部频道" }, ...groups.map(g => ({ value: g.id, label: g.label }))]} />
         <div className="hpp-channel-grid">{page?.items.map(c => <ChannelCard key={c.id} logo={c.logo ? logos[logoIndex++] : undefined} channel={c} selected={c.id === channel?.id} select={() => setChannel(c)}/>)}</div>
         {busy && <p role="status" className="cinema-content-state">正在读取频道…</p>}
         {!busy && page && !page.items.length && <p className="cinema-content-state">暂无频道</p>}
         <div className="cinema-content-actions">
-          {error && <button onClick={() => void load()}>重试频道</button>}
-          {page?.next && <button disabled={busy} onClick={() => void load(page.next || undefined)}>更多频道</button>}
+          {error && <Button size="sm" onClick={() => void load()}>重试频道</Button>}
+          {page?.next && <Button size="sm" disabled={busy} onClick={() => void load(page.next || undefined)}>更多频道</Button>}
         </div>
       </section>
     </div>
@@ -58,7 +56,7 @@ function Programmes({ plugin, channelId }: { plugin: InstalledPlugin; channelId:
     try { setRows(await request<Programme[]>("call", { id: plugin.meta.id, method: "live.getProgrammes", args: { channelId, from, to: from + 24 * 3600_000 } })); }
     catch (e) { setError(pluginError(e)); } finally { setBusy(false); }
   };
-  return <section className="cinema-live-programmes"><button aria-expanded={open} onClick={() => {
+  return <section className="cinema-live-programmes"><Button size="sm" aria-expanded={open} onClick={() => {
     setOpen(v => !v); if (!open && !rows && !busy) void load();
-  }}>节目单</button>{open && <><Notice error={error}/>{busy && <p role="status">正在读取节目单…</p>}{error && <button disabled={busy} onClick={() => void load()}>重试节目单</button>}{rows?.map((r, i) => <article className="hpp-programme" key={i}><time>{new Date(r.startAt).toLocaleTimeString()} – {new Date(r.endAt).toLocaleTimeString()}</time><strong>{r.title}</strong><p>{r.description}</p></article>)}{rows && !rows.length && <p>暂无节目单</p>}</>}</section>;
+  }}>节目单</Button>{open && <><Notice error={error}/>{busy && <p role="status">正在读取节目单…</p>}{error && <Button size="sm" disabled={busy} onClick={() => void load()}>重试节目单</Button>}{rows?.map((r, i) => <article className="hpp-programme" key={i}><time>{new Date(r.startAt).toLocaleTimeString()} – {new Date(r.endAt).toLocaleTimeString()}</time><strong>{r.title}</strong><p>{r.description}</p></article>)}{rows && !rows.length && <p>暂无节目单</p>}</>}</section>;
 }

@@ -1,4 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Button, GlassNativeSelect } from "../components/ui";
+import { GlassInput } from "../components/liquid-glass/glass-input";
 import { onPluginAuthFailure, openPluginLink, pluginCommand, pluginError, releaseMedia, type InstalledPlugin } from "./client";
 import type { AuthMethod, AuthResult, Form, ImageRef, PluginFailure, UserProfile } from "./protocol";
 import { usePluginRequests } from "./usePluginRequests";
@@ -112,12 +114,12 @@ export default function PluginForms({ plugin }: { plugin: InstalledPlugin }) {
   return <section className="hpp-forms" aria-label="插件账号与操作">
     {hasAuth && <div className="hpp-account"><h3>插件账号</h3>
       {accountError && <p role="alert" className="hpp-error">{accountError}</p>}
-      {profile ? <div className="hpp-profile">{images[0] && profile.avatar && <img src={images[0]} alt="账号头像" />}<div><strong>{profile.name}</strong>{profile.description && <p>{profile.description}</p>}{profile.stats && <p>{Object.entries(profile.stats).map(([label, count]) => `${label} ${count}`).join(" · ")}</p>}</div><button disabled={busy || loading} onClick={() => void logout()}>退出登录</button></div> : <div className="hpp-form-actions">{methods.methods.map(m => <button disabled={busy || loading} key={m.id} onClick={() => choose({ ...m, kind: "auth" })}>{m.label}</button>)}{!loading && !methods.methods.length && <p className="hpp-muted">暂无可用登录方式</p>}</div>}
-      {methods.registerUrl && <button className="hpp-register" onClick={() => void openPluginLink(methods.registerUrl!).catch(e => setAccountError(pluginError(e)))}>注册账号</button>}
+      {profile ? <div className="hpp-profile">{images[0] && profile.avatar && <img src={images[0]} alt="账号头像" />}<div><strong>{profile.name}</strong>{profile.description && <p>{profile.description}</p>}{profile.stats && <p>{Object.entries(profile.stats).map(([label, count]) => `${label} ${count}`).join(" · ")}</p>}</div><Button size="sm" disabled={busy || loading} onClick={() => void logout()}>退出登录</Button></div> : <div className="hpp-form-actions">{methods.methods.map(m => <Button size="sm" disabled={busy || loading} key={m.id} onClick={() => choose({ ...m, kind: "auth" })}>{m.label}</Button>)}{!loading && !methods.methods.length && <p className="hpp-muted">暂无可用登录方式</p>}</div>}
+      {methods.registerUrl && <Button size="sm" className="hpp-register" onClick={() => void openPluginLink(methods.registerUrl!).catch(e => setAccountError(pluginError(e)))}>注册账号</Button>}
     </div>}
     {hasUi && <div className="hpp-actions"><h3>插件操作</h3>{actionsError && <p role="alert" className="hpp-error">{actionsError}</p>}<div className="hpp-action-list">{actions.map(a => <button key={a.id} aria-label={a.label} disabled={busy || loading} onClick={() => choose({ ...a, kind: "ui" })}><span>{a.label}{a.description && <small>{a.description}</small>}</span><IChevR size={16}/></button>)}</div></div>}
     {loading && <p role="status" className="hpp-muted">正在读取账号与操作…</p>}
-    {(accountError || actionsError) && <button disabled={loading || busy} onClick={() => setRefresh(n => n + 1)}>重新读取账号与操作</button>}
+    {(accountError || actionsError) && <Button size="sm" disabled={loading || busy} onClick={() => setRefresh(n => n + 1)}>重新读取账号与操作</Button>}
     {target && <form className="hpp-form" aria-label={target.form?.title || target.label} data-tv-fill-private={target.kind === "auth" || undefined} onSubmit={e => { e.preventDefault(); if (!busy && !missingRequired) void submit(target, values); }}>
       <h3>{target.form?.title || target.label}</h3>{target.form?.description && <p className="hpp-muted">{target.form.description}</p>}
       {target.form?.fields.map((field, i) => {
@@ -126,11 +128,11 @@ export default function PluginForms({ plugin }: { plugin: InstalledPlugin }) {
         if (field.type === "hidden") return <input key={field.key} type="hidden" value={value} readOnly />;
         return <div className="hpp-form-field" key={field.key} data-tv-fill-private={field.type === "captcha" || undefined}><label htmlFor={id}>{field.label || field.key}{field.required && <span aria-hidden="true"> *</span>}</label>
           {image && <img className="hpp-captcha" src={image} alt={field.label ? `${field.label}题面` : "验证码题面"} />}
-          {field.type === "select" ? <select id={id} aria-label={field.label || field.key} disabled={busy} required={field.required} value={value} onChange={e => setValues(old => ({ ...old, [field.key]: e.target.value }))}><option value="">请选择</option>{field.options?.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select> : <input id={id} aria-label={field.label || field.key} disabled={busy} required={field.required} value={value} placeholder={field.placeholder} type={field.type === "password" || field.type === "email" || field.type === "number" ? field.type : "text"} step={field.type === "number" ? "any" : undefined} inputMode={field.type === "otp" ? "numeric" : undefined} autoComplete={field.type === "password" ? "current-password" : field.type === "otp" ? "one-time-code" : "off"} onChange={e => setValues(old => ({ ...old, [field.key]: e.target.value }))} />}
+          {field.type === "select" ? <GlassNativeSelect id={id} aria-label={field.label || field.key} disabled={busy} required={field.required} value={value} onChange={e => setValues(old => ({ ...old, [field.key]: e.target.value }))}><option value="">请选择</option>{field.options?.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</GlassNativeSelect> : <GlassInput id={id} aria-label={field.label || field.key} disabled={busy} required={field.required} value={value} placeholder={field.placeholder} type={field.type === "password" || field.type === "email" || field.type === "number" ? field.type : "text"} step={field.type === "number" ? "any" : undefined} inputMode={field.type === "otp" ? "numeric" : undefined} autoComplete={field.type === "password" ? "current-password" : field.type === "otp" ? "one-time-code" : "off"} onValueChange={next => setValues(old => ({ ...old, [field.key]: next }))} />}
         </div>;
       })}
       {error && <p role="alert" className="hpp-error">{error}</p>}
-      <div className="hpp-form-actions">{target.form && <button className="primary" type="submit" disabled={busy || missingRequired}>{busy ? "正在提交…" : target.form.submitLabel || "提交"}</button>}<button type="button" disabled={busy} onClick={closeForm}>取消</button></div>
+      <div className="hpp-form-actions">{target.form && <Button variant="primary" size="sm" type="submit" disabled={busy || missingRequired}>{busy ? "正在提交…" : target.form.submitLabel || "提交"}</Button>}<Button size="sm" disabled={busy} onClick={closeForm}>取消</Button></div>
     </form>}
     {notice && <p role="status" className="hpp-form-notice">{notice}</p>}
   </section>;

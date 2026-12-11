@@ -1,9 +1,13 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Button, IconButton } from "../components/ui";
 import { IClose, IGrid, ISearch, ISource } from "../icons";
 import { registerBackHandler } from "../back";
 import type { InstalledPlugin } from "./client";
 import { groupPlugins } from "./sourceGroups";
 import SourceStrip from "./SourceStrip";
+import { GlassCard } from "../components/liquid-glass/glass-card";
+import { GlassInput } from "../components/liquid-glass/glass-input";
+import { FREETV_DIALOG_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 
 function sourceItem(plugin: InstalledPlugin) {
   return {
@@ -18,6 +22,7 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
   selectedId: string;
   onSelect: (id: string) => void;
 }) {
+  const { theme } = useGlassPreferences();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [groupKey, setGroupKey] = useState("");
@@ -73,7 +78,7 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
       close();
     }
   }}>
-    <button type="button" aria-label="展开全部片源" title="展开全部片源" disabled={!plugins.length}
+    <IconButton size="sm" aria-label="展开全部片源" title="展开全部片源" disabled={!plugins.length}
       aria-haspopup="dialog" aria-expanded={overviewOpen} aria-controls={overviewId}
       className="source-strip-control category-source-expand" onClick={event => {
         overview.current!.toggleAttribute("data-motion", event.detail > 0);
@@ -81,15 +86,15 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
         setOverviewOpen(true);
       }}>
       <IGrid size={18}/>
-    </button>
-    <button type="button" ref={trigger} aria-label="找片源" title="找片源" aria-expanded={open} aria-controls={filtersId}
+    </IconButton>
+    <IconButton size="sm" ref={trigger} aria-label="找片源" title="找片源" aria-expanded={open} aria-controls={filtersId}
       className="source-strip-control category-source-find" onClick={() => open ? close() : setOpen(true)}>
       <ISearch size={18}/>
-    </button>
+    </IconButton>
     <div id={filtersId} hidden={!open} className="category-source-filters">
       {open && <>
-        <input type="search" aria-label="搜索片源名称" placeholder="搜索片源名称" value={query} autoFocus
-          onChange={event => setQuery(event.target.value)}
+        <GlassInput type="search" aria-label="搜索片源名称" placeholder="搜索片源名称" value={query} autoFocus
+          onValueChange={setQuery} onClear={() => setQuery("")}
           onKeyDown={event => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing && items.length === 1) {
               event.preventDefault();
@@ -103,35 +108,35 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
       aria-labelledby={overviewId + "-title"}
       onCancel={event => { event.preventDefault(); closeOverview(); }}
       onClick={event => { if (event.target === event.currentTarget) closeOverview(event.detail > 0); }}>
-      <div className="category-overview-frame">
+      <GlassCard as="div" blur={12} tint={theme === "dark" ? 0.8 : 0.9} optics={FREETV_DIALOG_OPTICS} className="category-overview-frame">
         <header className="category-overview-header">
           <h2 id={overviewId + "-title"}>全部片源</h2>
           <span aria-live="polite">{activeGroup.plugins.length} 个</span>
-          <button type="button" aria-label="关闭全部片源" className="source-strip-control"
-            onClick={event => closeOverview(event.detail > 0)}><IClose size={18}/></button>
+          <IconButton size="sm" aria-label="关闭全部片源" className="source-strip-control"
+            onClick={event => closeOverview(event.detail > 0)}><IClose size={18}/></IconButton>
         </header>
         <div className="category-overview-body">
           <nav className="category-overview-groups" aria-label="片源分组">
-            {groups.map(group => <button type="button" className="category-overview-group" key={group.key}
+            {groups.map(group => <Button size="sm" className="category-overview-group" key={group.key}
               aria-pressed={group.key === activeGroup.key} title={group.name} onClick={() => {
                 setGroupKey(group.key);
                 overviewList.current!.scrollTop = 0;
-              }}>{group.name}</button>)}
+              }}>{group.name}</Button>)}
           </nav>
           <div className="category-overview-list" ref={overviewList}>
             {activeGroup.plugins.length ? <div className="category-overview-grid">
               {activeGroup.plugins.map(plugin => {
                 const { id, label, icon } = sourceItem(plugin);
-                return <button type="button" className="category-overview-choice" key={id} title={label}
+                return <Button size="sm" className="category-overview-choice" key={id} title={label}
                   aria-pressed={id === selectedId} onClick={event => { closeOverview(event.detail > 0); select(id, "direct"); }}>
                   <span className="source-strip-glyph" aria-hidden="true">{icon}</span>
                   <span className="source-strip-name">{label}</span>
-                </button>;
+                </Button>;
               })}
             </div> : <p className="hpp-muted">暂无可选片源</p>}
           </div>
         </div>
-      </div>
+      </GlassCard>
     </dialog>
   </div>;
 }

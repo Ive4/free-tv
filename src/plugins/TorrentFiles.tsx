@@ -1,3 +1,4 @@
+import { Button } from "../components/ui";
 import { type TorrentFileChoice } from "./client";
 
 export default function TorrentFiles({ files, busy, onChoose, onCancel }: {
@@ -10,11 +11,11 @@ export default function TorrentFiles({ files, busy, onChoose, onCancel }: {
     <h2>选择种子文件</h2>
     <ul className="max-h-64 overflow-auto">
       {files.map(file => <li key={file.index}>
-        <button type="button" disabled={busy} onClick={() => onChoose(file.index)}>
+        <Button size="sm" disabled={busy} onClick={() => onChoose(file.index)}>
           {file.name} · {(file.length / (1024 * 1024)).toFixed(1)} MiB
-        </button>
+        </Button>
       </li>)}
     </ul>
-    <button type="button" onClick={onCancel}>取消选文件</button>
+    <Button size="sm" onClick={onCancel}>取消选文件</Button>
   </section>;
 }

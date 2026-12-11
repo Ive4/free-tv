@@ -1,6 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { registerBackHandler } from "../back";
 import { Button, IconButton, Modal, Panel, Toggle } from "../components/ui";
+import { GlassCard } from "../components/liquid-glass/glass-card";
+import { GlassInput } from "../components/liquid-glass/glass-input";
+import { FREETV_DIALOG_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 import { IBack, IChevronDown, IDownload, IFileText, ILink, IMic, IMore, IQrScan, IRefresh, ISettings, ISparkF, ITelevision } from "../icons";
 import { BrowseFrame, Notice } from "../plugins/BrowsePages";
 import { pluginCommand, type InstalledPlugin } from "../plugins/client";
@@ -170,8 +173,8 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
   if (connected) return <RemoteControl key={connected.id} tv={connected} onBack={() => void closeRemote()} onClose={finishConnection} openSmart={openSmart}/>;
   const hasSaved = !!devices?.saved.length;
   return <section className="hg-my-tvs" aria-label="我的电视">
-      {occupied && <Modal open onClose={cancelTakeover}>
-        <section className="p-5" role="alertdialog" aria-modal="true" aria-labelledby={pageId + "-takeover"} aria-describedby={pageId + "-takeover-help"}>
+      {occupied && <Modal open alert onClose={cancelTakeover} aria-labelledby={pageId + "-takeover"} aria-describedby={pageId + "-takeover-help"}>
+        <section className="p-5">
           <h2 id={pageId + "-takeover"}>电视已有客户端连接</h2>
           <p id={pageId + "-takeover-help"} className="mt-2 text-mut">要断开目前的客户端，并连接到「{occupied.name}」吗？</p>
           <div className="hg-my-tvs-actions mt-4">
@@ -189,10 +192,10 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
           <p>{waiting.name}</p>
           {waiting.comparison && <p>请核对电视上的配对码 <strong className="hg-my-tvs-code">{waiting.comparison}</strong></p>}
         </div>
-        <button onClick={() => void operate(async () => {
+        <Button size="sm" onClick={() => void operate(async () => {
           await command({ kind: "cancelPair" });
           setWaiting(undefined);
-        })} disabled={busy}>取消申请</button>
+        })} disabled={busy}>取消申请</Button>
       </section>}
       <Notice error={error || devices?.error || ""}/>
       {!devices && busy && <p role="status">正在查找电视…</p>}
@@ -211,12 +214,12 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
                   <p><span className={ready ? "hg-my-tvs-online" : undefined}>{tv.needsApproval ? "需重新配对" : tv.connected ? "已连接" : tv.online ? "在线" : "离线"}</span> · {tv.id.slice(0, 6)}</p>
                 </div>
               </div>
-              <button className={ready ? "primary" : undefined} aria-describedby={rowId} disabled={busy || !!waiting} onClick={() => void operate(async () => {
+              <Button size="sm" variant={ready ? "primary" : "secondary"} aria-describedby={rowId} disabled={busy || !!waiting} onClick={() => void operate(async () => {
                 try { await pairReply(await command<PairReply>({ kind: tv.needsApproval ? "request" : "connect", id: tv.id })); }
                 catch (cause) { await reload(); throw cause; }
-              })}>{tv.needsApproval ? "重新配对" : tv.connected ? "打开遥控" : "连接"}</button>
-              <button className="hg-my-tvs-icon-button" aria-label={`管理 ${name}`} aria-expanded={managing === tv.id} aria-controls={rowId + "-manage"} disabled={busy}
-                onClick={() => setManaging(managing === tv.id ? undefined : tv.id)}><IMore size={20}/></button>
+              })}>{tv.needsApproval ? "重新配对" : tv.connected ? "打开遥控" : "连接"}</Button>
+              <IconButton size="sm" className="hg-my-tvs-icon-button" aria-label={`管理 ${name}`} aria-expanded={managing === tv.id} aria-controls={rowId + "-manage"} disabled={busy}
+                onClick={() => setManaging(managing === tv.id ? undefined : tv.id)}><IMore size={20}/></IconButton>
               <div id={rowId + "-manage"} className="hg-my-tvs-management" hidden={managing !== tv.id}>
                 {tv.lastConnected > 0 && <p>最近连接 {new Date(tv.lastConnected * 1000).toLocaleString()}</p>}
                 {editing?.id === tv.id ? <form onSubmit={event => {
@@ -228,21 +231,21 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
                   });
                 }}>
                   <label htmlFor={rowId + "-remark"}>电视备注</label>
-                  <input id={rowId + "-remark"} value={editing.remark} maxLength={48} onChange={event => setEditing({ ...editing, remark: event.currentTarget.value })}/>
+                  <GlassInput id={rowId + "-remark"} value={editing.remark} maxLength={48} onValueChange={remark => setEditing({ ...editing, remark })}/>
                   <div className="hg-my-tvs-actions">
-                    <button type="submit" className="primary" disabled={busy}>保存</button>
-                    <button type="button" onClick={() => setEditing(undefined)} disabled={busy}>取消</button>
+                    <Button variant="primary" size="sm" type="submit" disabled={busy}>保存</Button>
+                    <Button size="sm" onClick={() => setEditing(undefined)} disabled={busy}>取消</Button>
                   </div>
                 </form> : forgetting?.id === tv.id ? <div className="hg-my-tvs-confirm">
                   <h3>忘记 {name}？</h3>
                   <p>{onlyLocal ? "将从手机移除。电视上的授权可在电视的「我的 → 手机遥控」中清理。" : "将从手机移除设备，并撤销电视授权。"}</p>
                   <div className="hg-my-tvs-actions">
-                    <button className="danger" disabled={busy} onClick={() => void forget()}>{onlyLocal ? "只从手机移除" : "忘记并撤销"}</button>
-                    <button disabled={busy} onClick={() => setForgetting(undefined)}>取消</button>
+                    <Button size="sm" className="danger" disabled={busy} onClick={() => void forget()}>{onlyLocal ? "只从手机移除" : "忘记并撤销"}</Button>
+                    <Button size="sm" disabled={busy} onClick={() => setForgetting(undefined)}>取消</Button>
                   </div>
                 </div> : <div className="hg-my-tvs-actions">
-                  <button disabled={busy} onClick={() => { setForgetting(undefined); setEditing({ id: tv.id, remark: tv.remark }); }}>编辑备注</button>
-                  <button className="danger" disabled={busy} onClick={() => { setEditing(undefined); setForgetting(tv); setOnlyLocal(false); }}>忘记设备</button>
+                  <Button size="sm" disabled={busy} onClick={() => { setForgetting(undefined); setEditing({ id: tv.id, remark: tv.remark }); }}>编辑备注</Button>
+                  <Button size="sm" className="danger" disabled={busy} onClick={() => { setEditing(undefined); setForgetting(tv); setOnlyLocal(false); }}>忘记设备</Button>
                 </div>}
               </div>
             </li>;
@@ -253,11 +256,11 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
         <h2 id={pageId + "-add"}>添加电视</h2>
         {devices?.saved.length === 0 && !waiting && <p>在电视上打开「我的 → 手机遥控」，扫描二维码完成配对。</p>}
         <div className="hg-my-tvs-add-actions">
-          <button className={hasSaved ? undefined : "primary"} disabled={busy || !!waiting} onClick={() => void operate(async () => {
+          <Button size="sm" variant={hasSaved ? "secondary" : "primary"} disabled={busy || !!waiting} onClick={() => void operate(async () => {
             const scan = await command<{ link?: string }>({ kind: "scanCamera" });
             if (scan.link) await pairReply(await command<PairReply>({ kind: "scan", link: scan.link }));
-          })}><IQrScan size={19}/>扫描电视二维码</button>
-          <button aria-expanded={showLink} aria-controls={pageId + "-link"} onClick={() => setShowLink(!showLink)}><ILink size={18}/>粘贴链接</button>
+          })}><IQrScan size={19}/>扫描电视二维码</Button>
+          <Button size="sm" aria-expanded={showLink} aria-controls={pageId + "-link"} onClick={() => setShowLink(!showLink)}><ILink size={18}/>粘贴链接</Button>
         </div>
         <form id={pageId + "-link"} className="hg-my-tvs-link" hidden={!showLink} onSubmit={event => {
           event.preventDefault();
@@ -266,14 +269,14 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
             setLink("");
           });
         }}>
-          <input aria-label="电视扫码链接" placeholder="粘贴电视二维码链接" inputMode="url" value={link} onChange={event => setLink(event.currentTarget.value)}/>
-          <button disabled={busy || !!waiting || !link.trim()}>连接</button>
+          <GlassInput aria-label="电视扫码链接" placeholder="粘贴电视二维码链接" inputMode="url" value={link} onValueChange={setLink}/>
+          <Button size="sm" type="submit" disabled={busy || !!waiting || !link.trim()}>连接</Button>
         </form>
       </section>
       <section aria-labelledby={pageId + "-nearby"}>
         <div className="hg-my-tvs-section-heading">
           <h2 id={pageId + "-nearby"}>附近的电视</h2>
-          <button className="hg-my-tvs-icon-button" aria-label="刷新附近的电视" disabled={busy} onClick={() => void operate(() => reload(true))}><IRefresh size={19}/></button>
+          <IconButton size="sm" className="hg-my-tvs-icon-button" aria-label="刷新附近的电视" disabled={busy} onClick={() => void operate(() => reload(true))}><IRefresh size={19}/></IconButton>
         </div>
         {devices?.nearby.length === 0 && <p className="hg-my-tvs-empty">暂未发现电视。请确认手机和电视在同一网络。</p>}
         {!!devices?.nearby.length && <ul className="hg-my-tvs-list hg-my-tvs-nearby">
@@ -282,9 +285,9 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
               <span className="hg-my-tvs-device-icon"><ITelevision size={21}/></span>
               <div><h3 id={pageId + "-" + tv.id}>{tv.name}</h3><p>{tv.id.slice(0, 6)}</p></div>
             </div>
-            <button aria-describedby={pageId + "-" + tv.id} disabled={busy || !!waiting} onClick={() => void operate(async () => {
+            <Button size="sm" aria-describedby={pageId + "-" + tv.id} disabled={busy || !!waiting} onClick={() => void operate(async () => {
               await pairReply(await command<PairReply>({ kind: "request", id: tv.id }));
-            })}>申请配对</button>
+            })}>申请配对</Button>
           </li>)}
         </ul>}
       </section>
@@ -386,7 +389,7 @@ function RemoteControl({ tv, onBack, onClose, openSmart }: {
   }, [tv.id, tv.name]);
 
   return <section className="hg-phone-remote-control" aria-label="电视遥控">
-    <div className="hg-my-tvs-section-heading"><h2>{tv.name}</h2><button onClick={onBack}>断开</button></div>
+    <div className="hg-my-tvs-section-heading"><h2>{tv.name}</h2><Button size="sm" onClick={onBack}>断开</Button></div>
     <Notice error={error}/>
     <div className="hg-remote-shared-page" ref={surface}/>
     {voice && <VoiceDialog mode={voiceMode} setMode={setVoiceMode} close={closeVoice}/>}
@@ -488,8 +491,9 @@ function VoiceDialog({ mode, setMode, close }: {
     session.timer = window.setTimeout(poll, 150);
   }
 
+  const { theme } = useGlassPreferences();
   return <div className="fixed inset-0 z-50 grid place-items-center bg-black/70">
-    <section className="mx-4 w-[calc(100%-2rem)] max-w-md rounded-2xl bg-bg p-5 text-on" role="dialog" aria-modal="true" aria-label="离线语音指令">
+    <GlassCard as="section" blur={12} tint={theme === "dark" ? 0.78 : 0.88} optics={FREETV_DIALOG_OPTICS} className="mx-4 w-[calc(100%-2rem)] max-w-md rounded-2xl bg-bg p-5 text-on" role="dialog" aria-modal="true" aria-label="离线语音指令">
       <h2 className="text-lg font-semibold">离线语音指令</h2>
       <div className="hg-voice-transcript" role="region" aria-label="实时转写" tabIndex={0}>
         {transcript || <span>说的话会显示在这里</span>}
@@ -504,7 +508,7 @@ function VoiceDialog({ mode, setMode, close }: {
         : mode === "hold" ? "按住录音，松手发送" : "开始后，说完即可自动发送"}</p>
       <Notice error={error}/>
       <div className="hpp-distribution-buttons">
-        {mode === "hold" ? <button type="button" className="primary hg-voice-hold"
+        {mode === "hold" ? <Button variant="primary" size="sm" className="hg-voice-hold"
           disabled={phase === "finishing"}
           onContextMenu={event => event.preventDefault()}
           onPointerDown={event => {
@@ -530,13 +534,13 @@ function VoiceDialog({ mode, setMode, close }: {
               if (recording.current) stop();
               else start();
             }
-          }}>{phase === "recording" ? "松手发送" : "按住说话"}</button>
-          : <button type="button" className="primary" disabled={phase === "finishing"}
-            onClick={phase === "recording" ? stop : start}>{phase === "recording" ? "立即发送" : "开始录音"}</button>}
-        <button onClick={() => { cancelRecording(); close(null); }}>取消</button>
-        {error && <button onClick={() => void command({ kind: "voiceSettings" }).catch(cause => setError(message(cause)))}>系统设置</button>}
+          }}>{phase === "recording" ? "松手发送" : "按住说话"}</Button>
+          : <Button variant="primary" size="sm" disabled={phase === "finishing"}
+            onClick={phase === "recording" ? stop : start}>{phase === "recording" ? "立即发送" : "开始录音"}</Button>}
+        <Button size="sm" onClick={() => { cancelRecording(); close(null); }}>取消</Button>
+        {error && <Button size="sm" onClick={() => void command({ kind: "voiceSettings" }).catch(cause => setError(message(cause)))}>系统设置</Button>}
       </div>
-    </section>
+    </GlassCard>
   </div>;
 }
 

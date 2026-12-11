@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Button } from "../components/ui";
 import { pluginError, type ExternalMedia } from "./client";
 
 export default function ExternalPlayback({ target, onCancel, onOpened }: {
@@ -43,9 +44,11 @@ export default function ExternalPlayback({ target, onCancel, onOpened }: {
   return <section className="hpp-notice max-h-[50vh] overflow-y-auto" aria-label="外部播放确认">
     <p>在外部应用打开{target.app ? ` · ${target.app}` : ""}</p>
     <p className="break-all select-text">{target.url}</p>
-    <button disabled={busy || opened} onClick={() => void open()}>{busy ? "正在打开…" : "确认打开"}</button>
-    <button disabled={busy} onClick={() => void copy()}>复制地址</button>
-    <button disabled={busy} onClick={onCancel}>{opened ? "关闭" : "取消"}</button>
+    <div className="flex flex-wrap gap-2 mt-2">
+      <Button variant="primary" size="sm" disabled={busy || opened} onClick={() => void open()}>{busy ? "正在打开…" : "确认打开"}</Button>
+      <Button size="sm" disabled={busy} onClick={() => void copy()}>复制地址</Button>
+      <Button size="sm" disabled={busy} onClick={onCancel}>{opened ? "关闭" : "取消"}</Button>
+    </div>
     {message && <p role="status">{message}</p>}
   </section>;
 }

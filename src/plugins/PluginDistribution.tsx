@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Button, GlassNativeSelect } from "../components/ui";
+import { Checkbox } from "../components/liquid-glass/controls/Checkbox";
+import { useGlassPreferences } from "../components/liquidGlassSupport";
 import LoadingStatus from "../components/LoadingStatus";
 import { pluginCommand, pluginError, type InstalledPlugin } from "./client";
 import type { PluginFailure } from "./protocol";
@@ -94,7 +97,7 @@ function ImportProgressPanel({ task, onCancel }: { task: ActiveImport; onCancel:
     <progress aria-label="插件导入进度" max={total} value={completed}/>
     <p className="hpp-muted">成功 {completed - failed} · 失败 {failed}</p>
     <p className="hpp-muted">{task.stopping ? "正在取消…" : error ? `暂时无法读取进度 · ${error}` : currentName || "准备导入…"}</p>
-    <div className="hpp-distribution-buttons"><button type="button" disabled={!progress || task.stopping} onClick={onCancel}>取消导入</button></div>
+    <div className="hpp-distribution-buttons"><Button size="sm" disabled={!progress || task.stopping} onClick={onCancel}>取消导入</Button></div>
   </section>;
 }
 
@@ -102,6 +105,8 @@ export default function PluginDistribution({ plugins, reload, active, importResu
   plugins: InstalledPlugin[]; reload: () => Promise<void>;
   active: boolean; importResultId?: string; remoteImport?: RemoteImport; onViewInstalled: () => void;
 }) {
+  const { theme } = useGlassPreferences();
+  const listId = useId();
   const request = usePluginRequests();
   const host = useHost();
   const { pluginImport: { start, cancel, retryFailed, running, result } } = host;
@@ -206,21 +211,24 @@ export default function PluginDistribution({ plugins, reload, active, importResu
       : []);
     setSelected(old => [...old.filter(key => !sameIdKeys.has(key)), item.key]);
   };
-  const renderItem = (item: ImportItem) => <label key={item.key} className="hpp-distribution-item">
-    <input type="checkbox" aria-label={`选择 ${item.name}`} checked={selectedKeys.has(item.key)} disabled={busy || !!item.error} onChange={event => toggleItem(item, event.target.checked)} />
-    <span><strong>{item.name}</strong>{item.kind && <small>{importKinds.find(option => option.kind === item.kind)?.label}</small>}
-      {item.id && <small>{item.id} {item.version && `· v${item.version}`}{item.installedVersion && ` · 已安装 v${item.installedVersion}`}</small>}
-      {item.description && <small>{item.description}</small>}{item.source && item.source !== item.name && <small>{item.source}</small>}{item.error && <small className="hpp-danger">{item.error.message}</small>}</span>
-  </label>;
+  const renderItem = (item: ImportItem, index: number) => {
+    const itemId = `${listId}-${index}-${item.key}`;
+    return <div key={item.key} className="hpp-distribution-item flex items-start gap-2.5">
+      <Checkbox id={itemId} size="sm" theme={theme} ariaLabel={`选择 ${item.name}`} checked={selectedKeys.has(item.key)} disabled={busy || !!item.error} onChange={checked => toggleItem(item, checked)} />
+      <label htmlFor={itemId} className="min-w-0 flex-1 cursor-pointer"><strong>{item.name}</strong>{item.kind && <small>{importKinds.find(option => option.kind === item.kind)?.label}</small>}
+        {item.id && <small>{item.id} {item.version && `· v${item.version}`}{item.installedVersion && ` · 已安装 v${item.installedVersion}`}</small>}
+        {item.description && <small>{item.description}</small>}{item.source && item.source !== item.name && <small>{item.source}</small>}{item.error && <small className="hpp-danger">{item.error.message}</small>}</label>
+    </div>;
+  };
   const previewKinds = importKinds.filter(option => preview?.items.some(item => item.kind === option.kind));
   const canPickDirectory = platform === "android" && kind !== "tvbox" && kind !== "m3u";
   return <div className="plugin-distribution-grid">
     <section className="hpp-import"><h2><ILink size={18}/>读取来源</h2>
       <label className="hpp-read-kind">来源类型
-        <select className="settings-select" value={kind} disabled={busy} onChange={event => {
+        <GlassNativeSelect className="settings-select" value={kind} disabled={busy} onChange={event => {
           const next = importKinds.find(option => option.kind === event.target.value);
           if (next) selectKind(next.kind);
-        }}>{importKinds.map(option => <option key={option.kind} value={option.kind}>{option.label}</option>)}</select>
+        }}>{importKinds.map(option => <option key={option.kind} value={option.kind}>{option.label}</option>)}</GlassNativeSelect>
       </label>
       <form className="hpp-distribution-location" onSubmit={e => {
         e.preventDefault();
@@ -229,31 +237,31 @@ export default function PluginDistribution({ plugins, reload, active, importResu
         <textarea aria-label="来源地址" placeholder="每行一个网址、GitHub 仓库（如 owner/repo）、本地路径或分享链接" rows={3} spellCheck={false}
           value={location} onChange={e => setLocation(e.target.value)}
           data-tv-fill-blocked={busy || undefined} />
-        <button disabled={busy || !locations.length}>读取</button>
+        <Button size="sm" type="submit" disabled={busy || !locations.length}>读取</Button>
       </form>
-      {busy && <button onClick={() => request.cancelAll()}>取消当前操作</button>}
+      {busy && <Button size="sm" onClick={() => request.cancelAll()}>取消当前操作</Button>}
     </section>
     <section className="plugin-local-import"><h2><IFileText size={18}/>本地文件</h2><div className="hpp-distribution-buttons">
-        <button className="primary" disabled={busy} onClick={() => void run(async () => {
+        <Button variant="primary" size="sm" disabled={busy} onClick={() => void run(async () => {
           await read({ locations: await invoke<string[]>("pick_plugin_files", { kind: kind === "auto" ? null : kind }) });
-        })}>读取文件</button>
-        {canPickDirectory && <button disabled={busy} onClick={() => void run(async () => {
+        })}>读取文件</Button>
+        {canPickDirectory && <Button size="sm" disabled={busy} onClick={() => void run(async () => {
           setDirectoryFiles(await invoke<{ name: string; location: string }[]>("pick_plugin_directory"));
-        })}>选择列表所在目录</button>}
+        })}>选择列表所在目录</Button>}
       </div>
       {canPickDirectory && directoryFiles.length > 0 && <div
         className="hpp-distribution-buttons"
         aria-label="目录中的列表文件"
       >
-        {directoryFiles.map(file => <button key={file.location} disabled={busy} onClick={() => void run(async () => {
+        {directoryFiles.map(file => <Button size="sm" key={file.location} disabled={busy} onClick={() => void run(async () => {
           await read({ locations: [file.location] });
           setDirectoryFiles([]);
-        })}>{file.name}</button>)}
-        <button disabled={busy} onClick={() => setDirectoryFiles([])}>关闭目录</button>
+        })}>{file.name}</Button>)}
+        <Button size="sm" disabled={busy} onClick={() => setDirectoryFiles([])}>关闭目录</Button>
       </div>}
       <details><summary data-tv-remote-confirm>粘贴内容<IChevronDown size={16}/></summary>
         <textarea aria-label="来源内容" placeholder="粘贴插件代码、配置、规则或分享链接" spellCheck={false} value={code} onChange={e => setCode(e.target.value)} />
-        <button disabled={busy || !code.trim()} onClick={() => void run(() => read({ content: code.trim() }))}>读取内容</button>
+        <Button size="sm" disabled={busy || !code.trim()} onClick={() => void run(() => read({ content: code.trim() }))}>读取内容</Button>
       </details>
     </section>
     {reading && <LoadingStatus>正在读取插件…</LoadingStatus>}
@@ -263,13 +271,13 @@ export default function PluginDistribution({ plugins, reload, active, importResu
       {previewKinds.length > 0 && kind === "auto" && <p className="hpp-muted">已识别为 {previewKinds.map(option => option.label).join("、")}</p>}
       {preview.description && <p className="hpp-muted">{preview.description}</p>}
       {subscriptions.length > 0 && <div className="hpp-distribution-buttons">
-        {unsavedLocations.length > 1 && <button disabled={busy} onClick={() => void saveSubscriptions(preview.token, unsavedLocations)}>保存全部订阅（{unsavedLocations.length}）</button>}
-        {subscriptions.map(subscription => <button key={subscription.location} disabled={busy || subscription.saved}
+        {unsavedLocations.length > 1 && <Button size="sm" disabled={busy} onClick={() => void saveSubscriptions(preview.token, unsavedLocations)}>保存全部订阅（{unsavedLocations.length}）</Button>}
+        {subscriptions.map(subscription => <Button size="sm" key={subscription.location} disabled={busy || subscription.saved}
           onClick={() => void saveSubscriptions(preview.token, [subscription.location])}>
           {subscription.saved ? "已保存订阅" : "保存订阅"} · {subscription.name}
-        </button>)}
+        </Button>)}
       </div>}
-      {allKeys.length > 0 && <label className="hpp-check"><input type="checkbox" disabled={busy} checked={allKeys.every(key => selectedKeys.has(key))} onChange={e => setSelected(e.target.checked ? allKeys : [])} />全选可导入条目</label>}
+      {allKeys.length > 0 && <Checkbox size="sm" theme={theme} className="hpp-check" ariaLabel="全选可导入条目" label="全选可导入条目" disabled={busy} checked={allKeys.every(key => selectedKeys.has(key))} onChange={checked => setSelected(checked ? allKeys : [])} />}
       <div className="hpp-distribution-items">
         {rowsByGroup.get(undefined)?.map(renderItem)}
         {preview.groups?.map(group => <fieldset className="hpp-distribution-group" key={group.id}>
@@ -279,16 +287,16 @@ export default function PluginDistribution({ plugins, reload, active, importResu
         </fieldset>)}
       </div>
       {!preview.updatesOnly && available.length > 0 && <div className="hpp-distribution-buttons">
-        <label className="hpp-check"><input type="checkbox" checked={downgrade} disabled={busy} onChange={e => setDowngrade(e.target.checked)} />允许导入更低版本</label>
-        <label className="hpp-check"><input type="checkbox" checked={installOnly} disabled={busy} onChange={e => setInstallOnly(e.target.checked)} />仅安装，暂不启用</label>
+        <Checkbox size="sm" theme={theme} className="hpp-check" ariaLabel="允许导入更低版本" label="允许导入更低版本" checked={downgrade} disabled={busy} onChange={setDowngrade} />
+        <Checkbox size="sm" theme={theme} className="hpp-check" ariaLabel="仅安装，暂不启用" label="仅安装，暂不启用" checked={installOnly} disabled={busy} onChange={setInstallOnly} />
       </div>}
-      <div className="hpp-distribution-buttons"><button className="primary" disabled={busy || !!running || !selected.length} onClick={apply}>{preview.updatesOnly ? "安装所选更新" : "导入所选"}（{selected.length}）</button><button disabled={busy} onClick={() => replacePreview(null)}>关闭预览</button></div>
+      <div className="hpp-distribution-buttons"><Button variant="primary" size="sm" disabled={busy || !!running || !selected.length} onClick={apply}>{preview.updatesOnly ? "安装所选更新" : "导入所选"}（{selected.length}）</Button><Button size="sm" disabled={busy} onClick={() => replacePreview(null)}>关闭预览</Button></div>
     </section>}
     {result && <section className="hpp-distribution-results" aria-label="插件导入结果">
       <div className="hpp-section-title"><h3 ref={resultsTitle} tabIndex={-1}>导入结果</h3>
         {result.stage === "complete" && (result.retry || result.installed.length > 0) && <div className="hpp-distribution-buttons">
-          {result.retry && <button type="button" className="primary" onClick={retryFailed}>重试失败项（{result.retry.selected.length}）</button>}
-          {result.installed.length > 0 && <button type="button" onClick={onViewInstalled}>查看已安装</button>}
+          {result.retry && <Button variant="primary" size="sm" onClick={retryFailed}>重试失败项（{result.retry.selected.length}）</Button>}
+          {result.installed.length > 0 && <Button size="sm" onClick={onViewInstalled}>查看已安装</Button>}
         </div>}
       </div>
       {result.stage === "failed" ? <p className="hpp-danger">{result.message}</p> : <>
@@ -303,18 +311,18 @@ export default function PluginDistribution({ plugins, reload, active, importResu
     </p>)}</section>}
     <section className="hpp-subscriptions" aria-label="插件订阅"><div className="hpp-section-title"><h2><IList size={18}/>插件订阅</h2><span>{host.updates.subscriptions.length} 个列表</span></div>
       {host.updates.subscriptions.length ? host.updates.subscriptions.map(subscription => <div className="hpp-subscription" key={subscription.id}><div><strong>{subscription.name}</strong><small>{subscription.location}</small>{subscription.description && <p>{subscription.description}</p>}</div>
-        <button disabled={busy} onClick={() => void run(async () => { setUpdates([]); replacePreview(await request<ImportPreview>("subscriptions.refresh", { id: subscription.id }), true); })}>刷新订阅 · {subscription.name}</button>
-        <button disabled={busy} onClick={() => void run(async () => { await request("subscriptions.remove", { id: subscription.id }); await host.refreshUpdates(); })}>取消订阅 · {subscription.name}</button></div>) : <p className="hpp-muted">远程来源列表可在导入预览中保存为订阅。</p>}
+        <Button size="sm" disabled={busy} onClick={() => void run(async () => { setUpdates([]); replacePreview(await request<ImportPreview>("subscriptions.refresh", { id: subscription.id }), true); })}>刷新订阅 · {subscription.name}</Button>
+        <Button size="sm" disabled={busy} onClick={() => void run(async () => { await request("subscriptions.remove", { id: subscription.id }); await host.refreshUpdates(); })}>取消订阅 · {subscription.name}</Button></div>) : <p className="hpp-muted">远程来源列表可在导入预览中保存为订阅。</p>}
     </section>
     <section className="hpp-update-queue" aria-label="插件更新队列"><div className="hpp-section-title"><h2><IRefresh size={18}/>插件更新</h2>
-        <button disabled={busy || !plugins.length} onClick={() => void run(async () => {
+        <Button size="sm" disabled={busy || !plugins.length} onClick={() => void run(async () => {
           const result = await request<{ preview: ImportPreview; statuses: UpdateStatus[] }>("updates.check", { ids: plugins.map(p => p.meta.id) });
           replacePreview(result.preview.items.length ? result.preview : null); if (!result.preview.items.length) void pluginCommand("distribution.discard", { token: result.preview.token });
           setUpdates(result.statuses);
-        })}>检查插件更新</button>
+        })}>检查插件更新</Button>
     </div>{host.updates.items.map(item => <div className="hpp-subscription" key={item.id}><div><strong>{item.name} · v{item.version}</strong><small>{item.error?.message || ({available:"有新版本",deferred:"等待播放结束后安装",installed:"已更新",current:"已是此版本或更高版本",failed:"更新失败，可重新检查或恢复上一版本"})[item.status]}</small></div>
-      {["available","deferred"].includes(item.status)&&<button disabled={busy} onClick={() => void run(async () => { await request("updates.install", { ids: [item.id] }); await host.refreshUpdates(); await reload(); })}>安装更新 · {item.name}</button>}
-      <button disabled={busy} onClick={() => void run(async () => { await request("updates.dismiss", { id: item.id }); await host.refreshUpdates(); })}>忽略更新 · {item.name}</button>
+      {["available","deferred"].includes(item.status)&&<Button size="sm" disabled={busy} onClick={() => void run(async () => { await request("updates.install", { ids: [item.id] }); await host.refreshUpdates(); await reload(); })}>安装更新 · {item.name}</Button>}
+      <Button size="sm" disabled={busy} onClick={() => void run(async () => { await request("updates.dismiss", { id: item.id }); await host.refreshUpdates(); })}>忽略更新 · {item.name}</Button>
     </div>)}</section>
   </div>;
 }

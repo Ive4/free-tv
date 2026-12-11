@@ -1,4 +1,5 @@
 import PluginMediaDetail from "./PluginMediaDetail";
+import { Button } from "../components/ui";
 import { useStore } from "../store";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Episode, MediaDetail, MediaItem, Page } from "./protocol";
@@ -56,18 +57,18 @@ export default function FeedPage({ plugin, onBack, active, openMedia }: {
         onPrevious:index ? previous : undefined,
       }}
     /> : <div className="cinema-feed-empty">
-      <button onClick={onBack}>返回</button>
+      <Button size="sm" onClick={onBack}>返回</Button>
       <div>
         <h1>{plugin.meta.name} · 信息流</h1>
         <Notice error={error}/>
         {busy && <p role="status">正在读取信息流…</p>}
         {!busy && !error && <p>暂无信息流</p>}
-        {!busy && <button onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</button>}
+        {!busy && <Button size="sm" onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</Button>}
       </div>
     </div>}
     {current && error && <div className="hpp-home-errors">
       <Notice error={error}/>
-      <button disabled={busy} onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</button>
+      <Button size="sm" disabled={busy} onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</Button>
     </div>}
   </div>;
 }

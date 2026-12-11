@@ -4,11 +4,16 @@
 }
 .discovery-page.hpp-category-page .category-source-picker { padding-bottom: 4px; }
 .discovery-page.hpp-category-page > .hpp-scroll > .hpp-content { padding-top: 8px; }
-.discovery-page.hpp-category-page .category-source-picker :where(.source-strip-tabs > button, .source-strip-arrow, .category-source-expand, .category-source-find) {
+.discovery-page.hpp-category-page .category-source-picker :where(.source-strip-tabs > button:not([data-glass-host]), .source-strip-arrow:not([data-glass-host]), .category-source-expand:not([data-glass-host]), .category-source-find:not([data-glass-host])) {
   background: var(--hg-quiet-button-glass);
 }
 .discovery-page.hpp-category-page .category-source-picker .source-strip-tabs > button[aria-pressed="false"]:hover {
   background: var(--hg-button-glass);
+}
+.discovery-page.hpp-category-page .category-source-picker .source-strip-tabs > button[data-glass-host][aria-pressed="true"] {
+  background-color: var(--p-tint);
+  background-image: none;
+  color: var(--p-on);
 }
 .discovery-page.hpp-category-page .category-source-picker .source-strip-glyph {
   background: var(--p-s4);
@@ -31,20 +36,44 @@
   display: inline-block; width: 17px; height: 17px;
   border-width: 2px; border-color: var(--surface-border); border-top-color: currentColor;
 }
-.discovery-page.refined-search .refined-search-console > button {
+.discovery-page.refined-search .refined-search-console > button:not([data-glass-host]) {
   background: var(--hg-quiet-button-glass);
   color: var(--p-on);
   border: 1px solid var(--surface-border);
 }
 
-.discovery-page.refined-page .source-strip-tabs > button[aria-pressed="true"],
-.discovery-page .browse-filters button[aria-pressed="true"],
+.discovery-page.refined-page .source-strip-tabs > button:not([data-glass-host])[aria-pressed="true"],
+.discovery-page .browse-filters button:not([data-glass-host])[aria-pressed="true"],
 .discovery-page .browse-filters label.is-checked,
-.discovery-page.hpp-category-page .hpp-category-tree button[aria-pressed="true"],
-.discovery-page.hpp-category-page .refined-category-directory nav button[aria-pressed="true"] {
+.discovery-page.hpp-category-page .hpp-category-tree button:not([data-glass-host])[aria-pressed="true"] {
   background: var(--hg-button-glass);
   color: var(--p-on);
   box-shadow: var(--hg-button-rim);
+}
+.discovery-page .browse-filters button[data-glass-host][aria-pressed="true"],
+.discovery-page.hpp-category-page .hpp-category-tree button[data-glass-host][aria-pressed="true"] {
+  background-color: var(--p-tint);
+  background-image: none;
+  color: var(--p-on);
+}
+.discovery-page.hpp-category-page .refined-category-directory nav {
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.discovery-page.hpp-category-page .refined-category-directory nav button {
+  background: transparent;
+  box-shadow: none;
+  border-radius: 12px;
+}
+.discovery-page.hpp-category-page .refined-category-directory nav button[aria-pressed="true"] {
+  background: var(--p-tint);
+  color: var(--p-on);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14);
+}
+html.theme-light .discovery-page.hpp-category-page .refined-category-directory nav button[aria-pressed="true"] {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .85);
 }
 
 .discovery-page .source-strip-tabs button[aria-pressed="true"] .source-strip-detail,
@@ -67,12 +96,18 @@
   }
 }
 
-.discovery-page.hpp-category-page .hpp-content-entries button {
+.discovery-page.hpp-category-page .hpp-content-entries button:not([data-glass-host]) {
   justify-content: flex-start;
   gap: 9px;
   min-height: 48px;
   background: var(--p-s1);
   box-shadow: var(--hg-panel-rim);
+}
+.discovery-page.hpp-category-page .hpp-content-entries button[data-glass-host] {
+  justify-content: flex-start;
+  gap: 9px;
+  min-height: 48px;
+  border-radius: var(--r-md);
 }
 .discovery-page.hpp-category-page .hpp-content-entries button > .hg-icon { margin-left: auto; flex-shrink: 0; }
 .discovery-page.hpp-category-page .hpp-content-entries button strong { overflow-wrap: anywhere; }

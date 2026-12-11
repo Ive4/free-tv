@@ -24,23 +24,38 @@
 
 .hg-titlebar > .win-caption-buttons {
   position: absolute;
-  right: 4px;
-  top: 7px;
+  right: 8px;
+  top: 8px;
+  border-radius: 999px;
+  overflow: hidden;
 }
 
-.hg-titlebar-overlay > .win-caption-buttons {
-  border-radius: var(--r-sm);
-  overflow: hidden;
-  background: var(--hg-media-glass);
+.hg-titlebar > .win-caption-buttons:not([data-glass-host]) {
+  border: 1px solid var(--surface-border);
+  background: var(--hg-quiet-button-glass);
+  box-shadow: var(--hg-quiet-button-rim);
 }
-.hg-titlebar-overlay > .win-caption-buttons button { color: white; }
+
+.hg-titlebar-overlay > .win-caption-buttons:not([data-glass-host]) {
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--hg-media-edge);
+  background: var(--hg-media-glass);
+  box-shadow: var(--hg-media-rim);
+  -webkit-backdrop-filter: var(--hg-button-blur);
+  backdrop-filter: var(--hg-button-blur);
+}
+.hg-titlebar-overlay > .win-caption-buttons button,
+.hg-watch-window-actions button { color: white; }
 
 .hg-main-nav {
   --nav-ink: var(--p-on);
   --nav-tint: var(--hg-media-glass);
-  --nav-hover: rgba(80, 80, 80, .88);
+  --nav-hover: rgba(255, 255, 255, .12);
   --nav-selected: var(--p-primary);
   --nav-selected-ink: var(--p-on-primary);
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -52,20 +67,38 @@
   pointer-events: none;
 }
 
+.hg-nav-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  background: transparent;
+  pointer-events: none;
+}
+
+.hg-main-nav:has(> .hg-nav-backdrop[data-glass-ready]) {
+  background: transparent;
+  box-shadow: none;
+}
+
 .theme-light .hg-main-nav {
   --nav-tint: rgba(245, 245, 245, .72);
-  --nav-hover: rgba(210, 210, 210, .88);
+  --nav-hover: rgba(0, 0, 0, .07);
+}
+.theme-light .hg-main-nav .hg-nav-highlight {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .14);
 }
 
 .win-root:not([data-shared-canvas]) .hg-main-nav {
   --nav-ink: var(--hg-media-on);
   --nav-tint: var(--hg-media-glass);
-  --nav-hover: rgba(80, 80, 80, .88);
+  --nav-hover: rgba(255, 255, 255, .14);
   --nav-selected: var(--hg-media-on);
   --nav-selected-ink: #151515;
 }
 
 .hg-main-nav button {
+  position: relative;
   display: grid;
   place-items: center;
   padding: 0;
@@ -74,28 +107,57 @@
   border-radius: inherit;
   font-size: 14px;
   font-weight: 550;
-  background: var(--hg-quiet-button-sheen), var(--nav-tint);
-  box-shadow: var(--hg-quiet-button-rim);
+  background: transparent;
+  box-shadow: none;
+  color: var(--nav-ink);
   white-space: nowrap;
   pointer-events: auto;
 }
-.hg-main-nav button[aria-current] {
+
+.hg-main-nav button > .hg-icon {
+  position: relative;
+  z-index: 20;
+}
+
+.hg-nav-highlight {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
   background: var(--nav-selected);
-  color: var(--nav-selected-ink);
   box-shadow: var(--hg-button-rim);
+  pointer-events: none;
 }
+
+.hg-main-nav[data-glass-moving] .hg-nav-highlight {
+  opacity: 0;
+}
+
+.hg-main-nav button[aria-current] {
+  color: var(--nav-selected-ink);
+}
+
+.hg-main-nav[data-glass-traveling] button[aria-current] {
+  color: var(--nav-ink);
+}
+
 @media (hover: hover) {
-  .hg-main-nav button:not([aria-current]):hover { background: var(--hg-quiet-button-sheen), var(--nav-hover); }
+  .hg-main-nav button:not([aria-current]):hover {
+    background: var(--hg-quiet-button-sheen), var(--nav-hover);
+  }
 }
+
 @media (prefers-reduced-motion: no-preference) {
   .hg-main-nav button { transition: transform 160ms cubic-bezier(.23, 1, .32, 1); }
   .hg-main-nav button:active:not(:focus-visible) { transform: scale(.97); }
 }
+
 .hg-main-nav button:focus-visible,
 [data-desktop-tv][data-input=keyboard] .hg-desktop-nav button:focus {
   outline: 2px solid var(--hg-focus);
   outline-offset: 1px;
 }
+
 .hg-desktop-nav {
   gap: clamp(3px, .55vw, 9px);
   padding: clamp(4px, .42vw, 7px);
@@ -147,7 +209,7 @@
 @media (max-width: 640px) {
   .win-root { --hg-titlebar-height: 78px; }
   .win-root .hg-titlebar { align-items: flex-end; padding-bottom: 3px; }
-  .hg-titlebar > .win-caption-buttons { top: 0; }
+  .hg-titlebar > .win-caption-buttons { top: 4px; }
 }
 @media (prefers-reduced-transparency: reduce) {
   .win-root .hg-main-nav {
@@ -157,5 +219,8 @@
   .win-root:not([data-shared-canvas]) .hg-main-nav {
     --nav-tint: #282828;
     --nav-hover: #505050;
+  }
+  .hg-main-nav button[aria-current] {
+    background: var(--nav-selected);
   }
 }

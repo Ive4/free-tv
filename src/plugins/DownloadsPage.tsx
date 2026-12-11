@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "../components/ui";
 import { BrowseFrame, Notice } from "./BrowsePages";
 import { pluginCommand, pluginError, releaseMedia, type PreparedMedia } from "./client";
 import PluginPlayer from "./PluginPlayer";
@@ -76,7 +77,7 @@ export default function DownloadsPage({ active, onBack }: { active: boolean; onB
     }
   }
 
-  return <BrowseFrame title="离线下载" tools={<button onClick={onBack}>返回</button>}>
+  return <BrowseFrame title="离线下载" tools={<Button size="sm" onClick={onBack}>返回</Button>}>
     <Notice error={error}/>
     {playing && <section aria-label="离线播放器" className="hpp-player-box legacy-inline-player">
       <PluginPlayer key={playing.media.sessionId} media={playing.media} active={active} preparing={false} autoPlay
@@ -100,12 +101,12 @@ export default function DownloadsPage({ active, onBack }: { active: boolean; onB
         {item.error && <p role="alert">{item.error}</p>}
         <div className="hpp-header-tools">
           {(item.state === "running" || item.state === "queued") &&
-            <button disabled={!!working} onClick={() => void operate("pause", item)}>暂停下载</button>}
+            <Button size="sm" disabled={!!working} onClick={() => void operate("pause", item)}>暂停下载</Button>}
           {(item.state === "paused" || item.state === "failed") &&
-            <button disabled={!!working} onClick={() => void operate("resume", item)}>继续下载</button>}
+            <Button size="sm" disabled={!!working} onClick={() => void operate("resume", item)}>继续下载</Button>}
           {item.state === "complete" &&
-            <button disabled={!!working} onClick={() => void operate("open", item)}>离线观看</button>}
-          <button disabled={!!working} onClick={() => void operate("remove", item)}>删除下载</button>
+            <Button size="sm" disabled={!!working} onClick={() => void operate("open", item)}>离线观看</Button>}
+          <Button size="sm" disabled={!!working} onClick={() => void operate("remove", item)}>删除下载</Button>
         </div>
       </li>)}
     </ul>

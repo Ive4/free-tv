@@ -27,6 +27,9 @@ import { setMobileOrientation } from "../orientation";
 import { isMobile } from "../environment";
 import MediaDetailSheet from "./MediaDetailSheet";
 import { IActivity } from "../icons";
+import { Button, GlassNativeSelect, SegmentedControl } from "../components/ui";
+import { GlassAccordion, GlassAccordionContent, GlassAccordionItem, GlassAccordionTrigger } from "../components/liquid-glass/glass-accordion";
+import { GlassButton } from "../components/liquid-glass/glass-button";
 import { contentSnapshot, metadataCacheGeneration, peekMetadata, storeMetadata } from './metadataCache';
 import { syncTracking, trackingPlaylist } from "./tracking";
 
@@ -674,29 +677,29 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     loadMore: !busy && canLoadMore ? () => void more(playingList) : undefined,
   } : undefined;
   const episodesPanel = <div className="hg-episode-picker"><div className="hg-section-title"><h3>选集</h3><span>{episodeSummary}</span></div>
-    {(detail?.playlists.length || 0) > 1 && <div className="hpp-playlists" aria-label="播放列表">{detail?.playlists.map(p=><button key={p.id} aria-pressed={p.id===playlist} className={p.id===playlist?"selected":""} disabled={busy} onClick={()=>chooseList(p.id)}>{p.label||p.id}</button>)}</div>}
-    {displayList && displayList.episodes.length > 50 && <div className="hg-episode-ranges" aria-label="分集范围">{Array.from({length:Math.ceil(displayList.episodes.length/50)},(_,i)=><button key={i} aria-pressed={episodePage===i} onClick={()=>setEpisodePage(i)}>{i*50+1}–{Math.min((i+1)*50,displayList.episodes.length)}</button>)}</div>}
-    {[...new Set(pagedEpisodes.map(e=>e.season))].map(season=><section key={season??"none"}>{season!==undefined&&<h4>{detail?.seasons?.find(s=>s.number===season)?.label||`第 ${season} 季`}</h4>}<div className="hpp-episodes">{pagedEpisodes.filter(e=>e.season===season).map(ep=><button key={ep.id} title={ep.lockReason||ep.title} className={highlighted===ep.id?"selected":""} aria-label={ep.label||`第 ${ep.index} 集`} aria-pressed={highlighted===ep.id} disabled={busy||ep.locked||!canPlay} onClick={()=>beginEpisode(ep)}><span>{ep.episodeNumber??ep.index}</span>{highlighted===ep.id&&<i aria-hidden="true"><IActivity size={12}/></i>}{ep.locked&&<small>不可用</small>}</button>)}</div></section>)}
+    {(detail?.playlists.length || 0) > 1 && <SegmentedControl className="hpp-playlists" label="播放列表" disabled={busy} value={playlist ?? ""} onChange={chooseList} options={(detail?.playlists ?? []).map(p => ({ value: p.id, label: p.label || p.id }))} />}
+    {displayList && displayList.episodes.length > 50 && <SegmentedControl className="hg-episode-ranges" label="分集范围" value={String(episodePage)} onChange={v => setEpisodePage(Number(v))} options={Array.from({ length: Math.ceil(displayList.episodes.length / 50) }, (_, i) => ({ value: String(i), label: `${i * 50 + 1}–${Math.min((i + 1) * 50, displayList.episodes.length)}` }))} />}
+    {[...new Set(pagedEpisodes.map(e=>e.season))].map(season=><section key={season??"none"}>{season!==undefined&&<h4>{detail?.seasons?.find(s=>s.number===season)?.label||`第 ${season} 季`}</h4>}<div className="hpp-episodes">{pagedEpisodes.filter(e=>e.season===season).map(ep=><GlassButton key={ep.id} material="tinted" swell={false} pull={false} title={ep.lockReason||ep.title} className={`hg-ep${highlighted===ep.id?" selected":""}`} aria-label={ep.label||`第 ${ep.index} 集`} aria-pressed={highlighted===ep.id} disabled={busy||ep.locked||!canPlay} onClick={()=>beginEpisode(ep)}><span>{ep.episodeNumber??ep.index}</span>{highlighted===ep.id&&<i aria-hidden="true"><IActivity size={12}/></i>}{ep.locked&&<small>不可用</small>}</GlassButton>)}</div></section>)}
     {!detail && !!snapshotList?.episodes.length && <div className="hpp-episodes">{snapshotList.episodes.slice(episodePage * 50, (episodePage + 1) * 50).map(ep =>
-      <button key={ep.id} disabled aria-label={ep.label || `第 ${ep.index} 集`}><span>{ep.episodeNumber ?? ep.index}</span></button>)}</div>}
+      <GlassButton key={ep.id} material="tinted" swell={false} pull={false} className="hg-ep" disabled aria-label={ep.label || `第 ${ep.index} 集`}><span>{ep.episodeNumber ?? ep.index}</span></GlassButton>)}</div>}
     {!displayList?.episodes.length && <p className="hg-episode-empty">{detail ? "暂无分集，可尝试其他播放列表" : "正在读取分集…"}</p>}
-    {currentList?.next && plugin.methods.includes("media.listEpisodes") && <button className="hg-load-episodes" disabled={busy} onClick={()=>void more()}>加载更多分集</button>}</div>;
+    {currentList?.next && plugin.methods.includes("media.listEpisodes") && <Button size="sm" className="hg-load-episodes" disabled={busy} onClick={()=>void more()}>加载更多分集</Button>}</div>;
   const playbackPanel=<><Notice error={error}/><div className="hpp-playback-options" aria-label="播放选择">{choices && <>
     <PlaybackOptions stage="源" choices={choices.source} disabled={busy} onServer={serverId=>selectPlayback({serverId:serverId||undefined,streamIndex:0,resolverStreamIndex:0})} onStream={streamIndex=>selectPlayback({streamIndex,resolverStreamIndex:0}, choices.source.streams[streamIndex]?.kind)}/>
     {choices.resolver && <PlaybackOptions stage="解析器" choices={choices.resolver} disabled={busy} onServer={serverId=>selectPlayback({resolverServers:{...selection.current.resolverServers,[choices.resolver!.pluginId]:serverId},resolverStreamIndex:0})} onStream={resolverStreamIndex=>selectPlayback({resolverStreamIndex}, choices.resolver?.streams[resolverStreamIndex]?.kind)}/>}</>}
-    <button disabled={busy||!active} onClick={refresh}>刷新播放</button><button disabled={busy||!active} onClick={()=>selectPlayback({serverId:undefined,resolverId:undefined,streamIndex:0,resolverStreamIndex:0,resolverServers:{}})}>使用默认播放选择</button>
-    <button disabled={busy||!detail} onClick={openSourceSwitcher}>换源</button>
-    {current.current && <button disabled={busy || !active} onClick={() => {
+    <Button size="sm" disabled={busy||!active} onClick={refresh}>刷新播放</Button><Button size="sm" disabled={busy||!active} onClick={()=>selectPlayback({serverId:undefined,resolverId:undefined,streamIndex:0,resolverStreamIndex:0,resolverServers:{}})}>使用默认播放选择</Button>
+    <Button size="sm" disabled={busy||!detail} onClick={openSourceSwitcher}>换源</Button>
+    {current.current && <Button size="sm" disabled={busy || !active} onClick={() => {
       const playing = current.current!;
       void play(playing.ep, "play", playing.playlistId, selection.current, {
         episodeId: playing.ep.id, playlistId: playing.playlistId, positionSec: 0, restart: true,
       });
-    }}>从头播放</button>}
+    }}>从头播放</Button>}
     {choices?.resolverRoute && <ResolverChooser key={choices.resolverRoute.host} route={choices.resolverRoute} busy={busy||!active} select={(resolverId,resolverHost)=>{const c=current.current;return c?play(c.ep,"switch",c.playlistId,{...selection.current,resolverId,resolverHost,resolverStreamIndex:0}):Promise.resolve(undefined);}}/>}</div></>;
   const detailPanel=displayedDetail?<><div className="legacy-detail-summary"><CoverImage src={poster}/><div><h2>{displayedDetail.title}</h2><p>{plugin.meta.name}</p>{displayedDetail.score!==undefined&&<strong>{displayedDetail.score.toFixed(1)} 分</strong>}<p>{episodeSummary}</p></div></div><h3>简介</h3><p className="hpp-description">{displayedDetail.description||"暂无简介"}</p>
-    <button disabled={trackingBusy || !detail} onClick={()=>void setTracking(!entry?.tracking)}>{entry?.tracking?"取消追更":"追更"}</button>
-    {resume&&detail&&<button disabled={busy} onClick={()=>{const list=detail.playlists.find(p=>p.id===resume.playlistId),ep=list?.episodes.find(e=>e.id===resume.episodeId);if(list&&ep){setPlaylist(list.id);void play(ep,"play",list.id);}else setError("上次分集暂未加载，请加载对应播放列表后选集。");}}>继续观看 · {Math.floor(resume.positionSec)} 秒</button>}
-    {active&&detail&&<MediaInteractions plugin={plugin} detail={detail}/>}<button onClick={manage}>管理此插件</button></>:<p>{error||"正在读取作品…"}</p>;
+    <Button size="sm" disabled={trackingBusy || !detail} onClick={()=>void setTracking(!entry?.tracking)}>{entry?.tracking?"取消追更":"追更"}</Button>
+    {resume&&detail&&<Button size="sm" disabled={busy} onClick={()=>{const list=detail.playlists.find(p=>p.id===resume.playlistId),ep=list?.episodes.find(e=>e.id===resume.episodeId);if(list&&ep){setPlaylist(list.id);void play(ep,"play",list.id);}else setError("上次分集暂未加载，请加载对应播放列表后选集。");}}>继续观看 · {Math.floor(resume.positionSec)} 秒</Button>}
+    {active&&detail&&<MediaInteractions plugin={plugin} detail={detail}/>}<Button size="sm" onClick={manage}>管理此插件</Button></>:<p>{error||"正在读取作品…"}</p>;
   const favoriteAction = () => { if (item) void host.put(plugin.meta.id,item,{favorite:!entry?.favorite}).catch(e=>setError(pluginError(e))); };
   const remoteLibraryAction = async (kind: "favorite" | "track") => {
     if (!item || !current.current || busy || !viewActive.current) return "电视当前没有可加入片库的作品。";
@@ -713,10 +716,10 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       const resolver = choices.resolver?.streams.find(requiresSelection);
       const stream = resolver || choices.source.streams.find(requiresSelection);
       return stream && <div className="absolute inset-x-4 top-4 z-50 hpp-playback-options">
-        <button type="button" onClick={() => selectPlayback(resolver
+        <Button size="sm" onClick={() => selectPlayback(resolver
           ? { resolverStreamIndex: stream.index } : { streamIndex: stream.index, resolverStreamIndex: 0 }, stream.kind)}>
           {stream.kind === "torrent" ? "播放 BT" : "打开外部线路"}
-        </button>
+        </Button>
       </div>;
     })()}
     {active && choices?.torrentFiles && <div className="absolute inset-x-4 top-4 z-50">
@@ -818,7 +821,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       playLabel={busy ? "正在准备…" : episode ? `继续${episode.label || `第 ${episode.index} 集`}` : resume ? "继续观看" : "立即播放"}
       error={error} onRetry={()=>{setError("");setDetailRound(v=>v+1);}}>
       {episodesPanel}
-      {detail && <div className="hg-detail-secondary"><button aria-pressed={!!entry?.tracking} disabled={trackingBusy} onClick={()=>void setTracking(!entry?.tracking)}>{entry?.tracking ? "已追更" : "追更这部作品"}</button><details><summary>更多作品信息</summary><MediaInteractions plugin={plugin} detail={detail}/><button onClick={manage}>管理此片源</button></details></div>}
+      {detail && <div className="hg-detail-secondary"><Button size="sm" aria-pressed={!!entry?.tracking} disabled={trackingBusy} onClick={()=>void setTracking(!entry?.tracking)}>{entry?.tracking ? "已追更" : "追更这部作品"}</Button><GlassAccordion variant="tiles" tempo="quick" bounce={false} className="mt-4"><GlassAccordionItem value="more"><GlassAccordionTrigger>更多作品信息</GlassAccordionTrigger><GlassAccordionContent className="flex flex-col items-start gap-2 pt-1 pb-2"><MediaInteractions plugin={plugin} detail={detail}/><Button size="sm" onClick={manage}>管理此片源</Button></GlassAccordionContent></GlassAccordionItem></GlassAccordion></div>}
     </MediaDetailSheet>}
     {switching&&detail&&active&&<SourceSwitcher plugin={plugin} detail={detail} previousEpisode={current.current?.ep}
       initialChoice={linkedChoice} getPosition={()=>position.current} beforeSwitch={save} onConfirm={onSwitch}
@@ -830,12 +833,12 @@ function PlaybackOptions({ stage, choices, disabled, onServer, onStream }: {
   stage: string; choices: PlaybackChoices; disabled: boolean; onServer: (id: string) => void; onStream: (index: number) => void;
 }) {
   return <div>
-    {choices.servers.length > 1 && <label>{stage}播放线路<select aria-label={`${stage}播放线路`} disabled={disabled} value={choices.serverId || ""} onChange={e => onServer(e.target.value)}>
+    {choices.servers.length > 1 && <label>{stage}播放线路<GlassNativeSelect aria-label={`${stage}播放线路`} disabled={disabled} value={choices.serverId || ""} onChange={e => onServer(e.target.value)}>
       <option value="">插件默认</option>{choices.servers.map(server => <option key={server.id} value={server.id}>{server.label || server.id}</option>)}
-    </select></label>}
-    {choices.streams[choices.streamIndex]?.kind === "torrent" && <button type="button" disabled={disabled} onClick={() => onStream(choices.streamIndex)}>播放 BT</button>}
-    {choices.streams.length > 1 && <label>{stage}清晰度 / 播放流<select aria-label={`${stage}播放流`} disabled={disabled} value={choices.streamIndex} onChange={e => onStream(Number(e.target.value))}>
+    </GlassNativeSelect></label>}
+    {choices.streams[choices.streamIndex]?.kind === "torrent" && <Button size="sm" disabled={disabled} onClick={() => onStream(choices.streamIndex)}>播放 BT</Button>}
+    {choices.streams.length > 1 && <label>{stage}清晰度 / 播放流<GlassNativeSelect aria-label={`${stage}播放流`} disabled={disabled} value={choices.streamIndex} onChange={e => onStream(Number(e.target.value))}>
       {choices.streams.map(stream => <option key={stream.index} value={stream.index}>{stream.label || [stream.height && `${stream.height}p`, stream.codec, stream.format || stream.kind].filter(Boolean).join(" · ") || `播放流 ${stream.index + 1}`}</option>)}
-    </select></label>}
+    </GlassNativeSelect></label>}
   </div>;
 }

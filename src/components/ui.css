@@ -1,5 +1,5 @@
 :where(.win-root) :where(button, summary):not(:where(
-  .hpp-media-card, .hpp-library-cover, .legacy-search-poster, .legacy-row-card, .cinema-resume, [data-tv-focus-cover], [role="switch"], .hg-toggle
+  .hpp-media-card, .hpp-library-cover, .legacy-search-poster, .legacy-row-card, .cinema-resume, [data-tv-focus-cover], [role="switch"], .hg-toggle, [data-glass-host], [data-glass-host] button, [data-glass-lens-item], [data-slot="toolbar-button"], [data-glass-drop], [data-glass-pick], [role="checkbox"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [data-slot="accordion-trigger"], .hg-glass-switch, .settings-entry, .win-caption-buttons button, .refined-category-directory nav button, .hg-watch-heading > button
 )) {
   background: var(--hg-quiet-button-glass);
   box-shadow: var(--hg-quiet-button-rim);
@@ -7,23 +7,34 @@
 }
 
 .hg-button {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   min-height: 36px;
-  padding: 6px 14px;
-  border-radius: var(--r-sm);
+  padding: 6px 15px;
+  border-radius: 999px;
   background: var(--hg-quiet-button-glass);
   box-shadow: var(--hg-quiet-button-rim);
   color: var(--p-on);
 }
 
+.hg-button > :not(canvas):not([data-glass-shadow]) {
+  position: relative;
+  z-index: 1;
+}
+
 .hg-button[data-variant="primary"] {
-  background: var(--hg-button-glass);
-  color: var(--p-on);
+  background: var(--hg-primary-solid, #353945);
+  background-image: none;
+  color: var(--hg-primary-solid-on, #ffffff);
   box-shadow: var(--hg-button-rim);
   font-weight: 650;
+}
+
+[data-glass-host] > canvas {
+  border: 0 !important;
 }
 
 .hg-button[data-variant="primary"],
@@ -52,21 +63,34 @@
   cursor: default;
 }
 
-.win-root button.hg-toggle {
+#root .win-root button.hg-toggle {
+  width: 46px;
+  height: 26px;
+  border-radius: 999px;
   background: var(--p-s3);
   box-shadow: inset 0 0 0 1px var(--p-dim);
 }
 
-.win-root button.hg-toggle > span {
+#root .win-root button.hg-toggle > span {
+  border-radius: 999px;
   background: #ffffff;
 }
 
-.win-root button.hg-toggle[aria-pressed="true"] {
+#root .win-root button.hg-toggle[aria-pressed="true"] {
   background: var(--p-toggle-on);
   box-shadow: inset 0 0 0 1px var(--p-toggle-on);
 }
 
+#root .win-root button.hg-toggle.hg-glass-switch,
+#root .win-root button.hg-toggle.hg-glass-switch[aria-pressed="true"] {
+  overflow: visible;
+  background: transparent;
+  box-shadow: none;
+}
+
 .hg-panel {
+  position: relative;
+  isolation: isolate;
   border: 1px solid var(--surface-border);
   border-radius: var(--r-lg);
   background: var(--p-s1);
@@ -74,52 +98,204 @@
   box-shadow: var(--hg-panel-rim);
 }
 
+.hg-panel > :not(canvas):not([data-glass-shadow]) {
+  position: relative;
+  z-index: 1;
+}
+
+.hg-panel > canvas[aria-hidden="true"] {
+  border: 0 !important;
+}
+
 .hg-segmented {
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px;
+  gap: 3px;
+  padding: 4px;
   border: 1px solid var(--surface-border);
-  border-radius: var(--r-md);
-  background: var(--p-s3);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .07);
+  box-shadow: var(--hg-panel-rim);
+}
+
+html.theme-light .hg-segmented {
+  background: rgba(0, 0, 0, .055);
 }
 
 .hg-segmented > .hg-segment {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
   min-height: 32px;
-  padding: 5px 12px;
-  border-radius: var(--r-sm);
-  background: var(--hg-quiet-button-glass);
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
   color: var(--p-mut);
   font-size: 13px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
 .hg-segmented > .hg-segment[aria-pressed="true"] {
-  background: var(--hg-button-glass);
   color: var(--p-on);
-  box-shadow: var(--hg-button-rim);
+  font-weight: 620;
+}
+
+.hg-segmented[data-glass-traveling] > .hg-segment[aria-pressed="true"] {
+  color: var(--p-mut);
+}
+
+.hg-segment-highlight {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  background: #3a3b40;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 2px 8px rgba(0, 0, 0, .28);
+  pointer-events: none;
+}
+
+html.theme-light .hg-segment-highlight {
+  background: #ffffff;
+  box-shadow: inset 0 1px 0 #ffffff, 0 2px 8px rgba(0, 0, 0, .09);
+}
+
+html.theme-light .hg-player-ui .hg-segmented,
+html.theme-light [data-theme="dark"] .hg-segmented {
+  background: rgba(255, 255, 255, .08);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1);
+}
+
+html.theme-light .hg-player-ui .hg-segment-highlight,
+html.theme-light [data-theme="dark"] .hg-segment-highlight {
+  background: #3a3b40;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 2px 8px rgba(0, 0, 0, .35);
+}
+
+html.theme-light .hg-player-ui .hg-segmented button[aria-selected="true"],
+html.theme-light [data-theme="dark"] .hg-segmented button[aria-selected="true"] {
+  color: #ffffff;
+}
+
+html.theme-light .hg-player-ui .hg-glass-native-select,
+html.theme-light [data-theme="dark"] .hg-glass-native-select {
+  color: #f5f5f7;
+  background-color: rgba(42, 44, 52, .88);
+  color-scheme: dark;
+}
+
+html.theme-light .hg-player-ui .hg-glass-native-select select option,
+html.theme-light [data-theme="dark"] .hg-glass-native-select select option {
+  background: #1c1d22;
+  color: #f5f5f7;
+}
+
+.hg-segmented[data-glass-moving] .hg-segment-highlight {
+  opacity: 0;
+}
+
+.hg-segment-label {
+  position: relative;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.hg-glass-modal > :not(canvas):not([data-glass-shadow]),
+.hg-glass-sheet > :not(canvas):not([data-glass-shadow]) {
+  position: relative;
+  z-index: 1;
 }
 
 .hg-button:focus-visible,
-.hg-segmented > .hg-segment:focus-visible {
+.hg-segmented > .hg-segment:focus-visible,
+.hg-toggle:focus-visible,
+[data-glass-host]:focus-visible,
+[role="switch"]:focus-visible,
+[role="checkbox"]:focus-visible,
+[data-slot="accordion-trigger"]:focus-visible {
   outline: 2px solid var(--hg-focus);
   outline-offset: 2px;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .hg-button[data-variant="secondary"]:hover:not(:disabled),
-  .hg-segmented > .hg-segment[aria-pressed="false"]:hover {
+  .hg-button[data-variant="secondary"]:not([data-glass-ready]):hover:not(:disabled),
+  .hg-segmented > .hg-segment[aria-pressed="false"]:hover:not(:disabled) {
     background: var(--hg-button-glass);
     color: var(--p-on);
   }
 }
 
+@media (prefers-reduced-transparency: reduce) {
+  .hg-segmented {
+    background: var(--p-s3);
+  }
+}
+
+:root[data-glass-disabled="true"] .hg-segmented {
+  background: var(--p-s3);
+}
+
+/* Liquid Glass wrapped native <select> */
+.hg-glass-native-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: var(--r-ctl, 999px);
+  border: 1px solid var(--surface-border);
+  background: var(--hg-quiet-button-glass);
+  box-shadow: var(--hg-quiet-button-rim);
+  color: var(--p-on);
+  transition: background-color .15s ease;
+}
+
+#root :where(.win-root) select.hg-glass-native-select-control {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 34px 6px 14px;
+  border: 0 !important;
+  border-radius: inherit;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+}
+
+.hg-glass-native-select:has(> select:focus-visible) {
+  outline: 2px solid var(--hg-focus);
+  outline-offset: 2px;
+}
+
+.hg-glass-native-select-chevron {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  opacity: .68;
+  z-index: 1;
+}
+
 /* Keep the native control for keyboard interaction and form submission. */
-#root :where(.win-root) select {
+#root :where(.win-root) select:not(.hg-glass-native-select-control) {
   background: var(--hg-quiet-button-glass);
   box-shadow: var(--hg-quiet-button-rim);
   border-color: var(--surface-border);
@@ -133,6 +309,10 @@
     appearance: base-select;
     align-items: center;
     gap: 6px;
+  }
+
+  #root :where(.win-root) select.hg-glass-native-select-control::picker-icon {
+    display: none;
   }
 
   .win-root select::picker(select) {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { registerBackHandler } from "../back";
-import { Modal } from "../components/ui";
+import { Button, Modal } from "../components/ui";
 import { ITelevision } from "../icons";
 import { phoneCommand, type Devices, type HandoffConnection, type Occupied, type SavedTv } from "./phoneClient";
 import type { HandoffFailure, PlaybackHandoffReceipt, PlaybackHandoffTarget } from "./playbackHandoff";
@@ -196,25 +196,25 @@ export function usePlaybackHandoffControl(input: Input | null) {
   return {
     trigger: input && <button type="button" className="player-control" aria-label="在电视上继续看"
       title="在电视上继续看" onClick={() => void choose()}><ITelevision size={19}/></button>,
-    overlay: view && <Modal open onClose={cancel}>
-      <section role="dialog" aria-modal="true" aria-label="在电视上继续看" className="p-5">
+    overlay: view && <Modal open onClose={cancel} aria-label="在电视上继续看">
+      <section className="p-5">
         <h2 className="text-lg font-semibold">在电视上继续看</h2>
         {view.kind === "choose" ? (
           <div className="mt-3 flex flex-col gap-2">
-            {view.devices.map(device => <button type="button" className="hg-chip-strong min-h-10 px-4 text-left"
+            {view.devices.map(device => <Button size="sm" className="w-full justify-start text-left"
               key={device.id} onClick={() => { if (current.current) void send(current.current, device); }}>
               {device.remark || device.name}
-            </button>)}
+            </Button>)}
           </div>
         ) : <p className="mt-3" role="status">{view.message}</p>}
         <div className="mt-5 flex gap-3">
           {view.kind === "finished" && view.missingSource &&
-            <button type="button" className="hg-chip-strong h-10 px-4" onClick={() => {
+            <Button variant="primary" size="sm" onClick={() => {
               if (view.missingSource) void transfer(view.missingSource);
-            }}>导入手机插件</button>}
-          <button type="button" className="hg-chip-strong h-10 px-4" onClick={cancel}>
+            }}>导入手机插件</Button>}
+          <Button size="sm" onClick={cancel}>
             {view.kind === "finished" ? "完成" : "取消"}
-          </button>
+          </Button>
         </div>
       </section>
     </Modal>,

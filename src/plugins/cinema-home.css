@@ -44,10 +44,11 @@
 }
 .cinema-home-empty h1 { font-size: var(--hg-page-title-size); font-weight: 650; line-height: 1.2; }
 .cinema-history h2 { font-size: clamp(18px, 2vw, 24px); font-weight: 650; }
-.cinema-home-empty button, .cinema-hero-controls .cinema-actions button, .cinema-pager button {
+.cinema-home-empty button:not([data-glass-host]), .cinema-hero-controls .cinema-actions button:not([data-glass-host]), .cinema-pager button:not([data-glass-host]) {
+  position: relative;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-width: 44px; min-height: 44px; padding: 0 13px; color: #fafafa;
-  border: 1px solid var(--hg-media-edge); border-radius: var(--r-md); background: var(--hg-media-button-glass);
+  min-width: 44px; min-height: 44px; padding: 0 15px; color: #fafafa;
+  border: 1px solid var(--hg-media-edge); border-radius: 999px; background: var(--hg-media-button-glass);
   -webkit-backdrop-filter: var(--hg-button-blur); backdrop-filter: var(--hg-button-blur);
   box-shadow: var(--hg-media-rim);
 }
@@ -58,7 +59,7 @@
 }
 .cinema-hero-controls button, .cinema-hero-controls input { pointer-events: auto; }
 .cinema-hero-controls .cinema-source {
-  position: static; display: block; padding: 0; color: #f4f4f4; background: none;
+  position: static; display: block; padding: 0; margin-bottom: 4px; color: #f4f4f4; background: none;
   font-size: 14px; font-weight: 600; text-shadow: 0 1px 7px #000;
 }
 .cinema-hero-controls .cinema-source button { display: inline-flex; width: auto; height: auto; min-height: 34px; align-items: center; gap: 6px; }
@@ -78,6 +79,7 @@
 .cinema-hero-controls .cinema-actions, .cinema-pager { position: static; display: flex; flex-flow: row wrap; gap: 8px; }
 .cinema-hero-controls .cinema-actions button { flex-direction: row; }
 .cinema-hero-controls .cinema-actions button.cinema-play {
+  position: relative;
   width: clamp(44px, 5.5vh, 60px);
   aspect-ratio: 1;
   padding: 0;
@@ -87,6 +89,10 @@
   box-shadow: var(--hg-media-button-rim);
   -webkit-backdrop-filter: var(--hg-button-blur);
   backdrop-filter: var(--hg-button-blur);
+}
+.cinema-hero-controls .cinema-actions button.cinema-play > :not(canvas) {
+  position: relative;
+  z-index: 1;
 }
 .cinema-hero-controls .cinema-actions button[aria-pressed=true] { color: #fff; border-color: #fff; background: #333b; }
 .cinema-hero-controls .cinema-seek { grid-column: 1/-1; position: static; padding: 0; background: transparent; box-shadow: none; }

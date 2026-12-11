@@ -6,6 +6,11 @@ import { useSeekInput } from "../useSeekInput";
 import type { PreparedMedia } from "../plugins/client";
 import SeekPreview from "./SeekPreview";
 import { IPip, IHeart, IHeartF, IList, IMore, ICheck, ICompress, IExpand, ILockF, ISkipBack, ISkipForward, IPauseF, IPlayF, IVol, IVolMute } from "../icons";
+import { RangeSlider } from "./liquid-glass/controls/RangeSlider";
+import { GlassButtonGroup, GlassButtonGroupItem } from "./liquid-glass/glass-button-group";
+import { GlassLayer } from "./liquid-glass/glass-layer";
+import { GlassMenu, GlassMenuContent, GlassMenuLabel, GlassMenuRadioGroup, GlassMenuRadioItem, GlassMenuTrigger } from "./liquid-glass/glass-menu";
+import { FREETV_MEDIA_OPTICS, useGlassPreferences } from "./liquidGlassSupport";
 
 type PlaybackButtonsProps = {
   isTv: boolean;
@@ -18,31 +23,63 @@ type PlaybackButtonsProps = {
 };
 
 export function PlaybackButtons({ isTv, paused, onToggle, onPrevious, onNext, onEpisodes, handoff }: PlaybackButtonsProps) {
+  const { glassEnabled } = useGlassPreferences();
   const showEpisodeNavigation = !!(onEpisodes || onPrevious || onNext);
   const playLabel = paused ? "播放" : "暂停";
 
+  if (!isTv) {
+    return (
+      <GlassButtonGroup data-theme="dark" material="clear" size="lg" blur={10} tint={0.62} optics={FREETV_MEDIA_OPTICS} role="group" aria-label="播放控制" className="player-transport">
+        {showEpisodeNavigation && (
+          <GlassButtonGroupItem className="player-control w-10 !px-0" aria-label="上一集"
+            title="上一集" aria-keyshortcuts="PageUp" disabled={!onPrevious} focusableWhenDisabled={false} onClick={onPrevious}>
+            <ISkipBack size={18} strokeWidth={1.7}/>
+          </GlassButtonGroupItem>
+        )}
+        <GlassButtonGroupItem className="player-control primary-play w-10 !px-0"
+          aria-label={playLabel} title={playLabel} aria-keyshortcuts="Space" onClick={onToggle}>
+          {paused ? <IPlayF size={20}/> : <IPauseF size={20}/>}
+        </GlassButtonGroupItem>
+        {showEpisodeNavigation && (
+          <GlassButtonGroupItem className="player-control w-10 !px-0" aria-label="下一集"
+            title="下一集" aria-keyshortcuts="PageDown" disabled={!onNext} focusableWhenDisabled={false} onClick={onNext}>
+            <ISkipForward size={18} strokeWidth={1.7}/>
+          </GlassButtonGroupItem>
+        )}
+        {handoff}
+        {onEpisodes && (
+          <GlassButtonGroupItem className="player-control player-episode-list w-10 !px-0" aria-label="选集"
+            title="选集" aria-keyshortcuts="E" onClick={onEpisodes}>
+            <IList size={19}/>
+          </GlassButtonGroupItem>
+        )}
+      </GlassButtonGroup>
+    );
+  }
+
   return (
-    <div className="player-transport" role="group" aria-label="播放控制">
+    <div className="player-transport" data-glass-host={glassEnabled ? "" : undefined} role="group" aria-label="播放控制">
+      {glassEnabled && <GlassLayer material="clear" blur={10} tint={0.56} swell={false} optics={FREETV_MEDIA_OPTICS} />}
       {showEpisodeNavigation && (
         <button type="button" className="player-control" aria-label="上一集"
-          title="上一集" aria-keyshortcuts={isTv ? undefined : "PageUp"} disabled={!onPrevious} onClick={onPrevious}>
+          title="上一集" aria-keyshortcuts={undefined} disabled={!onPrevious} onClick={onPrevious}>
           <ISkipBack size={18} strokeWidth={1.7}/>
         </button>
       )}
-      <button type="button" className="player-control primary-play" data-tv-initial={isTv || undefined}
-        aria-label={playLabel} title={playLabel} aria-keyshortcuts={isTv ? undefined : "Space"} onClick={onToggle}>
+      <button type="button" className="player-control primary-play" data-tv-initial
+        aria-label={playLabel} title={playLabel} aria-keyshortcuts={undefined} onClick={onToggle}>
         {paused ? <IPlayF size={20}/> : <IPauseF size={20}/>}
       </button>
       {showEpisodeNavigation && (
         <button type="button" className="player-control" aria-label="下一集"
-          title="下一集" aria-keyshortcuts={isTv ? undefined : "PageDown"} disabled={!onNext} onClick={onNext}>
+          title="下一集" aria-keyshortcuts={undefined} disabled={!onNext} onClick={onNext}>
           <ISkipForward size={18} strokeWidth={1.7}/>
         </button>
       )}
       {handoff}
       {onEpisodes && (
         <button type="button" className="player-control player-episode-list" aria-label="选集"
-          title="选集" aria-keyshortcuts={isTv ? undefined : "E"} onClick={onEpisodes}>
+          title="选集" aria-keyshortcuts={undefined} onClick={onEpisodes}>
           <IList size={19}/>
         </button>
       )}
@@ -82,6 +119,7 @@ export default function PlayerControls({
   favorite=false, onFavorite, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, fullscreen = false,
   visible = true, seekEnabled = true, seekKey, seekPreviewMedia, seekPreviewReady, onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onPip, onLock, onFullscreen, onNext, onPrevious, handoff,
 }: Props) {
+  const { glassEnabled } = useGlassPreferences();
   const [speedOpen, setSpeedOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
   const seek = useSeekInput({ time, duration, enabled: seekEnabled, resetKey: seekKey, hoverEnabled: !!seekPreviewMedia, onInteraction: onSeekInteraction,
@@ -89,11 +127,11 @@ export default function PlayerControls({
   const pct = duration ? Math.min(100, (seek.time / duration) * 100) : 0;
 
   useEffect(() => {
-    if (!speedOpen) return;
-    const unregister = isTv ? registerBackHandler(() => { setSpeedOpen(false); return true; }, 20) : undefined;
+    if (!speedOpen || !isTv) return;
+    const unregister = registerBackHandler(() => { setSpeedOpen(false); return true; }, 20);
     const outside = (e: PointerEvent) => { if (!boxRef.current?.contains(e.target as Node)) setSpeedOpen(false); };
     document.addEventListener("pointerdown", outside);
-    return () => { unregister?.(); document.removeEventListener("pointerdown", outside); };
+    return () => { unregister(); document.removeEventListener("pointerdown", outside); };
   }, [speedOpen, isTv]);
 
   return (
@@ -113,32 +151,69 @@ export default function PlayerControls({
 
       <div className="desktop-control-row">
         <PlaybackButtons isTv={isTv} paused={paused} onToggle={onToggle} onPrevious={onPrevious} onNext={onNext} onEpisodes={onEpisodes} handoff={handoff}/>
-        <div className="player-options">
+        <div className="player-options" data-glass-host={glassEnabled ? "" : undefined}>
+          {glassEnabled && <GlassLayer material="clear" blur={10} tint={0.56} swell={false} optics={FREETV_MEDIA_OPTICS} />}
           {!mobile && <>
             <div className="player-volume">
               <button className="player-control" aria-label={muted ? "开启声音" : "静音"} title="静音 M" onClick={onMute}>
                 {muted || volume === 0 ? <IVolMute size={20} strokeWidth={1.6} /> : <IVol size={20} strokeWidth={1.6} />}
               </button>
               <div className="player-volume-slider">
-                <input aria-label="音量" type="range" min={0} max={1} step={0.01} value={muted ? 0 : volume}
-                  style={{ "--fill": `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties}
-                  onChange={(e) => onVolume(Number(e.target.value))} />
+                <RangeSlider
+                  theme="dark"
+                  size="sm"
+                  label=""
+                  ariaLabel="音量"
+                  showValue={false}
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={muted ? 0 : Math.round(volume * 100)}
+                  onChange={(v) => onVolume(v / 100)}
+                  className="w-[74px]"
+                />
               </div>
             </div>
             <div className="player-speed-slot">
-              <button className={`player-control player-speed ${rate !== 1 ? "is-on" : ""}`} aria-label="倍速" aria-expanded={speedOpen}
-                title="播放速度" onClick={() => setSpeedOpen((v) => !v)}>
-                {Number.isInteger(rate) ? rate.toFixed(1) : rate}x
-              </button>
-              {speedOpen && (
-                <div className="player-speed-menu" role="menu" data-tv-modal={isTv || undefined}>
-                  <span className="player-menu-title">播放速度</span>
-                  {playbackRates.map((v) => (
-                    <button key={v} role="menuitemradio" aria-checked={rate === v} onClick={() => { onRate(v); setSpeedOpen(false); }}>
-                      <span>{v === 1 ? "正常" : `${v}x`}</span>{rate === v && <ICheck size={14} />}
-                    </button>
-                  ))}
-                </div>
+              {isTv ? (
+                <>
+                  <button className={`player-control player-speed ${rate !== 1 ? "is-on" : ""}`} aria-label="倍速" aria-expanded={speedOpen}
+                    title="播放速度" onClick={() => setSpeedOpen((v) => !v)}>
+                    {Number.isInteger(rate) ? rate.toFixed(1) : rate}x
+                  </button>
+                  {speedOpen && (
+                    <div className="player-speed-menu" role="menu" data-glass-host={glassEnabled ? "" : undefined} data-tv-modal>
+                      {glassEnabled && <GlassLayer material="clear" blur={12} tint={0.68} swell={false} optics={FREETV_MEDIA_OPTICS} />}
+                      <span className="player-menu-title">播放速度</span>
+                      {playbackRates.map((v) => (
+                        <button key={v} role="menuitemradio" aria-checked={rate === v} onClick={() => { onRate(v); setSpeedOpen(false); }}>
+                          <span>{v === 1 ? "正常" : `${v}x`}</span>{rate === v && <ICheck size={14} />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <GlassMenu open={speedOpen} onOpenChange={setSpeedOpen} opening="stretch">
+                  <GlassMenuTrigger
+                    data-theme="dark"
+                    aria-label="倍速"
+                    title="播放速度"
+                    className={`player-control player-speed !h-9 !min-h-0 !px-2.5 !border-0 !bg-transparent !text-white ${rate !== 1 ? "is-on" : ""}`}
+                  >
+                    {Number.isInteger(rate) ? rate.toFixed(1) : rate}x
+                  </GlassMenuTrigger>
+                  <GlassMenuContent data-theme="dark" side="top" align="end" sideOffset={44} className="min-w-36">
+                    <GlassMenuRadioGroup value={String(rate)} onValueChange={(v) => onRate(Number(v))}>
+                      <GlassMenuLabel>播放速度</GlassMenuLabel>
+                      {playbackRates.map((v) => (
+                        <GlassMenuRadioItem key={v} value={String(v)} closeOnSelect>
+                          {v === 1 ? "正常" : `${v}x`}
+                        </GlassMenuRadioItem>
+                      ))}
+                    </GlassMenuRadioGroup>
+                  </GlassMenuContent>
+                </GlassMenu>
               )}
             </div>
             {!isTv && <button className="player-control" aria-label="画中画" title="画中画" onClick={onPip}><IPip size={20}/></button>}

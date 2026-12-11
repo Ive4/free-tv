@@ -38,9 +38,13 @@ import { SmartRemoteSettings } from "./remote/PhoneRemote";
 import { usePlaybackHandoffReceiver } from "./remote/PlaybackHandoffReceiver";
 import { sameHandoff, type HandoffStart } from "./remote/playbackHandoff";
 import { blurRemoteField, focusRemoteField, readTvViewing, remoteFill, remotePlayback } from "./remote/tvActions";
+import { GlassStyles } from "./components/liquid-glass/glass-layer";
+import { Button } from "./components/ui";
+import { useSyncGlassGlobals } from "./components/liquidGlassSupport";
 const tabOrder: readonly Tab[] = ["home", "search", "category", "profile"];
-export default function App() { return <HostProvider><Application/></HostProvider>; }
+export default function App() { return <HostProvider><GlassStyles/><Application/></HostProvider>; }
 function Application() {
+  useSyncGlassGlobals();
   const app=useStore(),host=useHost(),top=app.stack[app.stack.length-1];
   const { isTv } = app;
   const remoteAvailable = isTv || app.desktopTvMode;
@@ -232,8 +236,8 @@ function Application() {
           : page.kind==="media" ? <MediaPage pluginId={page.pluginId} mediaId={page.mediaId} start={page.start} reportHandoff={handoff.report} onBack={app.pop} manage={manage} active={i===app.stack.length-1} onSwitch={(pluginId,mediaId,start)=>app.replace({kind:"media",pluginId,mediaId,start})}/>
           : <ContentRoute page={page} active={i===app.stack.length-1}/>}
       </div>)}
-      {host.authPrompt&&<div className="hpp-global-auth" role="status"><span>{host.authPrompt.message}</span><button onClick={()=>manage(host.authPrompt?.id)}>前往插件登录</button><button onClick={host.clearAuth}>关闭</button></div>}
-      {pendingUpdates(host.updates).length>0&&!top&&<div className="hpp-global-updates" role="status"><span>{pendingUpdates(host.updates).length} 个插件有更新{host.updates.policy.autoInstall?"，将在播放结束后安装":""}</span><button onClick={()=>manage()}>查看插件更新</button></div>}
+      {host.authPrompt&&<div className="hpp-global-auth" role="status"><span>{host.authPrompt.message}</span><Button size="sm" onClick={()=>manage(host.authPrompt?.id)}>前往插件登录</Button><Button size="sm" onClick={host.clearAuth}>关闭</Button></div>}
+      {pendingUpdates(host.updates).length>0&&!top&&<div className="hpp-global-updates" role="status"><span>{pendingUpdates(host.updates).length} 个插件有更新{host.updates.policy.autoInstall?"，将在播放结束后安装":""}</span><Button size="sm" onClick={()=>manage()}>查看插件更新</Button></div>}
       <PluginImportToast result={host.pluginImport.result} onView={app.openPluginImport}/>
     </main></div>
     {showMobileNav&&<MainNavigation mobile/>}
@@ -245,7 +249,7 @@ function Application() {
 }
 function ContentRoute({ page, active }: { page: Extract<import("./store").Page, { kind: "live" | "articles" | "article" | "feed" | "recommendations" }>; active: boolean }) {
   const host = useHost(), app = useStore(), plugin = host.sources.find(p => p.meta.id === page.pluginId);
-  if (!plugin) return <BrowseFrame title="来源不可用" tools={<button onClick={app.pop}>返回</button>}><p>请重新启用该来源。</p></BrowseFrame>;
+  if (!plugin) return <BrowseFrame title="来源不可用" tools={<Button size="sm" onClick={app.pop}>返回</Button>}><p>请重新启用该来源。</p></BrowseFrame>;
   const key = plugin.meta.id + plugin.revision;
   if (page.kind === "recommendations") return <PluginRecommendations key={key} plugin={plugin} open={(pluginId,mediaId)=>app.push({kind:"media",pluginId,mediaId})} openSection={(pluginId,sectionId,title)=>app.push({kind:"section",pluginId,sectionId,title})} onBack={app.pop}/>;
   if (page.kind === "feed") return <FeedPage key={key} plugin={plugin} active={active} onBack={app.pop} openMedia={mediaId => app.push({ kind: "media", pluginId: plugin.meta.id, mediaId })}/>;
@@ -255,9 +259,9 @@ function ContentRoute({ page, active }: { page: Extract<import("./store").Page, 
 }
 function SectionRoute({pluginId,sectionId,title,open,onBack}:{pluginId:string;sectionId:string;title?:string;open:(pluginId:string,mediaId:string)=>void;onBack:()=>void}) {
   const plugin=useHost().sources.find(p=>p.meta.id===pluginId);
-  return plugin?<SectionPage key={pluginId+sectionId+plugin.revision} plugin={plugin} sectionId={sectionId} title={title} open={open} onBack={onBack}/>:<BrowseFrame title="来源不可用" tools={<button onClick={onBack}>返回</button>}><p>请启用该分区的数据源。</p></BrowseFrame>;
+  return plugin?<SectionPage key={pluginId+sectionId+plugin.revision} plugin={plugin} sectionId={sectionId} title={title} open={open} onBack={onBack}/>:<BrowseFrame title="来源不可用" tools={<Button size="sm" onClick={onBack}>返回</Button>}><p>请启用该分区的数据源。</p></BrowseFrame>;
 }
 function MediaPage({pluginId,mediaId,onBack,manage,active,start,onSwitch,reportHandoff}: {pluginId:string;mediaId:string;onBack:()=>void;manage:()=>void;active:boolean;start?:SourceStart | HandoffStart;reportHandoff: ReturnType<typeof usePlaybackHandoffReceiver>["report"];onSwitch:(pluginId:string,mediaId:string,start?:SourceStart)=>void}) {
   const host=useHost(),plugin=host.sources.find(p=>p.meta.id===pluginId);
-  return plugin?<PluginMediaDetail key={pluginId+mediaId+plugin.revision} plugin={plugin} mediaId={mediaId} onBack={onBack} manage={manage} active={active} start={start} reportHandoff={reportHandoff} onSwitch={onSwitch}/>:<BrowseFrame title="来源不可用" tools={<button onClick={onBack}>返回</button>}><p>请重新导入或启用该作品的数据源。</p><button onClick={manage}>管理插件</button></BrowseFrame>;
+  return plugin?<PluginMediaDetail key={pluginId+mediaId+plugin.revision} plugin={plugin} mediaId={mediaId} onBack={onBack} manage={manage} active={active} start={start} reportHandoff={reportHandoff} onSwitch={onSwitch}/>:<BrowseFrame title="来源不可用" tools={<Button size="sm" onClick={onBack}>返回</Button>}><p>请重新导入或启用该作品的数据源。</p><Button size="sm" onClick={manage}>管理插件</Button></BrowseFrame>;
 }

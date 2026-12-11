@@ -80,11 +80,7 @@
 .hpp-library-plugins>span:nth-child(2){flex:1}
 .hpp-library-plugins strong{display:block;font-size:14px}
 .hpp-library-plugins small{display:block;color:var(--p-mut);margin-top:5px;font-size:11px}
-.hpp-library-tabs{display:flex;gap:28px;border-bottom:1px solid var(--surface-border)}
-.hpp-library-tabs button{position:relative;background:none;padding:12px 0;font-size:15px;color:var(--p-mut);border-radius:0}
-.hpp-library-tabs button:hover{background:none;color:var(--p-on)}
-.hpp-library-tabs button[aria-pressed=true]{color:var(--p-on);font-weight:700}
-.hpp-library-tabs button[aria-pressed=true]::after{content:"";position:absolute;bottom:-1px;height:3px;left:0;right:0;background:var(--p-primary);border-radius:3px}
+.hpp-library-tabs{display:flex;gap:4px}
 .hpp-library-toolbar{display:flex;align-items:center;gap:8px;margin:18px 0;font-size:11px}
 .hpp-library-toolbar>span{flex:1;color:var(--p-mut)}
 .hpp-library-toolbar button{background:var(--hg-quiet-button-glass);font-size:11px;color:var(--p-on)}
@@ -166,7 +162,8 @@
 .hpp-page button.hpp-big-play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:74px;height:74px;border-radius:50%;background:#0004;color:white;backdrop-filter:blur(8px)}
 .hpp-page button.hpp-unlock{position:absolute;right:15px;top:45%;background:#0006;color:#fff;z-index:3}
 .hpp-player-message{position:absolute;top:20%;left:10%;right:10%;text-align:center;font-size:12px;background:#0006;padding:10px;border-radius:8px;z-index:3}
-.hpp-source-picker{color:var(--p-on);background:var(--p-s1);border:1px solid var(--surface-border);border-radius:var(--r-lg);padding:24px;width:min(480px,calc(100vw - 32px));max-height:min(640px,calc(100dvh - 48px));margin:auto;box-shadow:var(--p-shadow);overflow:auto}
+.hpp-source-picker{color:var(--p-on);background:var(--p-s1);border:1px solid var(--surface-border);border-radius:24px;padding:0;width:min(480px,calc(100vw - 32px));max-height:min(640px,calc(100dvh - 48px));margin:auto;box-shadow:var(--p-shadow);overflow:hidden}
+.hpp-picker-scroll{padding:24px}
 .hpp-source-picker::backdrop{background:#0009;backdrop-filter:blur(5px)}
 .hpp-picker-heading{display:flex;gap:16px;align-items:flex-start;margin-bottom:20px}
 .hpp-picker-heading>div{flex:1}
@@ -211,7 +208,8 @@
   .hpp-cards{grid-template-columns:repeat(auto-fill,minmax(106px,1fr));gap:20px 10px}.hpp-local-library{grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:20px 12px}
   .hpp-plugins-page .hpp-content{padding-top:6px}.hpp-plugin{padding:15px}.hpp-plugin-footer{gap:12px}.hpp-plugin-footer>span{display:none}.hpp-plugin-footer>div{gap:7px}.hpp-plugin-footer button{min-height:35px}
   .hpp-import{padding:18px}.hpp-import h2{font-size:20px}.hpp-distribution-buttons{gap:8px}.hpp-distribution-location{flex-direction:column}.hpp-distribution-location button{min-height:38px}
-  .hpp-library-tabs{gap:0;justify-content:space-between}.hpp-library-tabs button{font-size:14px;gap:7px;padding:12px 4px}
+  .hpp-library-tabs{width:100%}
+  .hpp-library-tabs > .hg-segment{flex:1;min-height:40px}
   .hpp-library-toolbar{margin:14px 0}.hpp-library-caption{font-size:11px}.hpp-account{padding:15px}.hpp-empty h2{font-size:18px}.hpp-empty{min-height:300px;padding:20px}
   .is-immersive .hpp-now-playing{bottom:113px;left:16px;right:55px}.hpp-now-playing h2{font-size:18px}.hpp-now-playing small{font-size:11px}
   .hpp-home-navigation{right:13px;top:42%;gap:12px}.hpp-home-navigation button{width:33px;height:33px}
@@ -219,7 +217,9 @@
   .is-immersive .hpp-playback-options{right:14px;bottom:205px;max-width:210px}
   .hpp-player-controls{padding:30px 12px 12px}.hpp-control-row{gap:3px}.hpp-timecode{font-size:10px}.hpp-player .hpp-volume,.hpp-pip{display:none!important}
   .hpp-page .hpp-player-controls button{width:30px}.hpp-page .hpp-player select{max-width:65px;font-size:10px}
-  .hpp-source-picker{padding:20px}.hpp-picker-list label{padding:13px 0}
+  .hpp-source-picker{padding:0}
+  .hpp-picker-scroll{padding:20px}
+  .hpp-picker-list label{padding:13px 0}
   .hpp-global-auth{left:12px;right:12px;bottom:12px;flex-wrap:wrap;padding:12px}
 }
 .plat-android .hpp-header,.plat-ios .hpp-header{padding-top:calc(env(safe-area-inset-top) + 16px)}

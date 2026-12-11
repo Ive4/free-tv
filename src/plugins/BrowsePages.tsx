@@ -1,6 +1,6 @@
 import { isMobile } from "../environment";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Button, Panel, SegmentedControl } from "../components/ui";
+import { Button, GlassNativeSelect, IconButton, Panel, SegmentedControl } from "../components/ui";
 import { useHost } from "./HostContext";
 import { pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
@@ -16,6 +16,8 @@ import SourceStrip from "./SourceStrip";
 import { SourceTypeLabel, sourceType } from "./sourceGroups";
 import { useSearchResults, type SearchSourceResult } from "./useSearchResults";
 import { ICpu, IGrid, IChevR, ISearch, IClose, ISettings, IFireF, IFileText, IList, ITheater, ICheck, IChevronDown, IHist, ISource } from "../icons";
+import { GlassLayer } from "../components/liquid-glass/glass-layer";
+import { FREETV_INPUT_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 import "./discovery.css";
 
 // Cache fulfilled metadata only. A view owns its in-flight request and may cancel it.
@@ -56,23 +58,23 @@ function SearchScope({ sources, chosen }: { sources: InstalledPlugin[]; chosen: 
 }
 export function PluginRecommendations({plugin,open,openSection,onBack}:{plugin:InstalledPlugin;open:OpenMedia;openSection:OpenSection;onBack:()=>void}) {
   const [refresh,setRefresh]=useState(0);
-  return <BrowseFrame className="cinema-content-page" title={plugin.meta.name + " · 推荐分区"} tools={<><button onClick={()=>setRefresh(n=>n+1)}>刷新推荐</button><button onClick={onBack}>返回</button></>}><HomeSource plugin={plugin} open={open} openSection={openSection} refreshToken={refresh}/></BrowseFrame>;
+  return <BrowseFrame className="cinema-content-page" title={plugin.meta.name + " · 推荐分区"} tools={<><Button size="sm" onClick={()=>setRefresh(n=>n+1)}>刷新推荐</Button><Button size="sm" onClick={onBack}>返回</Button></>}><HomeSource plugin={plugin} open={open} openSection={openSection} refreshToken={refresh}/></BrowseFrame>;
 }
 function HomeSource({plugin:p,open,openSection,refreshToken}:{plugin:InstalledPlugin;open:OpenMedia;openSection:OpenSection;refreshToken:number}) {
   const list=usePagedPlugin<Section>({plugin:p,method:"home.getSections",limit:20}),lastRefresh=useRef(refreshToken);
   const sections=list.page?.items.filter(s=>s.items.length>0) ?? [];
   useEffect(()=>{if(lastRefresh.current!==refreshToken){lastRefresh.current=refreshToken;list.refresh();}},[refreshToken]);
-  return <section className="hpp-home-source" aria-label={p.meta.name+"的推荐"}><Notice error={list.error||list.warning}/>{list.error&&<button onClick={list.retry}>重试 {p.meta.name}</button>}{list.busy&&!list.page&&<div className="hpp-skeleton" aria-label="正在加载推荐"/>}
+  return <section className="hpp-home-source" aria-label={p.meta.name+"的推荐"}><Notice error={list.error||list.warning}/>{list.error&&<Button size="sm" onClick={list.retry}>重试 {p.meta.name}</Button>}{list.busy&&!list.page&&<div className="hpp-skeleton" aria-label="正在加载推荐"/>}
     {sections.map(s=><HomeSection key={s.id} plugin={p} section={s} open={open} openSection={openSection}/>)}
     {list.page && !sections.length && list.page.next == null && !list.busy && !list.error && <p className="cinema-content-state">暂无推荐作品。</p>}
     {list.page?.next != null && <PageLoadMore next={list.page.next} busy={list.busy} error={list.error} more={list.more} label={"更多推荐分区 · "+p.meta.name}/>}
   </section>;
 }
 function HomeSection({plugin:p,section:s,open,openSection}:{plugin:InstalledPlugin;section:Section;open:OpenMedia;openSection:OpenSection}) {
-  return <section className={`hpp-section hpp-layout-${s.layout}`}><div className="hpp-section-title"><h2>{s.title||"推荐"}<small>{p.meta.name}</small></h2>{s.more&&p.methods.includes("home.listSection")&&<button onClick={()=>openSection(p.meta.id,s.id,s.title)}>查看更多</button>}</div><MediaCards pluginId={p.meta.id} items={s.items} landscape={s.layout==="banner"||s.imageAspect==="landscape"} open={i=>open(p.meta.id,i.id)}/></section>;
+  return <section className={`hpp-section hpp-layout-${s.layout}`}><div className="hpp-section-title"><h2>{s.title||"推荐"}<small>{p.meta.name}</small></h2>{s.more&&p.methods.includes("home.listSection")&&<Button size="sm" onClick={()=>openSection(p.meta.id,s.id,s.title)}>查看更多</Button>}</div><MediaCards pluginId={p.meta.id} items={s.items} landscape={s.layout==="banner"||s.imageAspect==="landscape"} open={i=>open(p.meta.id,i.id)}/></section>;
 }
 export function FilterControls({filters,values,change}:{filters:Filter[];values:Record<string,string[]>;change:(v:Record<string,string[]>)=>void}) {
-  return <div className="hpp-filters browse-filters">{filters.map(f=><fieldset key={f.id}><legend>{f.label}</legend>{f.options.map(o=>{const checked=(values[f.id]||[]).includes(o.id);return <label key={o.id} className={checked?"is-checked":undefined}><input type={f.multiple?"checkbox":"radio"} name={`filter-${f.id}`} checked={checked} onChange={e=>change({...values,[f.id]:f.multiple?e.target.checked?[...(values[f.id]||[]),o.id]:(values[f.id]||[]).filter(id=>id!==o.id):[o.id]})}/>{o.label}</label>;})}<button type="button" aria-pressed={!values[f.id]?.length} onClick={()=>change({...values,[f.id]:[]})}>不限</button></fieldset>)}</div>;
+  return <div className="hpp-filters browse-filters">{filters.map(f=><fieldset key={f.id}><legend>{f.label}</legend>{f.options.map(o=>{const checked=(values[f.id]||[]).includes(o.id);return <label key={o.id} className={checked?"is-checked":undefined}><input type={f.multiple?"checkbox":"radio"} name={`filter-${f.id}`} checked={checked} onChange={e=>change({...values,[f.id]:f.multiple?e.target.checked?[...(values[f.id]||[]),o.id]:(values[f.id]||[]).filter(id=>id!==o.id):[o.id]})}/>{o.label}</label>;})}<Button size="sm" aria-pressed={!values[f.id]?.length} onClick={()=>change({...values,[f.id]:[]})}>不限</Button></fieldset>)}</div>;
 }
 export function PluginCategory({ open, manage, openContent }: {
   open: OpenMedia;
@@ -98,9 +100,9 @@ export function PluginCategory({ open, manage, openContent }: {
           {openContent && <nav className="hpp-content-entries" aria-label="其他内容">
             {([["recommendations", "home.getSections", "推荐分区", IGrid], ["live", "live.resolve", "直播", ITheater], ["articles", "articles.list", "图文", IFileText], ["feed", "feed.list", "信息流", IList]] as const)
               .filter(([, method]) => current.methods.includes(method)).map(([kind, , label, Icon]) =>
-                <button key={kind} aria-label={label + " · " + current.meta.name} onClick={() => openContent(kind, current.meta.id)}>
+                <Button size="sm" key={kind} aria-label={label + " · " + current.meta.name} onClick={() => openContent(kind, current.meta.id)}>
                   <span className="category-entry-icon"><Icon size={18}/></span><strong>{label}</strong><IChevR size={16}/>
-                </button>)}
+                </Button>)}
           </nav>}
           {current.methods.includes("catalog.getCategories") ? <CategorySource key={currentId + current.revision}
             plugin={current} open={open} initialCategory={categoryChoices.current.get(currentId)}
@@ -136,7 +138,7 @@ function CategorySource({ plugin, open, initialCategory, remember }: {
     return () => { live = false; request.cancelAll(); };
   }, [plugin.meta.id, plugin.revision, request, attempt]);
 
-  if (error && !tree) return <><Notice error={error}/><button onClick={() => setAttempt(n => n + 1)}>重试分类</button></>;
+  if (error && !tree) return <><Notice error={error}/><Button size="sm" onClick={() => setAttempt(n => n + 1)}>重试分类</Button></>;
   if (!tree) return <div className="refined-category-layout"><div className="refined-category-results category-tree-loading">
     <CategoryLoading label="正在加载分类"/>
   </div></div>;
@@ -155,8 +157,8 @@ function CategorySource({ plugin, open, initialCategory, remember }: {
     </aside>
     <div className="refined-category-results">
       {!!root.children?.length && <nav className="hpp-category-tree category-children" aria-label="子分类">
-        {root.children.map(child => <button key={child.id} aria-pressed={active.id === child.id}
-          className={active.id === child.id ? "selected" : ""} onClick={() => select(child)}>{child.label}</button>)}
+        {root.children.map(child => <Button size="sm" key={child.id} aria-pressed={active.id === child.id}
+          className={active.id === child.id ? "selected" : ""} onClick={() => select(child)}>{child.label}</Button>)}
       </nav>}
       <CategoryListing key={active.id} category={active} plugin={plugin} open={open}/>
     </div>
@@ -196,11 +198,11 @@ function CategoryListing({ category, plugin, open }: { category: Category; plugi
   return <section className="category-listing" aria-label={category.label}>
     <h2>{category.label}</h2>
     <FilterControls filters={filters} values={values} change={setValues}/>
-    {!!sorts.length && <label>排序 <select aria-label="分类排序" value={sort} onChange={e => setSort(e.target.value)}>
+    {!!sorts.length && <label>排序 <GlassNativeSelect aria-label="分类排序" value={sort} onChange={e => setSort(e.target.value)}>
       <option value="">默认</option>{sorts.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
-    </select></label>}
+    </GlassNativeSelect></label>}
     <Notice error={list.error || list.warning}/>
-    {list.error && <button onClick={list.retry}>重试分类</button>}
+    {list.error && <Button size="sm" onClick={list.retry}>重试分类</Button>}
     {list.busy && !list.page ? <CategoryLoading label="正在加载内容"/>
       : <MediaCards pluginId={plugin.meta.id} items={list.page?.items || []} open={item => open(plugin.meta.id, item.id)}/>}
     {list.page && !list.busy && !list.error && !list.page.items.length && <p className="hpp-muted">暂无内容</p>}
@@ -210,6 +212,7 @@ function CategoryListing({ category, plugin, open }: { category: Category; plugi
 const AGGREGATE_TAB = ":all";
 
 export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;manage:()=>void;active:boolean;initialQuery?:string}) {
+  const { glassEnabled, theme } = useGlassPreferences();
   const { discoverySources, prefs, pluginList } = useHost();
   const metadata = usePluginRequests(), suggestRequest = usePluginRequests();
   const [query,setQuery]=useState(""),[tab,setTab]=useState(AGGREGATE_TAB),[choice,setChoice]=useState<readonly SearchHit[]|null>(null);
@@ -299,10 +302,11 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
   return <div className={"refined-page refined-search discovery-page legacy-search-page absolute inset-0 bg-bg flex flex-col"+(isMobile?" refined-mobile":"")}>
     <header className="refined-search-heading"><h1>搜索</h1></header>
     <div className="refined-search-console">
-      <form className="hpp-search legacy-search-form hg-search-bar" onSubmit={e=>{e.preventDefault();if(submitting)return;search();inputRef.current?.blur();}}>
+      <form className="hpp-search legacy-search-form hg-search-bar" data-glass-host={glassEnabled ? "" : undefined} onSubmit={e=>{e.preventDefault();if(submitting)return;search();inputRef.current?.blur();}}>
+        {glassEnabled && <GlassLayer material="clear" blur={8} tint={theme === "dark" ? 0.62 : 0.82} swell={false} optics={FREETV_INPUT_OPTICS}/>}
         <input ref={inputRef} aria-label="搜索所有插件" placeholder="搜索作品、作者、题材…" enterKeyHint="search"
           value={query} onChange={e=>setQuery(e.target.value)}/>
-        {query && <button type="button" className="search-clear" aria-label="清除搜索" onClick={clear}><IClose size={16}/></button>}
+        {query && <IconButton size="sm" className="search-clear" aria-label="清除搜索" onClick={clear}><IClose size={16}/></IconButton>}
         <Button variant="primary" className="refined-search-submit" type="submit" aria-label="搜索"
           aria-disabled={submitting || undefined} aria-busy={submitting || undefined} disabled={!query.trim() || !chosen.length}>
           {submitting ? <span className="spinner search-submit-spinner" aria-hidden="true"/> : <ISearch size={17}/>}
@@ -312,10 +316,10 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
       <Button className="search-console-scope" aria-label="搜索来源与筛选" aria-expanded={showScope} aria-controls={scopeId}
         onClick={() => setShowScope(value => !value)}><ISettings size={17}/><span>搜索来源与筛选</span></Button>
     </div>
-    {isMobile && <button className="search-scope-trigger" aria-expanded={showScope} aria-controls={scopeId}
+    {isMobile && <Button size="sm" className="search-scope-trigger" aria-expanded={showScope} aria-controls={scopeId}
       onClick={() => setShowScope(value => !value)}>
       <ISettings size={16}/><span>搜索范围</span>{pluginList.kind === "ready" && <strong>{prefs.searchMode === "all" ? "全部" : "已选"} {chosen.length} 个来源</strong>}<IChevronDown size={14}/>
-    </button>}
+    </Button>}
     <div className={"refined-search-scroll flex-1 min-h-0 scroll-y px-4 pb-6"+(showScope?" scope-open":"")}>
       <Panel as="section" aria-label="搜索范围" id={scopeId} className={`refined-scope${showScope ? " is-open" : ""}`}>
         <SearchScope sources={available} chosen={chosen}/>
@@ -323,22 +327,22 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
         {(available.length > 0 || !!submitted) && <Button className="search-scope-manage" onClick={manage}><ICpu size={15}/>管理插件</Button>}
       </Panel>
       <div className="refined-search-results">
-      {!!suggest.length&&query!==submitted&&<div className="flex flex-wrap gap-2 mb-3" aria-label="搜索建议">{suggest.map(s=><button className="px-3 h-8 rounded-(--r-ctl) bg-s3 text-xs text-on pressable" key={s} onClick={()=>search(s)}>{s}</button>)}</div>}
+      {!!suggest.length&&query!==submitted&&<div className="flex flex-wrap gap-2 mb-3" aria-label="搜索建议">{suggest.map(s=><Button size="sm" className="rounded-(--r-ctl) text-xs" key={s} onClick={()=>search(s)}>{s}</Button>)}</div>}
       {!run?<div className="refined-search-idle"><div className="refined-search-recents">
         {!!history.length && <section aria-label="搜索历史">
-          <div className="search-shortcut-heading"><h2><IHist size={17}/>搜索历史</h2><button onClick={() => setHistory([])}>清空</button></div>
-          <div className="search-shortcuts">{history.map(term => <button key={term} onClick={() => search(term)}>{term}</button>)}</div>
+          <div className="search-shortcut-heading"><h2><IHist size={17}/>搜索历史</h2><Button size="sm" onClick={() => setHistory([])}>清空</Button></div>
+          <div className="search-shortcuts">{history.map(term => <Button size="sm" key={term} onClick={() => search(term)}>{term}</Button>)}</div>
         </section>}
         {!!popularSources.length && <section aria-label="热门搜索">
           <div className="search-shortcut-heading"><h2><IFireF size={17}/>热门搜索</h2></div>
           {popularSources.map(plugin => <div className="search-trending-source" key={plugin.meta.id}>
             <h3>{plugin.meta.name}</h3>
-            <div className="search-shortcuts">{trending[plugin.meta.id].map(term => <button key={term} onClick={() => search(term)}>{term}</button>)}</div>
+            <div className="search-shortcuts">{trending[plugin.meta.id].map(term => <Button size="sm" key={term} onClick={() => search(term)}>{term}</Button>)}</div>
           </div>)}
         </section>}
         </div><aside className="refined-search-sources">
           {!available.length ? <EmptySources manage={manage}/> : <>
-            <div className="refined-section-heading"><h2>参与搜索的来源</h2>{!showScope && <button onClick={manage}>管理插件<IChevR size={14}/></button>}</div>
+            <div className="refined-section-heading"><h2>参与搜索的来源</h2>{!showScope && <Button size="sm" onClick={manage}>管理插件<IChevR size={14}/></Button>}</div>
             {chosen.length ? <ul className="refined-source-list">{chosen.map(plugin => <li className="refined-source-row" key={plugin.meta.id}>
               <span className="refined-glyph" aria-hidden="true"><ISource size={20}/></span>
               <span className="refined-source-identity"><strong>{plugin.meta.name}</strong><small>v{plugin.meta.version}</small></span>
@@ -359,11 +363,11 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
           <SegmentedControl className="refined-view-toggle" label="结果显示方式" value={viewMode} onChange={setViewMode}
             options={[{ value: "grid", label: <><IGrid size={15}/>海报网格</> }, { value: "detail", label: <><IList size={15}/>详细卡片</> }]} />
         </div>
-        {choice?<Panel className="hpp-source-choice legacy-search-options"><div className="flex items-center justify-between mb-3"><h2 className="text-sm font-bold">选择内容来源</h2><button onClick={()=>setChoice(null)} className="text-primary text-xs">返回搜索</button></div>{choice.map(h=>{
+        {choice?<Panel className="hpp-source-choice legacy-search-options"><div className="flex items-center justify-between mb-3"><h2 className="text-sm font-bold">选择内容来源</h2><Button size="sm" onClick={()=>setChoice(null)} className="text-primary text-xs">返回搜索</Button></div>{choice.map(h=>{
           const plugin = searchSources[h.pluginId];
-          return plugin && <button className="search-source-choice" key={h.pluginId+h.item.id} onClick={()=>open(h.pluginId,h.item.id)}>
+          return plugin && <Button className="search-source-choice" key={h.pluginId+h.item.id} onClick={()=>open(h.pluginId,h.item.id)}>
             <span>{plugin.meta.name} · {h.item.title}</span><SourceTypeLabel type={sourceType(plugin)}/>
-          </button>;
+          </Button>;
         })}</Panel>:
           <SearchPosters viewMode={viewMode} groups={visibleGroups} plugins={searchSources} open={openGroup}/>}
         {!visibleGroups.length&&(loading?<div className="flex justify-center py-12"><div className="w-8 h-8 spinner" aria-label="正在搜索"/></div>:<div className="py-12 text-center text-mut"><ISearch size={26} className="mx-auto mb-3"/><p className="text-sm">{allFailed ? "搜索失败" : "没有找到相关内容"}</p>{!allFailed&&<p className="text-xs text-dim mt-2">换个关键词或片源试试</p>}</div>)}
@@ -376,7 +380,7 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
           if (!message && next == null) return null;
           return <section key={id}>
             <Notice error={message}/>
-            {failed && <button className="text-primary text-xs py-3" onClick={() => retry(id)}>{aggregate ? `重试 ${name}` : "重试搜索"}</button>}
+            {failed && <Button size="sm" className="text-primary text-xs" onClick={() => retry(id)}>{aggregate ? `重试 ${name}` : "重试搜索"}</Button>}
             {next != null && <PageLoadMore next={next} busy={paging(source)} error={message} more={() => failed ? retry(id) : more(id)} label={`加载更多 · ${name}`} auto={!aggregate}/>}
           </section>;
         })}

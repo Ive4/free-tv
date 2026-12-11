@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Button } from "../components/ui";
 import type { Page } from "./protocol";
 import { pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
@@ -56,5 +57,5 @@ export function PageLoadMore({ next, busy, error, more, label = "加载更多", 
     observer.observe(node); return () => observer.disconnect();
   }, [next, busy, error, auto]);
   const hasNext = next != null;
-  return <><div ref={sentinel} className="hpp-page-sentinel" aria-hidden="true"/><button className="hpp-more" disabled={busy || !hasNext} onClick={more}>{busy ? "正在加载…" : hasNext ? label : "没有更多内容"}</button></>;
+  return <><div ref={sentinel} className="hpp-page-sentinel" aria-hidden="true"/><Button size="sm" className="hpp-more" disabled={busy || !hasNext} onClick={more}>{busy ? "正在加载…" : hasNext ? label : "没有更多内容"}</Button></>;
 }

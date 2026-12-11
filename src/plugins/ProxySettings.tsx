@@ -1,6 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Button, IconButton } from "../components/ui";
+import { Button, GlassNativeSelect, IconButton, SegmentedControl } from "../components/ui";
+import { GlassCard } from "../components/liquid-glass/glass-card";
+import { GlassInput } from "../components/liquid-glass/glass-input";
+import { FREETV_DIALOG_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 import { IChevR, IClose, IFileText, ILink, IPlus, IRefresh } from "../icons";
 import { registerBackHandler } from "../back";
 import { pluginCommand, pluginError, type ProxyConfig, type ProxyDraft, type ProxyPolicy, type ProxySource } from "./client";
@@ -49,6 +52,8 @@ export default function ProxySettings() {
 }
 
 function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (value: ProxyConfig) => void }) {
+  const { theme } = useGlassPreferences();
+  const fieldId = useId();
   const { sources } = useHost();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const pending = useRef(false);
@@ -167,32 +172,30 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
 
   return <dialog className="hg-settings-dialog hg-proxy-dialog" ref={dialogRef} aria-labelledby="proxy-title"
     onCancel={event => { event.preventDefault(); back(); }} onClick={event => { if (event.target === event.currentTarget) back(); }}>
+    <GlassCard as="div" blur={12} tint={theme === "dark" ? 0.8 : 0.9} optics={FREETV_DIALOG_OPTICS} className="hg-dialog-glass-frame hg-proxy-frame">
     <header>
       <h2 id="proxy-title">代理访问</h2>
       <IconButton aria-label="关闭代理设置" disabled={busy !== null} onClick={close}><IClose size={18}/></IconButton>
     </header>
     <div className="hg-proxy-body">
       {draft && <>
-        <div className="hg-segmented hg-proxy-modes" role="group" aria-label="代理来源">
-          {proxySources.filter(source => source !== "builtin" || draft.builtinAvailable).map(source =>
-            <button key={source} type="button" className="hg-segment" disabled={disabled} aria-pressed={draft.source === source}
-              onClick={() => { setEditor(null); edit({ source }); }}>{labels[source]}</button>)}
-        </div>
+        <SegmentedControl className="hg-proxy-modes" label="代理来源" disabled={disabled} value={draft.source}
+          options={proxySources.filter(source => source !== "builtin" || draft.builtinAvailable).map(source => ({ value: source, label: labels[source] }))}
+          onChange={source => { setEditor(null); edit({ source }); }}/>
         <label className="hg-proxy-line">
           <span>默认选路</span>
-          <select aria-label="默认选路" value={draft.policy} disabled={disabled} onChange={event => {
+          <GlassNativeSelect aria-label="默认选路" value={draft.policy} disabled={disabled} onChange={event => {
             const policy = event.target.value;
             if (isPolicy(policy)) edit({ policy });
           }}>
             {Object.entries(policies).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-          </select>
+          </GlassNativeSelect>
         </label>
 
         {draft.source === "custom" && <div className="hg-proxy-address">
-          <label data-tv-fill-private>代理地址
-            <input type="text" autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:7890"
-              value={draft.url} disabled={disabled} onChange={event => edit({ url: event.target.value })}/>
-          </label>
+          <label htmlFor={`${fieldId}-custom`}>代理地址</label>
+          <GlassInput id={`${fieldId}-custom`} type="text" autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:7890"
+            value={draft.url} disabled={disabled} onValueChange={url => edit({ url })}/>
           <p>支持 HTTP、HTTPS、SOCKS。代理运行在另一台设备上时，请填写它的局域网地址。</p>
         </div>}
 
@@ -242,10 +245,11 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
               event.preventDefault();
               if (editor.url.trim()) void prepare("subscription", editor.url.trim());
             }}>
-              <label data-tv-fill-private>订阅地址
-                <input autoFocus type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder="https://…" value={editor.url}
-                  disabled={disabled} onChange={event => setEditor({ ...editor, url: event.target.value })}/>
-              </label>
+              <div data-tv-fill-private>
+                <label htmlFor={`${fieldId}-sub`}>订阅地址</label>
+                <GlassInput id={`${fieldId}-sub`} autoFocus type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder="https://…" value={editor.url}
+                  disabled={disabled} onValueChange={url => setEditor({ ...editor, url })}/>
+              </div>
               <div className="hg-proxy-actions">
                 <Button disabled={disabled} onClick={dismissEditor}>取消</Button>
                 <Button variant="primary" type="submit" disabled={disabled || !editor.url.trim()}>
@@ -259,20 +263,21 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
             <h3 id="proxy-groups-title">代理组</h3>
             {profile.groups.map(group => <label className="hg-proxy-line" key={group.name}>
               <span>{group.name}</span>
-              <select aria-label={`${group.name} 节点`} value={profile.nodes[group.name] ?? ""} disabled={disabled} onChange={event =>
+              <GlassNativeSelect aria-label={`${group.name} 节点`} value={profile.nodes[group.name] ?? ""} disabled={disabled} onChange={event =>
                 edit({ profile: { ...profile, nodes: { ...profile.nodes, [group.name]: event.target.value } } })
               }>
                 <option value="">自动换节点</option>
                 {group.nodes.map(node => <option key={node} value={node}>{node}</option>)}
-              </select>
+              </GlassNativeSelect>
             </label>)}
           </section>}
         </>}
 
-        <label className="hg-proxy-test-address">测试地址
-          <input list="proxy-test-targets" type="url" placeholder="https://你的片源地址" value={target} disabled={disabled}
-            onChange={event => { setTarget(event.target.value); setProbe(null); }}/>
-        </label>
+        <div className="hg-proxy-test-address">
+          <label htmlFor={`${fieldId}-test`}>测试地址</label>
+          <GlassInput id={`${fieldId}-test`} list="proxy-test-targets" type="url" placeholder="https://你的片源地址" value={target} disabled={disabled}
+            onValueChange={next => { setTarget(next); setProbe(null); }}/>
+        </div>
         <datalist id="proxy-test-targets">{targets.map(source => <option key={source.id} value={source.url}>{source.name}</option>)}</datalist>
       </>}
     </div>
@@ -284,5 +289,6 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
         <Button variant="primary" disabled={disabled || profileRequired || editor !== null} onClick={() => void submit("save")}>保存代理</Button>
       </div>
     </footer>
+    </GlassCard>
   </dialog>;
 }

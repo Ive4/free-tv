@@ -1,4 +1,6 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { IconButton } from "../components/ui";
+import { GlassButton } from "../components/liquid-glass/glass-button";
 import { IBack, IChevR } from "../icons";
 import { isMobile } from "../environment";
 
@@ -145,20 +147,20 @@ export default function SourceStrip({ items, selectedId, label, filter = "", onS
   }
 
   return <div className="source-strip-bar" ref={bar}>
-    <button type="button" ref={previous} className="source-strip-control source-strip-arrow"
-      aria-label="上一页片源" title="上一页片源" aria-controls={stripId} onClick={() => turnPage(-1)}><IBack size={16}/></button>
+    <IconButton size="sm" ref={previous} className="source-strip-control source-strip-arrow"
+      aria-label="上一页片源" title="上一页片源" aria-controls={stripId} onClick={() => turnPage(-1)}><IBack size={16}/></IconButton>
     <nav id={stripId} ref={strip} className="hpp-provider-tabs source-strip-tabs" aria-label={label} onScroll={updateEdges}>
       {filter && !items.length && <p className="hpp-muted" role="status">没有符合条件的片源。</p>}
-      {items.map((item, index) => <button type="button" key={item.id} title={item.label}
+      {items.map((item, index) => <GlassButton material="clear" size="sm" pull={false} type="button" key={item.id} title={item.label}
         aria-pressed={selectedId === item.id} tabIndex={tabStop === item ? 0 : -1}
         onFocus={() => setFocusedId(item.id)} onKeyDown={event => moveFocus(event, index)}
-        onClick={event => pick(item.id, event.currentTarget)}>
+        onClick={event => pick(item.id, event.currentTarget as HTMLButtonElement)}>
         {item.icon && <span className="source-strip-glyph" aria-hidden="true">{item.icon}</span>}
         <span className="source-strip-name">{item.label}</span>
         {item.detail && <span className="source-strip-detail">{item.detail}</span>}
-      </button>)}
+      </GlassButton>)}
     </nav>
-    <button type="button" ref={next} className="source-strip-control source-strip-arrow"
-      aria-label="下一页片源" title="下一页片源" aria-controls={stripId} onClick={() => turnPage(1)}><IChevR size={16}/></button>
+    <IconButton size="sm" ref={next} className="source-strip-control source-strip-arrow"
+      aria-label="下一页片源" title="下一页片源" aria-controls={stripId} onClick={() => turnPage(1)}><IChevR size={16}/></IconButton>
   </div>;
 }

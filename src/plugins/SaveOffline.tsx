@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Button } from "../components/ui";
 import { pluginCommand, pluginError, type PreparedMedia } from "./client";
 
 export default function SaveOffline({ media, title, trackSelection }: {
@@ -23,7 +24,7 @@ export default function SaveOffline({ media, title, trackSelection }: {
     }
   }
   return <div>
-    <button disabled={busy} onClick={() => void save()}>保存离线</button>
+    <Button size="sm" disabled={busy} onClick={() => void save()}>保存离线</Button>
     {message && <p role="status">{message}</p>}
   </div>;
 }

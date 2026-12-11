@@ -41,7 +41,7 @@
 .cache-settings-row p,
 .cache-settings-hint { color: var(--p-mut); font-size: 12px; margin-top: 4px; }
 .cache-settings-hint { margin-block: 10px; }
-.cache-limit input {
+.cache-limit input:not([data-glass-host] input) {
   width: 74px;
   padding: 6px 8px;
   color: var(--p-on);

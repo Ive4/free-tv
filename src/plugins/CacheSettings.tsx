@@ -6,6 +6,9 @@ import { registerBackHandler } from "../back";
 import { pluginError } from "./client";
 import { notifyContentCacheCleared } from "./metadataCache";
 import { Setting } from "./Setting";
+import { GlassCard } from "../components/liquid-glass/glass-card";
+import { GlassInput } from "../components/liquid-glass/glass-input";
+import { FREETV_DIALOG_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 import "./cache-settings.css";
 
 const cacheKinds = [
@@ -52,6 +55,7 @@ export function CacheSettingsEntry() {
 }
 
 function CacheSettingsDialog({ onClose }: { onClose: () => void }) {
+  const { theme } = useGlassPreferences();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current!;
@@ -67,7 +71,11 @@ function CacheSettingsDialog({ onClose }: { onClose: () => void }) {
   return <dialog ref={ref} className="hg-settings-dialog hg-cache-dialog" aria-labelledby="cache-settings-title"
     onCancel={event => { event.preventDefault(); onClose(); }}
     onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <CacheSettings onClose={onClose}/>
+    <GlassCard as="div" blur={12} tint={theme === "dark" ? 0.8 : 0.9} optics={FREETV_DIALOG_OPTICS} className="hg-dialog-glass-frame hg-cache-frame">
+      <div className="hg-dialog-scroll hg-cache-scroll">
+        <CacheSettings onClose={onClose}/>
+      </div>
+    </GlassCard>
   </dialog>;
 }
 
@@ -131,9 +139,9 @@ export default function CacheSettings({ onBack, onClose }: CacheSettingsProps) {
             </div>
             <label className="cache-limit">
               <span>上限</span>
-              <input type="number" inputMode="numeric" aria-label={`${label}上限`} required min={0}
+              <GlassInput className="w-[88px]" type="number" inputMode="numeric" aria-label={`${label}上限`} required min={0}
                 max={102400} step={1} value={input} disabled={busy}
-                onChange={event => setDraft(previous => ({ ...previous, [id]: event.target.value }))}/>
+                onValueChange={value => setDraft(previous => ({ ...previous, [id]: value }))}/>
               <span>MB</span>
             </label>
             <div className="cache-settings-actions">

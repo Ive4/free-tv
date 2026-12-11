@@ -4,6 +4,10 @@ import CoverImage from "../components/CoverImage";
 import { registerBackHandler } from "../back";
 import { animateEntrance, dialogTransform, pointerMotion, UI_EASE_OUT } from "../motion";
 import type { MediaDetail, MediaItem } from "./protocol";
+import { Button, IconButton } from "../components/ui";
+import { GlassButton } from "../components/liquid-glass/glass-button";
+import { GlassCard } from "../components/liquid-glass/glass-card";
+import { FREETV_DIALOG_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 
 function animateDetailExit(dialog: HTMLDialogElement, duration: number, transform: string) {
   const bounds = dialog.getBoundingClientRect();
@@ -20,6 +24,8 @@ function animateDetailExit(dialog: HTMLDialogElement, duration: number, transfor
     width: `${bounds.width}px`, height: `${bounds.height}px`,
   });
   panel.append(dialog.firstElementChild!.cloneNode(true));
+  panel.querySelectorAll("canvas").forEach(canvas => canvas.remove());
+  panel.querySelectorAll("[data-glass-ready]").forEach(el => el.removeAttribute("data-glass-ready"));
   panel.querySelectorAll("[id]").forEach(element => element.removeAttribute("id"));
   const scroll = dialog.querySelector(".hg-detail-scroll")!;
   const scrim = document.createElement("div");
@@ -42,6 +48,7 @@ export default function MediaDetailSheet({ item, poster, source, favorite, onFav
   onFavorite: () => void; onClose: () => void; onPlay: () => void; playLabel: string;
   busy: boolean; error: string; onRetry: () => void; children: ReactNode;
 }) {
+  const { theme } = useGlassPreferences();
   const ref = useRef<HTMLDialogElement>(null), close = useRef(onClose);
   close.current = onClose;
   const [expanded, setExpanded] = useState(false);
@@ -69,13 +76,17 @@ export default function MediaDetailSheet({ item, poster, source, favorite, onFav
     if (preset) animateDetailExit(dialog, preset.dialogExit, dialogTransform(preset));
     onClose();
   };
-  return <dialog ref={ref} className="hg-detail-sheet" aria-labelledby="hg-detail-title"
+  return <dialog ref={ref} data-theme={theme} className="hg-detail-sheet" aria-labelledby="hg-detail-title"
     onCancel={e => { e.preventDefault(); onClose(); }} onClick={e => { if (e.target === e.currentTarget) dismiss(e.detail > 0); }}>
-    <div className="hg-detail-frame">
+    <GlassCard as="div" blur={12} tint={theme === "dark" ? 0.78 : 0.88} optics={FREETV_DIALOG_OPTICS} className="hg-detail-frame">
       <div className="hg-sheet-handle"/>
       <header className="hg-detail-heading"><h2 id="hg-detail-title">作品详情</h2><div>
-        <button aria-label={favorite ? "取消本地收藏" : "本地收藏"} aria-pressed={favorite} onClick={onFavorite} disabled={!item}>{favorite ? <IStarF size={23}/> : <IStar size={23}/>}</button>
-        <button aria-label="关闭详情" onClick={e => dismiss(e.detail > 0)} autoFocus><IClose size={22}/></button>
+        <IconButton size="sm" aria-label={favorite ? "取消本地收藏" : "本地收藏"} aria-pressed={favorite} onClick={onFavorite} disabled={!item}>
+          {favorite ? <IStarF size={20}/> : <IStar size={20}/>}
+        </IconButton>
+        <IconButton size="sm" aria-label="关闭详情" onClick={e => dismiss(e.detail > 0)} autoFocus>
+          <IClose size={20}/>
+        </IconButton>
       </div></header>
       <div className="hg-detail-scroll">
         <div className="hg-detail-hero"><div className="hg-detail-cover"><CoverImage src={poster}/></div>
@@ -87,11 +98,13 @@ export default function MediaDetailSheet({ item, poster, source, favorite, onFav
             <div className="hg-detail-tags">{item?.tags?.map(tag => <span key={tag}>{tag}</span>)}</div>
           </div>
         </div>
-        <div className="hg-synopsis"><p className={expanded ? "" : "is-clamped"}>{item?.description || "暂无简介"}</p>{!!item?.description && item.description.length > 80 && <button aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? "收起" : "展开简介"}</button>}</div>
-        {error && <div role="alert" className="hg-detail-error"><p>{error}</p><button onClick={onRetry}>重新加载</button></div>}
+        <div className="hg-synopsis"><p className={expanded ? "" : "is-clamped"}>{item?.description || "暂无简介"}</p>{!!item?.description && item.description.length > 80 && <GlassButton material="clear" size="sm" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? "收起" : "展开简介"}</GlassButton>}</div>
+        {error && <div role="alert" className="hg-detail-error"><p>{error}</p><Button size="sm" onClick={onRetry}>重新加载</Button></div>}
         {children}
       </div>
-      <footer><button className="hg-watch-action" onClick={onPlay} disabled={busy}><IPlayF size={19}/>{playLabel}</button></footer>
-    </div>
+      <footer><Button variant="primary" size="lg" className="hg-watch-action" onClick={onPlay} disabled={busy}>
+        <IPlayF size={19}/>{playLabel}
+      </Button></footer>
+    </GlassCard>
   </dialog>;
 }

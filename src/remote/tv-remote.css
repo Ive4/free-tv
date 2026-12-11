@@ -28,7 +28,7 @@
   line-height: 1.2;
 }
 
-.tv-remote-dialog button {
+.tv-remote-dialog button:not([data-glass-host]):not([role="switch"]) {
   min-height: max(44px, var(--tv-control, 44px));
   height: auto;
   padding: 6px .8em;
@@ -36,6 +36,10 @@
   background: var(--hg-quiet-button-glass);
   color: var(--p-on);
   white-space: nowrap;
+}
+.tv-remote-dialog .tv-remote-switch > div {
+  width: 100%;
+  justify-content: space-between;
 }
 
 .tv-remote-dialog button:focus-visible {

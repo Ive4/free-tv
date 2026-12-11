@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Button } from "../components/ui";
+import { GlassInput } from "../components/liquid-glass/glass-input";
 import { BrowseFrame, Notice } from "./BrowsePages";
 import { cancelTorrentSelection, pluginCommand, pluginError, releaseMedia, type PreparedMedia, type TorrentFileSelection } from "./client";
 import PluginPlayer from "./PluginPlayer";
@@ -7,6 +9,7 @@ import TorrentFiles from "./TorrentFiles";
 import SaveOffline from "./SaveOffline";
 
 export default function OpenMedia({ active, onBack }: { active: boolean; onBack: () => void }) {
+  const inputId = useId();
   const [address, setAddress] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -58,15 +61,16 @@ export default function OpenMedia({ active, onBack }: { active: boolean; onBack:
     }
   };
 
-  return <BrowseFrame title="打开媒体" tools={<button onClick={onBack}>返回</button>}>
+  return <BrowseFrame title="打开媒体" tools={<Button size="sm" onClick={onBack}>返回</Button>}>
     <form className="hpp-playback-options" onSubmit={event => {
       event.preventDefault();
       if (address.trim()) void begin(requestId => pluginCommand("media.open_input", { url: address, requestId }));
     }}>
-      <label>媒体地址<input value={address} onChange={event => setAddress(event.target.value)} placeholder="磁力、MP4、HLS 或 DASH 地址" /></label>
-      <button type="submit" className="primary" disabled={busy || !address.trim()}>播放</button>
-      <button type="button" disabled={busy} onClick={() => void begin(requestId => invoke("media_open_file", { requestId }))}>选择本地文件</button>
-      {busy && <button type="button" onClick={() => { cancel(); setBusy(false); }}>取消</button>}
+      <label htmlFor={inputId}>媒体地址</label>
+      <GlassInput id={inputId} value={address} onValueChange={setAddress} onClear={() => setAddress("")} placeholder="磁力、MP4、HLS 或 DASH 地址" />
+      <Button variant="primary" size="sm" type="submit" disabled={busy || !address.trim()}>播放</Button>
+      <Button size="sm" disabled={busy} onClick={() => void begin(requestId => invoke("media_open_file", { requestId }))}>选择本地文件</Button>
+      {busy && <Button size="sm" onClick={() => { cancel(); setBusy(false); }}>取消</Button>}
     </form>
     {busy && <p role="status">正在准备媒体…</p>}
     <Notice error={error}/>

@@ -31,7 +31,10 @@ function useApplication() {
   const [windowPreferencePending, setWindowPreferencePending] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    document.documentElement.classList.toggle("theme-light", theme === "light"); document.documentElement.style.colorScheme = theme;
+    document.documentElement.classList.toggle("theme-light", theme === "light");
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
     try { localStorage.setItem("hpp.theme", JSON.stringify(theme)); localStorage.setItem("hpp.startMuted", JSON.stringify(muteOnStartup)); localStorage.setItem("hpp.volume", JSON.stringify(volume)); } catch { setError("无法保存应用偏好"); }
   }, [theme, muteOnStartup, volume]);
   useEffect(() => {
