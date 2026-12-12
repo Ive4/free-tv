@@ -95,9 +95,10 @@
 .hpp-library-page .library-filter-input input:focus {
   outline: none;
 }
-.hpp-library-page .library-filter-input:has(:focus-visible) {
-  outline: 2px solid var(--hg-control-focus, var(--hg-focus));
-  outline-offset: 2px;
+.hpp-library-page .library-filter-input:not([data-glass-ready]):hover,
+.hpp-library-page .library-filter-input:not([data-glass-ready]):has(:focus-visible),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page .library-filter-input:not([data-glass-ready]):focus-within {
+  background: var(--hg-hover-glass);
 }
 .hpp-library-page .library-search-actions {
   display: flex;
@@ -231,9 +232,20 @@
   transition: transform .28s cubic-bezier(.2, 0, 0, 1);
 }
 @media (hover: hover) and (pointer: fine) {
+  .hpp-library-page .hpp-library-cover:not(:disabled):hover .hpp-poster {
+    filter: brightness(1.08);
+  }
   .hpp-library-page .hpp-library-cover:not(:disabled):hover .hpp-poster img {
     transform: scale(1.035);
   }
+}
+.hpp-library-page .hpp-library-cover:not(:disabled):focus-visible .hpp-poster,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page .hpp-library-cover:not(:disabled):focus .hpp-poster {
+  filter: brightness(1.08);
+}
+.hpp-library-page .hpp-library-cover:not(:disabled):focus-visible .hpp-poster img,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page .hpp-library-cover:not(:disabled):focus .hpp-poster img {
+  transform: scale(1.035);
 }
 .hpp-library-page .hpp-poster small {
   position: absolute;
@@ -343,6 +355,11 @@
     color: var(--p-on);
   }
 }
+.hpp-library-page .library-card-menu > summary:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page .library-card-menu > summary:focus {
+  background: var(--p-hover);
+  color: var(--p-on);
+}
 .hpp-library-page .library-card-menu-panel {
   position: absolute;
   right: 0;
@@ -386,11 +403,17 @@
     background: var(--p-hover);
   }
 }
+.hpp-library-page .hpp-local-entry .library-card-menu-panel button.library-menu-item:focus-visible:not(:disabled),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page .hpp-local-entry .library-card-menu-panel button.library-menu-item:focus:not(:disabled) {
+  background: var(--p-hover);
+}
 .hpp-library-page .hpp-local-entry .library-card-menu-panel button.library-menu-item[aria-expanded="true"] {
   background: var(--p-tint);
   font-weight: 600;
 }
-.hpp-library-page .hpp-local-entry .library-card-menu-panel button.library-menu-item.is-danger:hover:not(:disabled) {
+.hpp-library-page .hpp-local-entry .library-card-menu-panel button.library-menu-item.is-danger:hover:not(:disabled),
+.hpp-library-page .hpp-local-entry .library-card-menu-panel button.library-menu-item.is-danger:focus-visible:not(:disabled),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page .hpp-local-entry .library-card-menu-panel button.library-menu-item.is-danger:focus:not(:disabled) {
   color: var(--p-danger);
 }
 .hpp-library-page .library-card-menu-panel .hpp-error {

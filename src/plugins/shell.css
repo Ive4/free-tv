@@ -7,7 +7,6 @@
 .hpp-page button{border-radius:var(--r-sm)}
 .hpp-page button:active{transform:scale(.98)}
 .hpp-page input[type=checkbox],.hpp-page input[type=radio]{accent-color:var(--p-primary)}
-.hpp-page :is(button,input,select,textarea,summary):focus-visible,.hpp-source-picker :is(button,input,select):focus-visible{outline:2px solid var(--hg-control-focus,var(--hg-focus));outline-offset:3px}
 .hpp-source-tabs{gap:6px}
 .hpp-source-tabs button{font-size:12px;background:var(--hg-quiet-button-glass)}
 .hpp-source-tabs button.selected,.hpp-source-tabs button[aria-pressed=true]{background:var(--hg-button-glass);color:var(--p-on);box-shadow:var(--hg-button-rim)}
@@ -35,8 +34,20 @@
 .hpp-media-card p{font-size:10px;line-height:1.5;margin-top:3px}
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   .win-root:not([data-motion-level="off"]) .hpp-media-card:hover .hpp-poster img{transform:scale(1.035)}
-  .hpp-poster img{transition:transform var(--hg-page-motion) ease}
 }
+@media (prefers-reduced-motion: no-preference) {
+  .win-root:not([data-motion-level="off"]) .hpp-media-card:focus-visible .hpp-poster img,
+  :is([data-tv], [data-desktop-tv][data-input=keyboard]):not([data-motion-level="off"]) .hpp-media-card:focus .hpp-poster img{transform:scale(1.035)}
+  .hpp-poster img{transition:transform var(--hg-page-motion) ease,filter var(--hg-page-motion) ease}
+}
+@media (hover: hover) and (pointer: fine) {
+  .hpp-media-card:hover .hpp-poster,
+  .legacy-row-card:hover .hpp-poster{filter:brightness(1.08)}
+}
+.hpp-media-card:focus-visible .hpp-poster,
+.legacy-row-card:focus-visible .hpp-poster,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-media-card:focus .hpp-poster,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .legacy-row-card:focus .hpp-poster{filter:brightness(1.08)}
 .hpp-page button.hpp-view-all{align-self:flex-start;flex:0 0 76px;height:168px;display:flex;flex-direction:column;gap:9px;border-radius:6px;font-size:11px;color:var(--p-mut);background:var(--p-s2)}
 .hpp-view-all>span{display:grid;place-items:center;border-radius:50%;width:34px;height:34px;background:var(--p-s3)}
 .hpp-preview-skeleton{display:flex;gap:10px;overflow:hidden}
@@ -131,11 +142,15 @@
 .hpp-now-playing h2{font-size:21px;font-weight:650;margin:7px 0 12px;max-width:650px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .hpp-now-playing>div{display:flex;gap:8px;pointer-events:auto;width:max-content}
 .hpp-now-playing button{font-size:11px;background:rgba(24,25,28,.76);color:#fff}
-.hpp-now-playing button:hover{background:#ffffff18}
+.hpp-now-playing button:hover,
+.hpp-now-playing button:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-now-playing button:focus{background:#ffffff18}
 .hpp-now-playing button[aria-pressed=true]{color:var(--p-primary)}
 .hpp-home-navigation{position:absolute;right:22px;top:45%;display:flex;flex-direction:column;gap:10px;z-index:4}
 .hpp-home-navigation button{width:38px;height:38px;padding:0;border-radius:50%;background:rgba(24,25,28,.72);color:#fff;border:1px solid #ffffff10}
-.hpp-home-navigation button:hover{background:#ffffff18}
+.hpp-home-navigation button:hover,
+.hpp-home-navigation button:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-home-navigation button:focus{background:#ffffff18}
 .hpp-home-navigation button:disabled{opacity:.25}
 .hpp-home-hint{position:absolute;bottom:86px;right:24px;z-index:2;font-size:10px;color:#fff5;pointer-events:none}
 .hpp-home-errors{position:absolute;top:72px;left:24px;z-index:7;max-width:min(420px,calc(100% - 48px));background:#242426ed;border:1px solid #fff1;border-radius:8px;padding:10px;font-size:11px}
@@ -151,7 +166,9 @@
 .hpp-player:not(.controls-visible):not(:has(:focus-visible)){cursor:none}
 .hpp-control-row{display:flex;align-items:center;gap:8px;min-height:37px}
 .hpp-page .hpp-player-controls button{color:white;background:transparent;width:32px;height:34px;padding:5px;flex-shrink:0}
-.hpp-page .hpp-player-controls button:hover{background:#fff2}
+.hpp-page .hpp-player-controls button:hover,
+.hpp-page .hpp-player-controls button:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-page .hpp-player-controls button:focus{background:#fff2}
 .hpp-control-row .hpp-control-spacer{flex:1}
 .hpp-page .hpp-player input[type=range]{padding:0;border:0;min-width:0;accent-color:var(--p-primary);cursor:pointer;background:transparent}
 .hpp-player .hpp-seek{width:100%;height:18px;margin:0 0 3px;display:block}
@@ -230,4 +247,3 @@
 .hpp-player-controls input.hpp-seek{appearance:none;height:20px;background:transparent}
 .hpp-seek::-webkit-slider-runnable-track{height:3px;background:linear-gradient(to right,var(--p-primary) var(--seek-fill,0%),#ffffff40 var(--seek-fill,0%));border-radius:3px}
 .hpp-seek::-webkit-slider-thumb{appearance:none;width:11px;height:11px;margin-top:-4px;border-radius:50%;background:var(--p-primary);box-shadow:0 1px 5px #0005}
-.hpp-seek:focus-visible{outline:2px solid var(--p-primary);outline-offset:3px}

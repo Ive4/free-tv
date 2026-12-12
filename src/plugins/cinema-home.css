@@ -76,7 +76,15 @@
 }
 .cinema-hero-controls .cinema-source button { display: inline-flex; width: auto; height: auto; min-height: 34px; align-items: center; gap: 6px; }
 .cinema-hero-controls .cinema-source button,
-.cinema-hero-copy h1 button { background: transparent; box-shadow: none; }
+.cinema-hero-copy h1 button { background: transparent; box-shadow: none; border-radius: var(--r-sm); }
+.cinema-hero-controls .cinema-source button:hover,
+.cinema-hero-controls .cinema-source button:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .cinema-hero-controls .cinema-source button:focus,
+.cinema-hero-copy h1 button:hover,
+.cinema-hero-copy h1 button:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .cinema-hero-copy h1 button:focus {
+  background: rgba(255, 255, 255, .1);
+}
 .cinema-hero-copy h1 { font: 650 clamp(30px,5vw,82px)/1.15 "Songti SC","SimSun",serif; text-shadow: 0 2px 16px #0009; }
 .cinema-hero-copy h1 button {
   display: -webkit-box;
@@ -133,6 +141,11 @@
   border: 1px solid var(--hg-media-edge); border-radius: var(--r-md);
   box-shadow: var(--hg-media-rim);
 }
+.cinema-resume:hover,
+.cinema-resume:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .cinema-resume:focus {
+  background: rgba(255, 255, 255, .12);
+}
 .cinema-thumb { display: grid; place-items: center; flex: 0 0 42%; aspect-ratio: 16/9; background: #ffffff0f; border-radius: var(--r-sm); overflow: hidden; }
 .cinema-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .cinema-thumb { position: relative; }
@@ -154,7 +167,6 @@
 .cinema-resume progress::-webkit-progress-bar { background: #484848; }
 .cinema-resume progress::-webkit-progress-value { background: white; }
 .cinema-resume progress::-moz-progress-bar { background: white; }
-.cinema-home button:focus-visible { outline: 2px solid var(--hg-media-focus); outline-offset: 2px; }
 @media (max-width:760px) {
   .cinema-history-list { grid-template-columns: 1fr; gap: 8px; }
   .cinema-history { padding: 16px var(--cinema-inset); }

@@ -1,5 +1,32 @@
 .win-root {
-  --hg-titlebar-height: calc(clamp(42px, 3.9vw, 62px) + clamp(8px, .84vw, 14px) + 14px);
+  --hg-nav-btn-w: clamp(48px, 5vw, 80px);
+  --hg-nav-btn-h: clamp(42px, 3.9vw, 62px);
+  --hg-nav-icon-size: clamp(22px, 1.9vw, 30px);
+  --hg-nav-gap: clamp(3px, .55vw, 9px);
+  --hg-nav-pad: clamp(4px, .42vw, 7px);
+  --hg-nav-offset: 11px;
+  --hg-titlebar-pad: 14px;
+  --hg-titlebar-height: calc(var(--hg-nav-btn-h) + var(--hg-nav-pad) * 2 + var(--hg-titlebar-pad));
+}
+
+.win-root[data-nav-size="small"] {
+  --hg-nav-btn-w: clamp(40px, 4vw, 62px);
+  --hg-nav-btn-h: clamp(34px, 3.1vw, 48px);
+  --hg-nav-icon-size: clamp(18px, 1.5vw, 24px);
+  --hg-nav-gap: clamp(2px, .4vw, 6px);
+  --hg-nav-pad: clamp(3px, .32vw, 5px);
+  --hg-nav-offset: 7px;
+  --hg-titlebar-pad: 10px;
+}
+
+.win-root[data-nav-size="large"] {
+  --hg-nav-btn-w: clamp(56px, 6vw, 96px);
+  --hg-nav-btn-h: clamp(48px, 4.7vw, 74px);
+  --hg-nav-icon-size: clamp(26px, 2.3vw, 36px);
+  --hg-nav-gap: clamp(4px, .68vw, 11px);
+  --hg-nav-pad: clamp(5px, .52vw, 9px);
+  --hg-nav-offset: 13px;
+  --hg-titlebar-pad: 18px;
 }
 
 .win-root[data-mobile-dock] {
@@ -51,12 +78,20 @@
 .hg-titlebar-overlay > .win-caption-buttons button,
 .hg-watch-window-actions button { color: rgba(255, 255, 255, .92); }
 .win-root .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button:not(.win-close):hover,
-.win-root .hg-watch-window-actions[data-glass-host] button:not(.win-close):hover {
+.win-root .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button:not(.win-close):focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button:not(.win-close):focus,
+.win-root .hg-watch-window-actions[data-glass-host] button:not(.win-close):hover,
+.win-root .hg-watch-window-actions[data-glass-host] button:not(.win-close):focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-watch-window-actions[data-glass-host] button:not(.win-close):focus {
   background: rgba(255, 255, 255, .18);
   color: #fff;
 }
 .win-root .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button.win-close:hover,
-.win-root .hg-watch-window-actions[data-glass-host] button.win-close:hover {
+.win-root .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button.win-close:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button.win-close:focus,
+.win-root .hg-watch-window-actions[data-glass-host] button.win-close:hover,
+.win-root .hg-watch-window-actions[data-glass-host] button.win-close:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-watch-window-actions[data-glass-host] button.win-close:focus {
   background: rgba(229, 57, 53, .9);
   color: #fff;
 }
@@ -154,37 +189,41 @@
   color: var(--nav-ink);
 }
 
+.hg-main-nav button:not([aria-current]) {
+  --hg-nav-btn-bg: transparent;
+  background: var(--hg-nav-btn-bg);
+}
+
 @media (hover: hover) {
   .hg-main-nav button:not([aria-current]):hover {
-    background: var(--hg-quiet-button-sheen), var(--nav-hover);
+    --hg-nav-btn-bg: var(--hg-quiet-button-sheen), var(--nav-hover);
   }
 }
 
+.hg-main-nav button:not([aria-current]):focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-desktop-nav button:not([aria-current]):focus {
+  --hg-nav-btn-bg: var(--hg-quiet-button-sheen), var(--nav-hover);
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .hg-main-nav button { transition: transform 160ms cubic-bezier(.23, 1, .32, 1); }
+  .hg-main-nav button { transition: transform 160ms cubic-bezier(.23, 1, .32, 1), background-color 150ms ease; }
   .hg-main-nav button:active:not(:focus-visible) { transform: scale(.97); }
 }
 
-.hg-main-nav button:focus-visible,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-desktop-nav button:focus {
-  outline: 2px solid var(--hg-focus);
-  outline-offset: 1px;
-}
-
 .hg-desktop-nav {
-  gap: clamp(3px, .55vw, 9px);
-  padding: clamp(4px, .42vw, 7px);
+  gap: var(--hg-nav-gap);
+  padding: var(--hg-nav-pad);
 }
 .hg-desktop-nav button {
-  width: clamp(48px, 5vw, 80px);
-  height: clamp(42px, 3.9vw, 62px);
+  width: var(--hg-nav-btn-w);
+  height: var(--hg-nav-btn-h);
 }
 .hg-desktop-nav svg {
-  width: clamp(22px, 1.9vw, 30px);
-  height: clamp(22px, 1.9vw, 30px);
+  width: var(--hg-nav-icon-size);
+  height: var(--hg-nav-icon-size);
 }
 @media (min-width: 900px) {
-  .hg-titlebar .hg-desktop-nav { transform: translateY(11px); }
+  .hg-titlebar .hg-desktop-nav { transform: translateY(var(--hg-nav-offset)); }
 }
 
 .hg-main-nav.hg-tabbar {
@@ -227,7 +266,7 @@
 .win-root .win-main { margin: 0; border-radius: 0; }
 
 @media (max-width: 640px) {
-  .win-root { --hg-titlebar-height: 78px; }
+  .win-root { --hg-titlebar-height: calc(var(--hg-nav-btn-h) + var(--hg-nav-pad) * 2 + 28px); }
   .win-root .hg-titlebar { align-items: flex-end; padding-bottom: 3px; }
   .hg-titlebar > .win-caption-buttons { top: 4px; }
 }

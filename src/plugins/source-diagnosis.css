@@ -18,11 +18,6 @@
   min-height: 0;
 }
 
-.source-diagnosis-dialog :is(button, select, summary):focus-visible {
-  outline: 2px solid var(--hg-focus);
-  outline-offset: 2px;
-}
-
 .source-diagnosis-header {
   display: flex;
   flex: none;

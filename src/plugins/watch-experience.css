@@ -3,12 +3,6 @@
 .hg-watching .player-surface,.hg-watching .player-surface video{border-radius:0;clip-path:none}
 .hg-watching .player-surface::after{display:none}
 .hg-detail-entry{background:transparent}
-.hg-player-ui button:focus-visible {outline:2px solid var(--hg-media-focus);outline-offset:3px}
-.hg-player-ui :is(.desktop-dock-panel,.hg-player-sheet) :is(button,input,select,summary):focus-visible,
-.hg-detail-sheet :is(button,input,select,textarea,summary):focus-visible {
-  outline: 2px solid var(--hg-control-focus, var(--hg-focus));
-  outline-offset: 2px;
-}
 .legacy-media-page,.desktop-dock-panel {
   --player-dock-width: clamp(300px, 30vw, 420px);
 }
@@ -59,9 +53,15 @@
 .hg-preview-selected::after{content:"";position:absolute;bottom:-10px;left:calc(50% - 10px);width:20px;height:3px;background:var(--p-primary);border-radius:3px}
 .hg-preview-source{font-size:12px;color:#ffffff98;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hg-preview-heading>button{width:40px;height:40px;display:grid;place-items:center}
+.hg-preview-heading>button:hover,
+.hg-preview-heading>button:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-preview-heading>button:focus{background:rgba(255,255,255,.14);border-radius:50%}
 .hg-preview-actions{position:absolute;right:24px;bottom:130px;z-index:20;display:flex;flex-direction:column;gap:20px;color:#fff}
 .hg-preview-actions button{display:flex;flex-direction:column;align-items:center;gap:5px}
 .hg-preview-actions button>span:not(.hg-icon){display:grid;place-items:center;width:44px;height:44px;background:#11151ad9;border-radius:50%}
+.hg-preview-actions button:hover>span:not(.hg-icon),
+.hg-preview-actions button:focus-visible>span:not(.hg-icon),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-preview-actions button:focus>span:not(.hg-icon){background:rgba(255,255,255,.22)}
 .hg-preview-actions button[aria-pressed=true]{color:var(--p-primary)}
 .hg-preview-actions small{font-size:12px;color:#fffd}
 .hg-info-glyph{font-size:30px;font-family:Arial,sans-serif}
@@ -99,10 +99,16 @@
 }
 .hg-preview-pager{position:absolute;right:26px;top:22%;z-index:20;display:flex;flex-direction:column;gap:8px;align-items:center;color:#fff9}
 .hg-preview-pager button{width:38px;height:38px;background:#0004;border:1px solid #fff1;border-radius:50%;display:grid;place-items:center}
+.hg-preview-pager button:hover:not(:disabled),
+.hg-preview-pager button:focus-visible:not(:disabled),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-preview-pager button:focus:not(:disabled){background:rgba(255,255,255,.16);color:#fff}
 .hg-preview-pager button:disabled{opacity:.25}
 .hg-preview-pager small{font-size:10px;margin-top:3px}
 .hg-watch-heading{position:absolute;inset:0 0 auto;z-index:24;display:flex;gap:12px;align-items:center;padding:16px 22px 36px;background:linear-gradient(#0009,transparent);color:#fff;transition:opacity .2s}
 .hg-watch-heading>button{display:grid;place-items:center;flex-shrink:0;width:40px;height:40px;border-radius:50%;border:1px solid var(--hg-media-edge);background:var(--hg-media-button-glass);box-shadow:var(--hg-media-rim);color:#fff}
+.hg-watch-heading>button:hover,
+.hg-watch-heading>button:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-watch-heading>button:focus{background:rgba(255,255,255,.18);color:#fff}
 .hg-watch-title{flex:1;min-width:0}
 .hg-watch-title h1{font-size:17px;font-weight:700;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .hg-watch-title p{font-size:12px;color:#ffffff90;margin-top:4px}
@@ -117,7 +123,6 @@
 .mode-full .desktop-seek{height:32px}
 .mode-full .desktop-seek-track{height:3px}
 .desktop-seek.is-scrubbing .desktop-seek-track{height:5px}
-.hg-player-ui .desktop-control-row button:focus-visible{outline:2px solid var(--hg-media-focus);outline-offset:2px}
 .mode-full .player-volume-slider{width:92px;padding-inline:8px;overflow:visible}
 @container playback-controls (max-width: 520px) {
   .player-volume-slider{display:none}
@@ -281,7 +286,6 @@ dialog:has(> [data-glass-ready]){background:transparent !important;border-color:
 .hg-proxy-dialog h2 { font-size: 20px; font-weight: 700; }
 .hg-proxy-dialog h3 { min-width: 0; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
 .hg-proxy-dialog p { color: var(--p-mut); font-size: 13px; line-height: 1.5; }
-.hg-proxy-dialog :is(button, input, select):not([data-glass-host] input):focus-visible { outline: 2px solid var(--hg-focus); outline-offset: 2px; }
 .hg-proxy-dialog .hg-button { min-height: 44px; font-size: 13px; }
 .hg-proxy-dialog button:disabled { opacity: .45; }
 

@@ -8,6 +8,15 @@ import type { SourceStart } from "./plugins/sourceMatching";
 import type { RemoteImport } from "./plugins/PluginDistribution";
 export type Tab = "home" | "category" | "search" | "profile";
 export type Theme = "dark" | "light";
+export const NAV_SIZES = {
+  small: { label: "小" },
+  medium: { label: "中" },
+  large: { label: "大" },
+} as const;
+export type NavSize = keyof typeof NAV_SIZES;
+export function isNavSize(value: unknown): value is NavSize {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(NAV_SIZES, value);
+}
 export type PageInput = { kind: "plugins"; focusId?: string; importResultId?: string; remoteImport?: RemoteImport } | { kind: "settings" } | { kind: "cacheSettings" } | { kind: "openMedia" } | { kind: "downloads" } | { kind: "remoteSmart" } | { kind: "remoteSearch"; query: string } | { kind: "media"; pluginId: string; mediaId: string; item?: MediaItem; start?: SourceStart | HandoffStart } | { kind: "live"; pluginId: string } | { kind: "articles"; pluginId: string } | { kind: "article"; pluginId: string; articleId: string } | { kind: "feed"; pluginId: string };
 export type Page = PageInput & { key: string };
 function read<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; } catch { return fallback; } }
@@ -16,6 +25,10 @@ function useApplication() {
   const [motionLevel, setMotionLevel] = useState<MotionLevel>(() => {
     const value = read<unknown>("hpp.motionLevel", null);
     return isMotionLevel(value) ? value : "medium";
+  });
+  const [navSize, setNavSize] = useState<NavSize>(() => {
+    const value = read<unknown>("hpp.navSize", null);
+    return isNavSize(value) ? value : "medium";
   });
   const [startPage, setStartPage] = useState<Tab>(() => { const value = read<string>("hpp.startPage", "home"); return ["home", "search", "category", "profile"].includes(value) ? value as Tab : "home"; });
   const [cardColumns, setCardColumns] = useState<number>(() => { const value = read<number>("hpp.cardColumns", 0); return [4, 5, 6, 7, 8].includes(value) ? value : 0; });
@@ -46,10 +59,11 @@ function useApplication() {
       localStorage.setItem("hpp.startPage", JSON.stringify(startPage));
       localStorage.setItem("hpp.cardColumns", JSON.stringify(cardColumns));
       localStorage.setItem("hpp.motionLevel", JSON.stringify(motionLevel));
+      localStorage.setItem("hpp.navSize", JSON.stringify(navSize));
       if (!isMobile) localStorage.setItem("hpp.desktopTvMode", JSON.stringify(desktopTvMode));
     }
     catch { setError("无法保存应用偏好"); }
-  }, [startPage, cardColumns, motionLevel, desktopTvMode]);
+  }, [startPage, cardColumns, motionLevel, navSize, desktopTvMode]);
   useEffect(() => {
     void invoke<{ strict_security: boolean; remember_window: boolean }>("app_boot").then(v => {
       setStrict(v.strict_security);
@@ -77,7 +91,7 @@ function useApplication() {
   const push = useCallback((p: PageInput) => setStack(old => [...old, { ...p, key: crypto.randomUUID() }]), []);
   const replace = useCallback((p: PageInput) => setStack(old => [...old.slice(0, -1), { ...p, key: crypto.randomUUID() }]), []);
   const pop = useCallback(() => setStack(old => old.slice(0, -1)), []);
-  return { watching, setWatching, platform, isTv, desktopTvMode, setDesktopTvMode, theme, setTheme, motionLevel, setMotionLevel, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, openSettings, openPluginImport, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, rememberWindow, setRememberWindow, windowPreferencePending, error };
+  return { watching, setWatching, platform, isTv, desktopTvMode, setDesktopTvMode, theme, setTheme, motionLevel, setMotionLevel, navSize, setNavSize, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, openSettings, openPluginImport, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, rememberWindow, setRememberWindow, windowPreferencePending, error };
 }
 const Context = createContext<ReturnType<typeof useApplication>>(null!);
 export const useStore = () => useContext(Context);

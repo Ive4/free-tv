@@ -121,7 +121,11 @@
   gap: clamp(10px, 1.2vw, 16px);
 }
 .hpp-page .cinema-article-index .hpp-article-card:hover,
-.hpp-page .cinema-live-directory .hpp-channel:not([aria-pressed=true]):hover { background: var(--p-hover); }
+.hpp-page .cinema-article-index .hpp-article-card:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-page .cinema-article-index .hpp-article-card:focus,
+.hpp-page .cinema-live-directory .hpp-channel:not([aria-pressed=true]):hover,
+.hpp-page .cinema-live-directory .hpp-channel:not([aria-pressed=true]):focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-page .cinema-live-directory .hpp-channel:not([aria-pressed=true]):focus { background: var(--p-hover); }
 .cinema-article-index .hpp-article-card img {
   aspect-ratio: 4/3;
   width: var(--article-thumbnail);

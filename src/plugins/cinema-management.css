@@ -100,6 +100,8 @@
 @media (hover: hover) and (pointer: fine) {
   .cinema-settings .settings-entry:hover { background: var(--p-hover); }
 }
+.cinema-settings .settings-entry:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .cinema-settings .settings-entry:focus { background: var(--p-hover); }
 .cinema-settings .settings-action { font-size: 13px; white-space: nowrap; }
 .cinema-settings .settings-select { min-height: 36px; max-width: min(100%, 156px); }
 .cinema-settings .settings-input { width: 136px; min-width: 96px; }
@@ -340,12 +342,13 @@
   list-style: none;
 }
 .hpp-plugins-page.cinema-management .plugin-local-import summary::-webkit-details-marker { display: none; }
-.hpp-plugins-page.cinema-management .plugin-local-import summary:hover { background: var(--p-hover); }
+.hpp-plugins-page.cinema-management .plugin-local-import summary:hover,
+.hpp-plugins-page.cinema-management .plugin-local-import summary:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-plugins-page.cinema-management .plugin-local-import summary:focus { background: var(--p-hover); }
 .hpp-plugins-page.cinema-management .plugin-local-import details[open] summary > .hg-icon { transform: rotate(180deg); }
 .hpp-plugins-page.cinema-management .plugin-distribution-grid .hpp-section-title h2 { margin: 0; }
 .hpp-plugins-page.cinema-management .hpp-section-title > span { white-space: nowrap; }
 .hpp-plugins-page.cinema-management .hpp-distribution-preview { scroll-margin: 16px; }
-.hpp-plugins-page.cinema-management .hpp-distribution-preview h2:focus-visible { outline: 2px solid var(--hg-focus); outline-offset: 3px; }
 .hpp-plugins-page.cinema-management .hpp-distribution-results p + p { margin-top: 8px; }
 .hpp-plugins-page.cinema-management .hpp-distribution-location button { min-height: 42px; }
 .hpp-plugins-page.cinema-management .hpp-subscription { flex-wrap: wrap; }

@@ -1,47 +1,10 @@
 :is([data-tv], [data-desktop-tv][data-input=keyboard]) :is(button, a, input, select, textarea, summary, [tabindex="0"]):focus {
-  outline: 3px solid var(--hg-control-focus, var(--tv-focus-color, var(--hg-focus))) !important;
-  outline-offset: 3px;
+  outline: none !important;
   scroll-margin: 9px;
 }
 
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) :is(.hg-titlebar-overlay, .hg-player-ui, .cinema-home) {
-  --tv-focus-color: var(--hg-media-focus);
-}
-
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-player-ui :is(button, a, input, select, textarea, summary, [tabindex="0"]):focus {
-  outline-width: 2px;
-  outline-offset: 2px;
-}
-
-:is([data-tv], [data-desktop-tv][data-input=keyboard])
-  button:is(.hpp-media-card, .hpp-library-cover, .legacy-search-poster, .legacy-row-card, .cinema-resume, [data-tv-focus-cover]):focus {
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) :is(input, textarea, select):focus {
   outline: none !important;
-}
-
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) button:is(.hpp-media-card, .hpp-library-cover):focus > .hpp-poster,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) button:is(.legacy-search-poster, .legacy-row-card):focus > div:first-child,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) button.cinema-resume:focus > .cinema-thumb,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) button[data-tv-focus-cover]:focus > img {
-  outline: 3px solid var(--hg-control-focus, var(--hg-media-focus));
-  outline-offset: -3px;
-}
-
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .refined-page .hg-search-bar input:focus,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) [data-slot="input-group"][data-glass-host] input:focus,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page :is(.library-filter-input, .library-sync-input) input:focus {
-  outline: none !important;
-}
-
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .desktop-seek > input:focus,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-preview-footer input:focus {
-  outline: none !important;
-}
-
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .refined-page .hg-search-bar:focus-within,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) [data-slot="input-group"][data-glass-host]:focus-within,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page :is(.library-filter-input, .library-sync-input):focus-within {
-  outline: 3px solid var(--hg-control-focus, var(--hg-focus)) !important;
-  outline-offset: 2px;
 }
 
 :is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-preview-footer input[data-tv-adjusting]:focus::-webkit-slider-runnable-track {

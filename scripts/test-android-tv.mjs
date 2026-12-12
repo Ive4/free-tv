@@ -73,8 +73,11 @@ async function auditTvButtons(page, report, surface, scope = page.locator(".win-
 async function assertCoverFocus(button, coverSelector) {
   assert.deepEqual(await button.evaluate((element, selector) => {
     const cover = getComputedStyle(element.querySelector(selector));
-    return [document.activeElement === element, getComputedStyle(element).outlineStyle, cover.outlineStyle, cover.outlineOffset];
-  }, coverSelector), [true, "none", "solid", "-3px"]);
+    const host = getComputedStyle(element);
+    const hasHoverFeedback = cover.filter !== "none" ||
+      (host.backgroundColor !== "rgba(0, 0, 0, 0)" && host.backgroundColor !== "transparent");
+    return [document.activeElement === element, host.outlineStyle, cover.outlineStyle, hasHoverFeedback];
+  }, coverSelector), [true, "none", "none", true]);
 }
 
 export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, root, report, voiceOnly = false }) {
@@ -234,7 +237,10 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await press("Enter");
   assert.notEqual(await theme.getAttribute("aria-pressed"), dark);
   await focused(theme);
-  assert.equal(await theme.evaluate(button => getComputedStyle(button).outlineColor), "rgb(18, 103, 125)");
+  assert.deepEqual(await theme.evaluate(button => {
+    const style = getComputedStyle(button);
+    return [style.outlineStyle, style.filter];
+  }), ["none", "brightness(1.1)"]);
   await press("Enter");
   await page.getByRole("button", { name: "打开缓存设置", exact: true }).click();
   await page.getByRole("button", { name: "刷新占用", exact: true }).waitFor();
@@ -279,6 +285,12 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   const overview = page.getByRole("dialog", { name: "全部片源", exact: true });
   await auditTvButtons(page, report, "分类 · 全部片源", overview);
   await press("Escape");
+  const currentSource = page.locator(".category-source-current");
+  await currentSource.focus();
+  assert.deepEqual(await currentSource.evaluate(button => {
+    const style = getComputedStyle(button);
+    return [style.outlineStyle, style.backgroundColor !== "rgba(0, 0, 0, 0)"];
+  }), ["none", true]);
   await categoryCard.focus();
   await assertCoverFocus(categoryCard, ".hpp-poster");
   assert.equal(await page.getByRole("button", { name: "推荐分区 · 本地虚构影院" }).count(), 0);
@@ -944,7 +956,10 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     await send({ kind: "move", direction: "up" });
     const focusedTab = nav.locator("button:focus");
     await focusedTab.waitFor({ timeout: 3000 });
-    assert.equal(await focusedTab.evaluate(button => getComputedStyle(button).outlineStyle), "solid");
+    assert.deepEqual(await focusedTab.evaluate(button => {
+      const style = getComputedStyle(button);
+      return [style.outlineStyle, style.backgroundImage !== "none" || style.backgroundColor !== "rgba(0, 0, 0, 0)"];
+    }), ["none", true]);
 
     const before = await focusedTab.getAttribute("aria-label");
     await send({ kind: "move", direction: before === "首页" ? "right" : "left" });
@@ -960,7 +975,10 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     await theme.focus();
     assert.equal(await send({ kind: "confirm" }), "已确认电视焦点。");
     assert.notEqual(await theme.getAttribute("aria-pressed"), dark);
-    assert(await theme.evaluate(button => button === document.activeElement && getComputedStyle(button).outlineStyle === "solid"));
+    assert(await theme.evaluate(button => {
+      const style = getComputedStyle(button);
+      return button === document.activeElement && style.outlineStyle === "none" && style.filter === "brightness(1.1)";
+    }));
     await send({ kind: "confirm" });
     const security = desktop.getByRole("button", { name: "严格安全模式", exact: true });
     await security.focus();
@@ -1052,7 +1070,10 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
       const bar = document.querySelector(".mode-full .desktop-controls");
       return bar?.contains(document.activeElement) && Number(getComputedStyle(bar).opacity) > 0.95;
     }, undefined, { timeout: 3000 });
-    assert.equal(await controls.locator("button:focus").evaluate(button => getComputedStyle(button).outlineStyle), "solid");
+    assert.deepEqual(await controls.locator("button:focus").evaluate(button => {
+      const style = getComputedStyle(button);
+      return [style.outlineStyle, style.backgroundColor !== "rgba(0, 0, 0, 0)"];
+    }), ["none", true]);
     report.passed.push("Desktop phone remote reveals auto-hidden playback controls when focus moves into them");
 
     const episodeOpener = player.getByRole("button", { name: "选集", exact: true });

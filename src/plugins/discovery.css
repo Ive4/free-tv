@@ -25,6 +25,13 @@
     color: var(--p-on);
   }
 }
+.discovery-page.hpp-category-page .category-source-current:not(:disabled):focus-visible,
+.discovery-page.hpp-category-page .category-source-switcher :is(.category-source-prev, .category-source-next):not(:disabled):focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .discovery-page.hpp-category-page .category-source-current:not(:disabled):focus,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .discovery-page.hpp-category-page .category-source-switcher :is(.category-source-prev, .category-source-next):not(:disabled):focus {
+  background: var(--p-hover);
+  color: var(--p-on);
+}
 
 .discovery-page.refined-search .refined-source-list:not(:empty),
 .discovery-page.refined-search .refined-search-recents > section,
@@ -69,6 +76,17 @@
     color: var(--p-on);
   }
 }
+.discovery-page.refined-page .source-strip-tabs > button:not([data-glass-ready])[aria-pressed="false"]:focus-visible,
+.discovery-page.hpp-category-page .hpp-category-tree button:not([data-glass-ready])[aria-pressed="false"]:focus-visible,
+.discovery-page .browse-filters button:not([data-glass-ready])[aria-pressed="false"]:focus-visible,
+.discovery-page .browse-filters label:not(.is-checked):has(:focus-visible),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .discovery-page.refined-page .source-strip-tabs > button:not([data-glass-ready])[aria-pressed="false"]:focus,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .discovery-page.hpp-category-page .hpp-category-tree button:not([data-glass-ready])[aria-pressed="false"]:focus,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .discovery-page .browse-filters button:not([data-glass-ready])[aria-pressed="false"]:focus,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .discovery-page .browse-filters label:not(.is-checked):focus-within {
+  background: var(--hg-button-glass);
+  color: var(--p-on);
+}
 .discovery-page.refined-page .source-strip-tabs > button:not([data-glass-ready])[aria-pressed="true"],
 .discovery-page .browse-filters button:not([data-glass-ready])[aria-pressed="true"],
 .discovery-page .browse-filters label.is-checked,
@@ -96,6 +114,11 @@
     background: var(--p-hover);
     color: var(--p-on);
   }
+}
+.discovery-page.hpp-category-page .refined-category-directory nav button[aria-pressed="false"]:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .discovery-page.hpp-category-page .refined-category-directory nav button[aria-pressed="false"]:focus {
+  background: var(--p-hover);
+  color: var(--p-on);
 }
 .discovery-page.hpp-category-page .refined-category-directory nav button[aria-pressed="true"] {
   background: var(--p-primary);

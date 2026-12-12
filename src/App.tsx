@@ -219,6 +219,7 @@ function Application() {
     data-desktop-tv={app.desktopTvMode || undefined}
     data-mobile-dock={showMobileNav || undefined}
     data-motion-level={app.motionLevel}
+    data-nav-size={app.navSize}
     onFocusCapture={remoteAvailable ? event => focusRemoteField(event.target) : undefined}
     onBlurCapture={remoteAvailable ? event => blurRemoteField(event.target) : undefined}
     onClickCapture={event => {

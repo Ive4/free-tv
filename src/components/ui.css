@@ -273,24 +273,68 @@ dialog > .category-overview-frame[data-glass-host]:not([data-glass-ready]) {
   color: #f5f5f7;
 }
 
-.hg-button:focus-visible,
-.hg-segmented > .hg-segment:focus-visible,
-.hg-toggle:focus-visible,
-[data-glass-host]:focus-visible,
-[role="switch"]:focus-visible,
-[role="checkbox"]:focus-visible,
-[data-slot="accordion-trigger"]:focus-visible {
-  outline: 2px solid var(--hg-focus);
-  outline-offset: 2px;
+.win-root :is(button, a, input, select, textarea, summary, [tabindex="0"]):focus,
+.win-root :is(button, a, input, select, textarea, summary, [tabindex="0"]):focus-visible,
+.win-root [data-glass-host]:focus,
+.win-root [data-glass-host]:focus-visible {
+  outline: none;
+  --tw-ring-shadow: 0 0 #0000;
+  --tw-ring-offset-shadow: 0 0 #0000;
+}
+
+.hg-button[data-variant="primary"]:not(:disabled),
+.hg-segmented > .hg-segment[aria-pressed="true"]:not(:disabled),
+.hg-toggle:not(:disabled),
+[role="switch"]:not(:disabled) {
+  --hg-ctl-hover-filter: initial;
+  filter: var(--hg-ctl-hover-filter, none);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .hg-button[data-variant="secondary"]:not([data-glass-ready]):hover:not(:disabled),
   .hg-segmented > .hg-segment[aria-pressed="false"]:hover:not(:disabled),
-  .hg-glass-native-select:has(> select:enabled):hover {
+  .hg-glass-native-select:has(> select:enabled):hover,
+  #root :where(.win-root) select:not(.hg-glass-native-select-control):enabled:hover,
+  [data-slot="input-group"][data-glass-host]:not([data-glass-ready]):hover {
     background: var(--hg-hover-glass);
     color: var(--p-on);
   }
+  .hg-button[data-variant="primary"]:hover:not(:disabled),
+  .hg-toggle:hover:not(:disabled),
+  [role="switch"]:hover:not(:disabled) {
+    --hg-ctl-hover-filter: brightness(1.1);
+  }
+  .hg-segmented > .hg-segment[aria-pressed="true"]:hover:not(:disabled) {
+    --hg-ctl-hover-filter: brightness(.96);
+  }
+}
+
+.hg-button[data-variant="secondary"]:not([data-glass-ready]):focus-visible:not(:disabled),
+.hg-segmented > .hg-segment[aria-pressed="false"]:focus-visible:not(:disabled),
+.hg-glass-native-select:has(> select:enabled:focus-visible),
+#root :where(.win-root) select:not(.hg-glass-native-select-control):enabled:focus-visible,
+[data-slot="input-group"][data-glass-host]:not([data-glass-ready]):has(> input:focus-visible),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-button[data-variant="secondary"]:not([data-glass-ready]):focus:not(:disabled),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-segmented > .hg-segment[aria-pressed="false"]:focus:not(:disabled),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-glass-native-select:has(> select:enabled:focus),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) select:not(.hg-glass-native-select-control):enabled:focus,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) [data-slot="input-group"][data-glass-host]:not([data-glass-ready]):focus-within {
+  background: var(--hg-hover-glass);
+  color: var(--p-on);
+}
+
+.hg-button[data-variant="primary"]:focus-visible:not(:disabled),
+.hg-toggle:focus-visible:not(:disabled),
+[role="switch"]:focus-visible:not(:disabled),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-button[data-variant="primary"]:focus:not(:disabled),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-toggle:focus:not(:disabled),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) [role="switch"]:focus:not(:disabled) {
+  --hg-ctl-hover-filter: brightness(1.1);
+}
+
+.hg-segmented > .hg-segment[aria-pressed="true"]:focus-visible:not(:disabled),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-segmented > .hg-segment[aria-pressed="true"]:focus:not(:disabled) {
+  --hg-ctl-hover-filter: brightness(.96);
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -337,11 +381,6 @@ dialog > .category-overview-frame[data-glass-host]:not([data-glass-ready]) {
   appearance: none;
   -webkit-appearance: none;
   outline: none;
-}
-
-.hg-glass-native-select:has(> select:focus-visible) {
-  outline: 2px solid var(--hg-focus);
-  outline-offset: 2px;
 }
 
 .hg-glass-native-select-chevron {
@@ -404,13 +443,14 @@ dialog > .category-overview-frame[data-glass-host]:not([data-glass-ready]) {
   }
 
   .win-root select option:checked,
-  .win-root select option:not(:disabled):is(:hover, :focus-visible) {
+  .win-root select option:not(:disabled):hover,
+  .win-root select option:not(:disabled):focus-visible,
+  :is([data-tv], [data-desktop-tv][data-input=keyboard]) select option:not(:disabled):focus {
     background: var(--p-hover);
     box-shadow: var(--hg-quiet-button-rim);
   }
 
   .win-root select option:disabled { opacity: .55; }
-  .win-root select option:focus-visible { outline: 2px solid var(--hg-input-focus); outline-offset: -2px; }
   .refined-mobile select option { min-block-size: 44px; }
 }
 
@@ -424,11 +464,6 @@ dialog > .category-overview-frame[data-glass-host]:not([data-glass-ready]) {
   border-color: var(--surface-border);
   background: var(--p-s2);
   color: var(--p-on);
-}
-
-[data-slot="input-group"][data-glass-host]:has(> input:focus-visible) {
-  outline: 2px solid var(--hg-focus);
-  outline-offset: 2px;
 }
 
 #root .win-root [data-slot="input-group"][data-glass-host] > input {

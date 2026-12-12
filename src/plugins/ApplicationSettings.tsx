@@ -1,13 +1,13 @@
 import ProxySettings from "./ProxySettings";
 import { CacheSettingsEntry } from "./CacheSettings";
 import { playbackSources, SourcePicker, type SourcePickerOpening } from "./ImmersiveHome";
-import { IPlugin, IChevR, IGrid, IHome, IMoon, ISun, IVolMute, IPlayF, IRefresh, IHeart, IHist, IInfo, ISparkF, ITelevision, ISquare, ISource, INext, IShuffle, ILayers, ITimer, IDownload, IEye, IShield } from "../icons";
+import { IPlugin, IChevR, IGrid, IHome, IMoon, ISun, IVolMute, IPlayF, IRefresh, IHeart, IHist, IInfo, ISparkF, ITelevision, ISquare, ISource, INext, IShuffle, ILayers, ITimer, IDownload, IEye, IShield, IMore } from "../icons";
 import type { ReactNode } from "react";
 import { Button, GlassNativeSelect, Panel, Toggle } from "../components/ui";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { checkAppUpdate, type AppRelease } from "../appUpdates";
-import { useStore, type Tab } from "../store";
+import { isNavSize, NAV_SIZES, useStore, type Tab } from "../store";
 import { isMotionLevel, MOTION_PRESETS } from "../motion";
 import { APP_VERSION, isAndroidTv, isMobile, platform } from "../environment";
 import { useHost } from "./HostContext";
@@ -99,6 +99,14 @@ export default function ApplicationSettings({ managePlugins, setDesktopTvMode, c
             {Object.entries(MOTION_PRESETS).map(([value, option]) => <option key={value} value={value}>{option.label}</option>)}
           </GlassNativeSelect>
         </Setting>
+        {(!isMobile || app.isTv) && <Setting icon={<IMore size={16}/>} title="头顶菜单大小">
+          <GlassNativeSelect className="settings-select" aria-label="头顶菜单大小" value={app.navSize} onChange={event => {
+            const size = event.currentTarget.value;
+            if (isNavSize(size)) app.setNavSize(size);
+          }}>
+            {Object.entries(NAV_SIZES).map(([value, option]) => <option key={value} value={value}>{option.label}</option>)}
+          </GlassNativeSelect>
+        </Setting>}
         <Setting icon={<IGrid size={16}/>} title="每行卡片数"><GlassNativeSelect className="settings-select" aria-label="每行卡片数" value={app.cardColumns} onChange={e=>app.setCardColumns(Number(e.target.value))}><option value={0}>自动</option>{[4,5,6,7,8].map(n=><option value={n} key={n}>{n}</option>)}</GlassNativeSelect></Setting>
         <Setting icon={<IHome size={16}/>} title="启动后打开"><GlassNativeSelect className="settings-select" aria-label="启动后打开" value={app.startPage} onChange={e=>app.setStartPage(e.target.value as Tab)}><option value="home">首页</option><option value="search">搜索</option><option value="category">分类</option><option value="profile">我的</option></GlassNativeSelect></Setting>
         {!isMobile&&<Setting icon={<ISquare size={16}/>} title="记住窗口位置和大小" description="下次启动恢复上次关闭时的窗口">

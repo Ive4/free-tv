@@ -1,5 +1,7 @@
 .win-root button:not(:disabled):not([aria-disabled="true"]):not([data-glass-host]):not([data-glass-host] button):not([data-slot="toolbar-button"]):not([data-glass-drop]):not([data-glass-pick]):not([role="switch"]):not([role="checkbox"]):not([role="menuitem"]):not([role="menuitemradio"]):not([role="menuitemcheckbox"]):not([role="option"]):not([data-slot="accordion-trigger"]):not([data-glass-lens-item]):not(.hg-glass-switch) {
   --button-hover-brightness: 1.04;
+  --hg-button-active-filter: initial;
+  filter: var(--hg-button-active-filter, none);
   transition: transform var(--hg-button-motion) cubic-bezier(.23, 1, .32, 1),
     filter var(--hg-button-motion) ease;
 }
@@ -8,9 +10,13 @@
   --button-hover-brightness: .96;
 }
 @media (hover: hover) and (pointer: fine) {
-  .win-root button:not(:disabled):not([aria-disabled="true"]):not([data-glass-host]):not([data-glass-host] button):not([data-slot="toolbar-button"]):not([data-glass-drop]):not([data-glass-pick]):not([role="switch"]):not([role="checkbox"]):not([role="menuitem"]):not([role="menuitemradio"]):not([role="menuitemcheckbox"]):not([role="option"]):not([data-slot="accordion-trigger"]):not([data-glass-lens-item]):not(.hg-glass-switch):hover {
-    filter: brightness(var(--button-hover-brightness));
+  .win-root button:not(:disabled):not([aria-disabled="true"]):hover {
+    --hg-button-active-filter: brightness(var(--button-hover-brightness));
   }
+}
+.win-root button:not(:disabled):not([aria-disabled="true"]):focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) button:not(:disabled):not([aria-disabled="true"]):focus {
+  --hg-button-active-filter: brightness(var(--button-hover-brightness));
 }
 .win-root button:not(:disabled):not([aria-disabled="true"]):not([data-glass-host]):not([data-glass-host] button):not([data-slot="toolbar-button"]):not([data-glass-drop]):not([data-glass-pick]):not([role="switch"]):not([role="checkbox"]):not([role="menuitem"]):not([role="menuitemradio"]):not([role="menuitemcheckbox"]):not([role="option"]):not([data-slot="accordion-trigger"]):not([data-glass-lens-item]):not(.hg-glass-switch):active { filter: brightness(.88); }
 @media (prefers-reduced-motion: no-preference) {

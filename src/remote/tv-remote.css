@@ -42,9 +42,10 @@
   justify-content: space-between;
 }
 
-.tv-remote-dialog button:focus-visible {
-  outline: 2px solid var(--hg-focus);
-  outline-offset: 3px;
+.tv-remote-dialog button:not([data-glass-host]):not([role="switch"]):hover:not(:disabled),
+.tv-remote-dialog button:not([data-glass-host]):not([role="switch"]):focus-visible:not(:disabled),
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .tv-remote-dialog button:not([data-glass-host]):not([role="switch"]):focus:not(:disabled) {
+  background: var(--hg-hover-glass);
 }
 
 .tv-remote-dialog button:disabled { opacity: .5; }

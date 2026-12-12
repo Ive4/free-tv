@@ -48,7 +48,6 @@
 .legacy-search-page .legacy-search-form{border:0;border-radius:var(--r-ctl);gap:8px;padding:0 14px;background:var(--p-s3)}
 .legacy-search-form input{padding:0;height:100%;box-shadow:none}
 .legacy-search-page button{cursor:pointer}
-.legacy-search-page button:focus-visible{outline:2px solid var(--hg-focus);outline-offset:2px}
 .legacy-search-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
 .legacy-search-grid .legacy-search-poster{border:0;min-width:0;border-radius:var(--r-sm)}
 .legacy-search-options{padding:14px;margin-bottom:12px}
@@ -74,5 +73,4 @@
 .browse-filters label,.browse-filters button{position:relative;padding:7px 12px;min-height:34px;border-radius:var(--r-ctl);background:var(--hg-quiet-button-glass);box-shadow:var(--hg-quiet-button-rim);cursor:pointer;font-size:13px}
 .browse-filters label input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 .browse-filters label.is-checked,.browse-filters label:has(:checked),.browse-filters button[aria-pressed=true]{background:var(--p-tint);color:var(--p-primary);box-shadow:inset 0 0 0 1px currentColor}
-.browse-filters label:has(:focus-visible){outline:2px solid var(--hg-focus);outline-offset:2px}
 .legacy-search-grid{align-items:start;gap:12px 10px;grid-template-columns:repeat(auto-fill,minmax(min(140px,100%),1fr))}

@@ -69,6 +69,25 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await settingsIcon.hover({ position: hoverPosition });
   assert.equal(await iconFrames(), 1, "System reduced motion keeps icons still on hover");
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  const navSize = page.getByRole("combobox", { name: "头顶菜单大小", exact: true });
+  assert.equal(await navSize.inputValue(), "medium");
+  const navMetrics = async () => ({
+    btn: await settingsIcon.boundingBox(),
+    bar: await page.locator(".hg-titlebar").boundingBox(),
+  });
+  const mediumNav = await navMetrics();
+  await navSize.selectOption("small");
+  const smallNav = await navMetrics();
+  assert(smallNav.btn.height < mediumNav.btn.height && smallNav.btn.width < mediumNav.btn.width && smallNav.bar.height < mediumNav.bar.height);
+  await navSize.selectOption("large");
+  const largeNav = await navMetrics();
+  assert(largeNav.btn.height > mediumNav.btn.height && largeNav.btn.width > mediumNav.btn.width && largeNav.bar.height > mediumNav.bar.height);
+  await page.reload();
+  assert.equal(await page.locator(".win-root").getAttribute("data-nav-size"), "large");
+  await settingsIcon.click();
+  assert.equal(await navSize.inputValue(), "large");
+  await navSize.selectOption("medium");
+  assert.equal(await page.locator(".win-root").getAttribute("data-nav-size"), "medium");
   assert.equal(await page.getByRole("button", { name: "返回", exact: true }).count(), 0);
   await navigation.getByRole("button", { name: "首页", exact: true }).click();
   report.passed.push("Huge icons render in navigation, animate from the whole button and respect keyboard focus, motion off and reduced motion");
