@@ -41,7 +41,7 @@ import { Children, createContext, useContext, useMemo, type ButtonHTMLAttributes
 
 import { GlassButton, type GlassButtonProps } from './glass-button'
 import { GlassCard, type GlassCardProps } from './glass-card'
-import type { GlassOptics } from './glass-layer'
+import { useGlassDisabled, type GlassOptics } from './glass-layer'
 
 export { createAlertDialogController, createConfirm } from '@ui-sdk/react/alert-dialog'
 export { createDialogController } from '@ui-sdk/react/dialog'
@@ -170,6 +170,7 @@ export function GlassDialogTrigger({ children, asChild = false, className, mater
  * edge), so long content scrolls in an element of its own inside (`min-h-0 overflow-y-auto`).
  */
 export function GlassDialogContent({ children, className = '', dim = DIM, tint = TINT, blur = BLUR, optics, inline = false, onKeyDown, ...rest }: GlassDialogContentProps) {
+  const glassDisabled = useGlassDisabled()
   const modal = useContext(Modal)
   const parts = useContext(Parts)
   const { Backdrop: DialogBackdrop, Content: DialogContent } = parts
@@ -212,7 +213,7 @@ export function GlassDialogContent({ children, className = '', dim = DIM, tint =
         {...rest}
       >
         {/* A deeper shadow than a card's, under it: the pane stands off the page. */}
-        <span aria-hidden className="pointer-events-none absolute inset-0 -z-[3] rounded-[inherit] shadow-[0_28px_70px_rgb(0_0_0/0.16)]" />
+        {!glassDisabled && <span aria-hidden className="pointer-events-none absolute inset-0 -z-[3] rounded-[inherit] shadow-[0_28px_70px_rgb(0_0_0/0.16)]" />}
         {children}
       </DialogContent>
     </>

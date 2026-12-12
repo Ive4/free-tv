@@ -28,7 +28,7 @@
   --p-glow: rgba(255, 255, 255, .18);
   --p-hover: rgba(255, 255, 255, .08);
   --p-tint: rgba(255, 255, 255, .12);
-  --p-shadow: 0 28px 88px rgba(0, 0, 0, .48), 0 6px 20px rgba(0, 0, 0, .34);
+  --p-shadow: 0 12px 32px rgba(0, 0, 0, .38), 0 2px 8px rgba(0, 0, 0, .24);
   --surface-border: rgba(255, 255, 255, .14);
   --hg-panel-rim: inset 0 1px 0 rgba(255, 255, 255, .08);
   --hg-page-title-size: clamp(24px, 2.5vw, 34px);
@@ -37,16 +37,16 @@
   --hg-input-focus: rgba(255, 255, 255, .5);
   --hg-media-on: #f5f5f5;
   --hg-media-surface: #191919;
-  --hg-media-glass: rgba(24, 25, 28, .66);
+  --hg-media-glass: rgba(24, 25, 28, .82);
   --hg-media-edge: rgba(255, 255, 255, .28);
   --hg-media-rim: inset 0 1px 0 rgba(255, 255, 255, .2);
-  --hg-media-button-tint: rgba(36, 37, 42, .8);
+  --hg-media-button-tint: rgba(32, 34, 40, .86);
   --hg-media-button-glass: linear-gradient(145deg, rgba(255, 255, 255, .22), rgba(255, 255, 255, .05) 58%, rgba(0, 0, 0, .14)), var(--hg-media-button-tint);
   --hg-media-button-rim: inset 0 1px 0 rgba(255, 255, 255, .36), inset 0 0 0 1px rgba(255, 255, 255, .2), inset 0 -1px 2px rgba(0, 0, 0, .28), 0 4px 12px rgba(0, 0, 0, .24);
   --hg-button-tint: rgba(255, 255, 255, .14);
   --hg-button-glass: linear-gradient(145deg, rgba(255, 255, 255, .22), rgba(255, 255, 255, .05) 58%, rgba(0, 0, 0, .14)), var(--hg-button-tint);
   --hg-button-rim: var(--hg-media-button-rim);
-  --hg-button-blur: blur(16px) saturate(1.35);
+  --hg-button-blur: none;
   --hg-quiet-button-sheen: linear-gradient(152deg, rgba(255, 255, 255, .11), rgba(255, 255, 255, .03) 58%, rgba(0, 0, 0, .08));
   --hg-quiet-button-tint: rgba(255, 255, 255, .045);
   --hg-quiet-button-glass: var(--hg-quiet-button-sheen), var(--hg-quiet-button-tint);
@@ -86,7 +86,7 @@ html.theme-light {
   --p-glow: rgba(0, 0, 0, .12);
   --p-hover: rgba(0, 0, 0, .05);
   --p-tint: rgba(0, 0, 0, .08);
-  --p-shadow: 0 20px 56px rgba(0, 0, 0, .12), 0 3px 10px rgba(0, 0, 0, .06);
+  --p-shadow: 0 10px 28px rgba(0, 0, 0, .1), 0 2px 6px rgba(0, 0, 0, .05);
   --surface-border: rgba(0, 0, 0, .11);
   --hg-panel-rim: inset 0 1px 0 rgba(255, 255, 255, .88);
   --hg-focus: #12677d;
@@ -209,12 +209,12 @@ button { cursor: pointer; font-family: inherit; }
 
 /* ——— 层级阴影（无线条分割） ——— */
 .elev-1 { box-shadow: 0 1px 2px rgba(0,0,0,.16), 0 4px 12px rgba(0,0,0,.1); }
-.elev-2 { box-shadow: 0 2px 6px rgba(0,0,0,.16), 0 10px 24px rgba(0,0,0,.12); }
-.elev-3 { box-shadow: 0 8px 28px rgba(0,0,0,.18); }
+.elev-2 { box-shadow: 0 2px 6px rgba(0,0,0,.14), 0 6px 16px rgba(0,0,0,.1); }
+.elev-3 { box-shadow: 0 6px 20px rgba(0,0,0,.16); }
 .elev-up { box-shadow: 0 -4px 16px rgba(0,0,0,.12); }
 html.theme-light .elev-1 { box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 12px rgba(0,0,0,.04); }
 html.theme-light .elev-2 { box-shadow: 0 2px 8px rgba(0,0,0,.07); }
-html.theme-light .elev-3 { box-shadow: 0 10px 30px rgba(0,0,0,.1); }
+html.theme-light .elev-3 { box-shadow: 0 6px 20px rgba(0,0,0,.09); }
 .glow-neon, .glow-cyan { box-shadow: 0 4px 18px var(--p-glow); }
 .tsh { text-shadow: 0 1px 10px rgba(0,0,0,.6); }
 .pressable { transition: transform .16s cubic-bezier(.2,0,0,1), opacity .16s, background-color .16s, color .16s; }
@@ -361,8 +361,8 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 /* 桌面端首页悬浮分段控件 */
 .desktop-home-tabs {
   position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
-  display: flex; gap: 2px; padding: 3px; background: rgba(0,0,0,.42);
-  border-radius: var(--r-ctl); backdrop-filter: blur(18px); z-index: 25;
+  display: flex; gap: 2px; padding: 3px; background: rgba(18,19,24,.78);
+  border-radius: var(--r-ctl); z-index: 25;
 }
 .desktop-home-tabs button {
   border: 0; background: transparent; color: rgba(255,255,255,.62);
@@ -687,12 +687,16 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
   background: #15181d;
   isolation: isolate;
   overflow: hidden;
+}
+.plat-windows .player-surface {
   clip-path: inset(0 round 12px);
   transform: translateZ(0);
   will-change: clip-path;
 }
 .player-surface video {
   border-radius: 12px;
+}
+.plat-windows .player-surface video {
   transform: translateZ(0);
 }
 .player-surface::after {

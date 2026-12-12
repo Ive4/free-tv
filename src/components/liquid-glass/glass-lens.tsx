@@ -651,6 +651,8 @@ export function GlassLens({ value, orientation, itemSelector = '[role="radio"], 
     syncRef.current?.(true)
   }, [value])
 
+  if (off) return null
+
   return (
     <>
       <GlassStyles />

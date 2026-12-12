@@ -233,6 +233,47 @@ html.theme-light [data-theme="dark"] .hg-glass-native-select select option {
   z-index: 1;
 }
 
+.cinema-home button[data-glass-host]:not([data-glass-ready]):not(.hg-button),
+.hg-player-ui button[data-glass-host]:not([data-glass-ready]):not(.hg-ep):not(.hg-button):not(.player-speed):not(.playback-unlock) {
+  border: 1px solid var(--hg-media-edge);
+  background: var(--hg-media-button-glass);
+  box-shadow: var(--hg-media-rim);
+  color: var(--hg-media-on);
+}
+.hg-player-ui .player-transport[data-glass-host]:not([data-glass-ready]),
+.hg-watch-window-actions[data-glass-host]:not([data-glass-ready]),
+.hg-titlebar-overlay > .win-caption-buttons[data-glass-host]:not([data-glass-ready]) {
+  border: 1px solid var(--hg-media-edge);
+  background: var(--hg-media-glass);
+  box-shadow: var(--hg-media-rim);
+  color: var(--hg-media-on);
+}
+.hg-titlebar:not(.hg-titlebar-overlay) > .win-caption-buttons[data-glass-host]:not([data-glass-ready]) {
+  border: 1px solid var(--surface-border);
+  background: var(--hg-quiet-button-glass);
+  box-shadow: var(--hg-quiet-button-rim);
+  color: var(--p-on);
+}
+dialog > .hg-detail-frame[data-glass-host]:not([data-glass-ready]),
+dialog > .hg-dialog-glass-frame[data-glass-host]:not([data-glass-ready]),
+dialog > .category-overview-frame[data-glass-host]:not([data-glass-ready]) {
+  border: 0;
+  background: transparent;
+  color: var(--p-on);
+}
+.hg-glass-modal[data-glass-host]:not([data-glass-ready]),
+.hg-glass-sheet[data-glass-host]:not([data-glass-ready]),
+[role="dialog"][data-glass-host]:not([data-glass-ready]) {
+  border: 1px solid var(--surface-border);
+  background: var(--p-s1);
+  color: var(--p-on);
+}
+.hg-glass-sheet.hg-player-sheet[data-glass-host]:not([data-glass-ready]) {
+  border-color: rgba(255, 255, 255, .14);
+  background: #1a1b20;
+  color: #f5f5f7;
+}
+
 .hg-button:focus-visible,
 .hg-segmented > .hg-segment:focus-visible,
 .hg-toggle:focus-visible,

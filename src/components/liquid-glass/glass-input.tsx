@@ -112,7 +112,7 @@ const OPTICS: GlassOptics = {
 const fallback: Record<GlassMaterial, string> = {
   // Text follows the glass's own tone once it draws, so it reads on any backdrop.
   clear:
-    'border border-black/10 bg-white/70 text-neutral-900 shadow-sm backdrop-blur-md dark:border-white/15 dark:bg-neutral-900/70 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900',
+    'border border-black/10 bg-white/88 text-neutral-900 dark:border-white/15 dark:bg-neutral-900/88 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900',
   tinted: '',
 }
 
@@ -423,8 +423,8 @@ function ErrorPill({ content, leaving, className, onGone }: { content: ReactNode
       ? node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' })
       : now(node.animate(
           [
-            { opacity: 0, transform: `translateY(${from.y}px) scale(${from.scale})`, filter: `blur(${from.blur}px)` },
-            { opacity: 1, transform: 'translateY(0px) scale(1)', filter: 'blur(0px)' },
+            { opacity: 0, transform: `translateY(${from.y}px) scale(${from.scale})` },
+            { opacity: 1, transform: 'translateY(0px) scale(1)' },
           ],
           { duration: curve.ms, easing: curve.easing },
         ))
@@ -440,7 +440,7 @@ function ErrorPill({ content, leaving, className, onGone }: { content: ReactNode
     coming?.cancel()
     const out = reduced()
       ? node.animate([{ opacity: 0 }], { duration: 150, easing: 'ease-out', fill: 'forwards' })
-      : now(node.animate([{ opacity: 0, transform: `translateY(${leave.y}px) scale(${leave.scale})`, filter: `blur(${leave.blur}px)` }], { duration: leave.ms, easing: leave.ease, fill: 'forwards' }))
+      : now(node.animate([{ opacity: 0, transform: `translateY(${leave.y}px) scale(${leave.scale})` }], { duration: leave.ms, easing: leave.ease, fill: 'forwards' }))
     out.onfinish = () => gone.current()
     return () => out.cancel()
   }, [leaving])
@@ -448,7 +448,7 @@ function ErrorPill({ content, leaving, className, onGone }: { content: ReactNode
   return (
     <span
       ref={el}
-      className={`[grid-area:1/1] rounded-full bg-[#CE2C3C1F] px-3.5 py-1.5 text-sm leading-5 tracking-[0.02em] whitespace-nowrap text-[#A12D39] backdrop-blur-[3px] dark:bg-[#FF5C6C29] dark:text-[#FFA3AC] ${className}`}
+      className={`[grid-area:1/1] rounded-full bg-[#CE2C3C1F] px-3.5 py-1.5 text-sm leading-5 tracking-[0.02em] whitespace-nowrap text-[#A12D39] dark:bg-[#FF5C6C29] dark:text-[#FFA3AC] ${className}`}
     >
       {content}
     </span>

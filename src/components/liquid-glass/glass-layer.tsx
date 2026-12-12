@@ -300,10 +300,10 @@ ${TEMPO_CSS}
 @keyframes glass-marquee{to{transform:translateX(-50%)}}
 [data-glass-marquee]{animation:glass-marquee var(--glass-marquee-duration,5s) linear infinite}
 /* Swapped labels and icons rise from a soft blur; a check draws itself in. */
-@keyframes glass-in{from{opacity:0;filter:blur(3px);transform:translateY(4px)}}
+@keyframes glass-in{from{opacity:0;transform:translateY(3px)}}
 [data-glass-in]{animation:glass-in var(--glass-swap-time,.38s) var(--glass-swap-ease,cubic-bezier(.2,.8,.2,1)) both}
 /* What a button says changes letter by letter, each letter out of a blur and the dark (GlassSwap). */
-@keyframes glass-letter{from{opacity:0;filter:blur(10px) brightness(0)}}
+@keyframes glass-letter{from{opacity:0}}
 [data-glass-letter]{animation:glass-letter var(--glass-letter-time,.4s) var(--glass-letter-ease,ease-out) both;animation-delay:calc(var(--glass-c,0) * .01s)}
 @keyframes glass-draw{from{stroke-dashoffset:25}}
 [data-glass-draw]{stroke-dasharray:25;animation:glass-draw .42s cubic-bezier(.65,0,.35,1) .12s both}
@@ -381,8 +381,10 @@ function coalesceChildren(children: ReactNode): ReactNode {
 }
 
 export function GlassSwap({ children }: { children?: ReactNode }) {
+  const glassDisabled = useGlassDisabled()
   const next = coalesceChildren(children)
   const [shown, setShown] = useState({ look: next, turn: 0 })
+  if (glassDisabled) return <>{children}</>
   // Several things side by side (an icon and a word) each change by themselves, and stay the host's own children: its gap still lies between them.
   const items = Array.isArray(next) ? next : null
   // (Derived during render: the new look is on the screen in the same paint as the change.)
@@ -1349,6 +1351,8 @@ export function GlassLayer({
       unlit()
     }
   }, [material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, off, swell, pull])
+
+  if (off) return null
 
   return (
     <>

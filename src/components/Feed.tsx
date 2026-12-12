@@ -790,13 +790,6 @@ const isTouch = isMobile && !isTv;
       onPointerDown={onDown} onPointerMove={e => { if (isDesktop) wake(); else onMove(e); }}
       onPointerUp={e=>onUp(e,false)} onPointerCancel={e=>onUp(e,true)} onLostPointerCapture={e=>onUp(e,true)}>
       <div className="absolute inset-0" inert={controlsLocked}>
-      {/* 氛围背景（全屏时隐藏，避免透出封面底图） */}
-      {preview && !fs && (
-        <div className="absolute inset-0 scale-110 blur-3xl opacity-25 pointer-events-none">
-          <CoverImage src={posterUrl} pending={posterPending} className="w-full h-full object-cover"/>
-        </div>
-      )}
-
       <div ref={boxRef} onWheel={e=>{
         if(!preview || !isDesktop || controlsLocked || panel || fs || Math.abs(e.deltaY)<35 || Date.now()-lastWheel.current<700 || (e.target as HTMLElement).closest("button,input,select"))return;
         lastWheel.current=Date.now();go(e.deltaY>0?1:-1);
@@ -890,7 +883,7 @@ const isTouch = isMobile && !isTv;
                         if (speedLock) { setSpeedLock(false); toast("已解除倍速锁定", "info"); }
                         else if (rate !== 1 && !holdSpeed) setRate(1);
                       }}
-                      className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-3.5 h-8 rounded-full backdrop-blur-md text-[12px] font-bold elev-2 pressable ${speedLock ? "hg-media-glass-action" : "hg-chip hg-gold"}`}
+                      className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-3.5 h-8 rounded-full text-[12px] font-bold elev-2 pressable ${speedLock ? "hg-media-glass-action" : "hg-chip hg-gold"}`}
                       style={{ top: vpLandscape ? 14 : "calc(var(--sat, 0px) + 54px)" }}>
                       <IBoltF size={13} />
                       {effRate}x {speedLock ? "已锁定 · 点按解除" : holdSpeed ? "倍速中 · 松开恢复" : "倍速"}
@@ -898,7 +891,7 @@ const isTouch = isMobile && !isTv;
                   )}
                   {!isDesktop && holdSpeed && (
                     <div
-                      className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-4 h-10 rounded-xl backdrop-blur-md elev-2 transition-all duration-200 ${lockArmed ? "hg-media-glass-action scale-110" : "hg-chip-strong hg-ink-2"}`}
+                      className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-4 h-10 rounded-xl elev-2 transition-all duration-200 ${lockArmed ? "hg-media-glass-action scale-110" : "hg-chip-strong hg-ink-2"}`}
                       style={{ top: "38%" }}>
                       <ILockF size={16} />
                       <span className="text-[12.5px] font-bold">{lockArmed ? "松开锁定 2.0x" : "上滑到此锁定倍速"}</span>
@@ -938,7 +931,7 @@ const isTouch = isMobile && !isTv;
                             <span className="desktop-seek-played" style={{ width: `${barProgress * 100}%` }} />
                           </div>
                           {barPct !== null && (
-                            <div className="absolute left-1/2 -translate-x-1/2 -top-8 px-2.5 py-1 rounded-md hg-chip-strong backdrop-blur-md text-[12px] font-bold tabular-nums whitespace-nowrap">
+                            <div className="absolute left-1/2 -translate-x-1/2 -top-8 px-2.5 py-1 rounded-md hg-chip-strong text-[12px] font-bold tabular-nums whitespace-nowrap">
                               {fmtTime(barPct * (duration || 0))} / {fmtTime(duration)}
                             </div>
                           )}
@@ -1008,7 +1001,7 @@ const isTouch = isMobile && !isTv;
                             setPortraitFit((f) => (f === "contain" ? "cover" : "contain"));
                           }
                         }}
-                        className="hg-chip-strong backdrop-blur-md px-3 h-7 rounded-full text-[11.5px] font-semibold flex items-center gap-1.5 pressable elev-1">
+                        className="hg-chip-strong px-3 h-7 rounded-full text-[11.5px] font-semibold flex items-center gap-1.5 pressable elev-1">
                         {zoom.scale > 1.05
                           ? `还原缩放 (${zoom.scale.toFixed(1)}x)`
                           : portraitFit === "contain"
@@ -1018,7 +1011,7 @@ const isTouch = isMobile && !isTv;
                       <button
                         type="button"
                         onClick={enterFs}
-                        className="hg-chip-strong backdrop-blur-md px-3 h-7 rounded-full text-[11.5px] font-semibold flex items-center gap-1 pressable elev-1">
+                        className="hg-chip-strong px-3 h-7 rounded-full text-[11.5px] font-semibold flex items-center gap-1 pressable elev-1">
                         <IExpand size={12} />横屏全屏
                       </button>
                     </>
@@ -1027,7 +1020,7 @@ const isTouch = isMobile && !isTv;
                     <button
                       type="button"
                       onClick={() => setZoom({ scale: 1, x: 0, y: 0, gesturing: false })}
-                      className="hg-chip-strong backdrop-blur-md px-3 h-7 rounded-full text-[11.5px] font-semibold flex items-center gap-1 pressable elev-1">
+                      className="hg-chip-strong px-3 h-7 rounded-full text-[11.5px] font-semibold flex items-center gap-1 pressable elev-1">
                       还原缩放 ({zoom.scale.toFixed(1)}x)
                     </button>
                   )}

@@ -174,8 +174,8 @@ const CSS = `
 ${TEMPO_CSS}
 ${[...RIDE, '--glass-list-lit'].map((name) => `@property ${name}{syntax:'*';inherits:false}`).join('\n')}
 [data-glass-popup]{isolation:isolate;overflow:visible!important;background:transparent}
-[data-glass-popup][data-glass-off]{background:rgb(255 255 255 / .86);border:1px solid rgb(0 0 0 / .1);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
-:is(.dark,[data-theme=dark]) [data-glass-popup][data-glass-off]{background:rgb(23 23 23 / .86);border-color:rgb(255 255 255 / .14)}
+[data-glass-popup][data-glass-off]{background:rgb(255 255 255 / .96);border:1px solid rgb(0 0 0 / .12);color:#1a1a1a}
+:is(.dark,[data-theme=dark]) [data-glass-popup][data-glass-off],[data-glass-popup][data-glass-off][data-theme=dark]{background:rgb(26 27 32 / .96);border-color:rgb(255 255 255 / .16);color:#f5f5f7}
 [data-glass-popup]:not([data-glass-off]) :is([role=listbox],[role=menu],[data-glass-list]){opacity:var(--glass-out,0)}
 [data-glass-popup]:not([data-glass-off]) :is([role=option],[role=menuitem],[data-glass-item]){--glass-in:clamp(0,calc((var(--glass-items,0) - var(--glass-i,0) * var(--glass-gap)) / var(--glass-fade)),1);opacity:calc(var(--glass-base,1) * var(--glass-in));translate:0 calc((1 - var(--glass-in)) * 6px)}
 [data-glass-popup] :is([role=option],[role=menuitem],[data-glass-item])[data-disabled]{--glass-base:.4}
@@ -186,8 +186,8 @@ ${[...RIDE, '--glass-list-lit'].map((name) => `@property ${name}{syntax:'*';inhe
 [data-glass-popup]:not([data-glass-off]) :is([role=listbox],[role=menu],[data-glass-list]){translate:var(--glass-ride-x,0px) var(--glass-ride-y,0px);scale:var(--glass-zoom,1);clip-path:var(--glass-clip,none);filter:var(--glass-list-lit,) var(--glass-soft,)}
 [data-glass-anchor][data-glass-morphing]>:not(canvas){filter:var(--glass-lit,) blur(var(--glass-label-blur,0px)) opacity(var(--glass-label,1))}
 [data-glass-hold]{position:absolute;width:0;height:0;opacity:1;pointer-events:none}
-[data-glass-card-shadow]{position:absolute;inset:0;z-index:-2;border-radius:inherit;pointer-events:none;opacity:0;box-shadow:0 20px 48px rgb(0 0 0 / .105),0 3px 10px rgb(0 0 0 / .045)}
-[data-glass-popup][data-glass-tone=dark]>[data-glass-card-shadow]{box-shadow:0 22px 55px rgb(0 0 0 / .34)}
+[data-glass-card-shadow]{position:absolute;inset:0;z-index:-2;border-radius:inherit;pointer-events:none;opacity:0;box-shadow:0 8px 24px rgb(0 0 0 / .14),0 2px 6px rgb(0 0 0 / .06)}
+[data-glass-popup][data-glass-tone=dark]>[data-glass-card-shadow],[data-glass-popup][data-theme=dark]>[data-glass-card-shadow]{box-shadow:0 10px 28px rgb(0 0 0 / .34)}
 [data-glass-popup][data-glass-off]>[data-glass-card-shadow]{opacity:1!important}
 [data-glass-anchor][data-glass-label=in] :is([data-glass-char],svg){animation:glass-char var(--glass-letter-time,${LETTER.duration}s) var(--glass-letter-ease,ease-out) both;animation-delay:calc(var(--glass-at,0s) + var(--glass-c,0) * ${LETTER.gap}s)}
 [data-glass-anchor][data-glass-morphing] :is([data-glass-char],svg){opacity:0}
@@ -1682,7 +1682,7 @@ export function GlassPopupSurface({ popup: morph }: { popup: GlassPopup }) {
   }, [morph, glassDisabled])
   return (
     <>
-      <canvas ref={canvasRef} aria-hidden style={canvasStyle} />
+      {!glassDisabled && <canvas ref={canvasRef} aria-hidden style={canvasStyle} />}
       <span ref={holdRef} aria-hidden data-glass-hold="" />
       <span ref={shadowRef} aria-hidden data-glass-card-shadow="" />
     </>
@@ -1703,7 +1703,7 @@ export function GlassPopupAnchor({ popup }: { popup: GlassPopup }) {
       <style href="liquid-glass-popup" precedence="default">
         {CSS}
       </style>
-      <canvas ref={canvasRef} aria-hidden style={canvasStyle} />
+      {!glassDisabled && <canvas ref={canvasRef} aria-hidden style={canvasStyle} />}
     </>
   )
 }

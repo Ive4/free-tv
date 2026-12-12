@@ -1,9 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { useStore } from "../store";
 import { getGlassEngine, setGlassTempo } from "./liquid-glass/engine";
 import type { GlassOptics } from "./liquid-glass/glass-layer";
 
 const REDUCED_TRANSPARENCY_QUERY = "(prefers-reduced-transparency: reduce)";
+
+if (typeof document !== "undefined") {
+  document.documentElement.dataset.glassDisabled = "true";
+}
 
 export function hasWebGL2Glass() {
   return getGlassEngine() !== null;
@@ -40,7 +44,7 @@ export function useGlassPreferences() {
   return {
     reducedTransparency,
     isTv,
-    glassEnabled: !reducedTransparency && !isTv,
+    glassEnabled: false,
     motionOff,
     tempo,
     theme,
@@ -52,13 +56,13 @@ export function useSyncGlassGlobals() {
   useEffect(() => {
     setGlassTempo(tempo);
   }, [tempo]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.motionOff = String(motionOff);
     return () => {
       delete document.documentElement.dataset.motionOff;
     };
   }, [motionOff]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.glassDisabled = String(!glassEnabled);
     return () => {
       delete document.documentElement.dataset.glassDisabled;

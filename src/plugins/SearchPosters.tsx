@@ -39,7 +39,7 @@ function SearchPoster({ hit: { pluginId, item: v }, group, cover, coverPending, 
     <CoverImage src={cover} pending={coverPending} loading="lazy" className="absolute inset-0 w-full h-full object-cover"/>
 
     {badge && <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md text-[9px] font-bold brand-grad elev-1">{badge}</span>}
-    {plays !== undefined && <span className="absolute top-1.5 right-1.5 flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-black/45 backdrop-blur-sm text-[9px] font-semibold text-white/90"><IPlayF size={9}/>{count(plays)}</span>}
+    {plays !== undefined && <span className="absolute top-1.5 right-1.5 flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-black/65 text-[9px] font-semibold text-white/90"><IPlayF size={9}/>{count(plays)}</span>}
     <div className="search-origin-labels">{types.map(type => <SourceTypeLabel type={type} key={type}/>)}</div>
     </div>
     <div className="px-1 pb-2 pt-1.5">

@@ -172,12 +172,17 @@ export function RangeSlider({
     e.currentTarget.setPointerCapture(e.pointerId)
     sim.current.pressed = true
     const x = localX(e)
-    const { lens, x: gx } = glassCenter()
     let start = fraction
-    // Clicked the track rather than the glass: jump there, then drag relative to it.
-    if (Math.abs(x / unit - gx) > lens.hx + 8) {
-      start = x / areaW
+    if (glassDisabled) {
+      start = areaW > 0 ? x / areaW : fraction
       setFraction(start)
+    } else {
+      const { lens, x: gx } = glassCenter()
+      // Clicked the track rather than the glass: jump there, then drag relative to it.
+      if (Math.abs(x / unit - gx) > lens.hx + 8) {
+        start = x / areaW
+        setFraction(start)
+      }
     }
     drag.current = { id: e.pointerId, startX: x, startFraction: start, before: current, moved: false }
     e.preventDefault()
