@@ -723,27 +723,17 @@ impl PluginManager {
         let cache = crate::network::HttpCacheMode::Bypass;
         let input = Transfer::from_json(json!({
             "url": url, "responseType": "bytes", "credentials": "omit",
+            "headers": { "user-agent": "clash.meta" },
             "maxBytes": crate::proxy::MAX_PROFILE_BYTES, "timeoutMs": 15000, "retry": 0,
         }));
-        let result = network.fetch(input, cancel.clone(), cache).await?;
+        let result = network.fetch(input, cancel, cache).await?;
         let response = result.json();
         if response["ok"] != true {
             return Err(PluginError::new("NETWORK", format!("代理订阅下载失败：HTTP {}", response["status"])));
         }
         let bytes = result.field("data").ok_or_else(|| PluginError::internal("代理订阅响应缺少内容"))?.bytes()?;
         let contents = String::from_utf8(bytes).map_err(|_| PluginError::invalid("代理订阅不是 UTF-8 文本"))?;
-        let name = if let Some(name) = proxy_subscription_name(&response) {
-            name
-        } else {
-            // Some servers only name Clash downloads, whose YAML may require external rules.
-            let input = Transfer::from_json(json!({
-                "url": url, "method": "HEAD", "headers": { "user-agent": "clash.meta" },
-                "responseType": "bytes", "credentials": "omit", "timeoutMs": 4000,
-            }));
-            network.fetch(input, cancel, cache).await.ok()
-                .and_then(|result| proxy_subscription_name(&result.json()))
-                .unwrap_or_else(|| host.to_owned())
-        };
+        let name = proxy_subscription_name(&response).unwrap_or_else(|| host.to_owned());
         crate::proxy::prepare(contents, name, Some(url)).await.map_err(PluginError::invalid)
     }
 

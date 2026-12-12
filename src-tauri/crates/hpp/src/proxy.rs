@@ -43,7 +43,7 @@ impl DialReceipt {
     }
 }
 
-pub const MAX_PROFILE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_PROFILE_BYTES: usize = 8 * 1024 * 1024;
 pub const BUILTIN_AVAILABLE: bool = cfg!(feature = "builtin-proxy");
 
 #[derive(Serialize, Deserialize)]
@@ -78,9 +78,17 @@ impl Builtin {
             .get_or_try_init(|| futures_util::FutureExt::boxed(embedded::Engine::build(self)))
             .await?;
         if self.persistent.load(std::sync::atomic::Ordering::Acquire) {
-            engine.start_health_checks();
+            engine.start_background_tasks();
         }
         Ok(engine)
+    }
+
+    fn live_groups(&self) -> Vec<Value> {
+        #[cfg(feature = "builtin-proxy")]
+        if let Some(engine) = self.engine.get() {
+            return engine.current_groups();
+        }
+        self.groups.clone()
     }
 
     #[cfg(feature = "builtin-proxy")]
@@ -96,7 +104,7 @@ impl Builtin {
 
     fn view(&self) -> Value {
         json!({"name":self.name, "subscription":self.subscription.is_some(), "updatedAt":self.updated_at,
-            "groups":self.groups, "nodes":self.nodes})
+            "groups":self.live_groups(), "nodes":self.nodes})
     }
 
     fn with_nodes(&self, nodes: BTreeMap<String, String>) -> Self {
@@ -412,7 +420,7 @@ fn options(state: &State, input: &Value) -> Result<Config, String> {
         for (group, node) in nodes {
             let node = node.as_str().ok_or("节点选择格式无效")?;
             if !node.is_empty() {
-                let valid = profile_state.groups.iter().any(|g| g["name"] == group.as_str()
+                let valid = profile_state.live_groups().iter().any(|g| g["name"] == group.as_str()
                     && g["nodes"].as_array().is_some_and(|members| members.iter().any(|member| member == node)));
                 if !valid { return Err("固定节点不在对应的代理组中".into()); }
                 choices.insert(group.clone(), node.to_owned());
@@ -455,7 +463,7 @@ pub(crate) fn subscription(draft_id: Option<&str>) -> Result<String, String> {
 }
 
 pub async fn prepare(contents: String, name: String, subscription: Option<String>) -> Result<Value, String> {
-    if contents.len() > MAX_PROFILE_BYTES { return Err("代理配置超过 2 MiB".into()); }
+    if contents.len() > MAX_PROFILE_BYTES { return Err("代理配置超过 8 MiB".into()); }
     #[cfg(feature = "builtin-proxy")]
     {
         let mut draft = Builtin {

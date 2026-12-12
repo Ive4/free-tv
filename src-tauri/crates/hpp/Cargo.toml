@@ -6,7 +6,7 @@ rust-version = "1.91"
 license = "PolyForm-Noncommercial-1.0.0"
 
 [features]
-builtin-proxy = ["dep:meow-config", "dep:meow-common", "dep:meow-proxy", "dep:meow-tunnel", "dep:fast-socks5", "dep:async-trait"]
+builtin-proxy = ["dep:meow-config", "dep:meow-common", "dep:meow-dns", "dep:meow-proxy", "dep:meow-tunnel", "dep:fast-socks5", "dep:async-trait", "dep:dashmap", "dep:parking_lot", "dep:tracing"]
 
 [dependencies]
 rquickjs = { version = "0.12.2", features = ["loader", "array-buffer"] }
@@ -48,10 +48,14 @@ wt-meta = { path = "../../vendor/torrent-player/engine-rs/crates/wt-meta" }
 wt-storage = { path = "../../vendor/torrent-player/engine-rs/crates/wt-storage" }
 
 meow-common = { path = "../../../../meow-rs/crates/meow-common", optional = true }
-meow-config = { path = "../../../../meow-rs/crates/meow-config", default-features = false, features = ["ss", "trojan", "vless", "vless-vision", "vmess", "hysteria2"], optional = true }
-meow-proxy = { path = "../../../../meow-rs/crates/meow-proxy", default-features = false, optional = true }
+meow-config = { path = "../../../../meow-rs/crates/meow-config", features = ["ssr", "anytls", "hysteria", "tuic", "ssh", "wireguard", "mieru", "masque", "trusttunnel", "trusttunnel-h3", "dns-quic"], optional = true }
+meow-dns = { path = "../../../../meow-rs/crates/meow-dns", default-features = false, features = ["doh-h2"], optional = true }
+meow-proxy = { path = "../../../../meow-rs/crates/meow-proxy", default-features = false, features = ["public-suffix"], optional = true }
 meow-tunnel = { path = "../../../../meow-rs/crates/meow-tunnel", optional = true }
 fast-socks5 = { version = "=1.0.0", optional = true }
+dashmap = { version = "6", optional = true }
+parking_lot = { version = "0.12", optional = true }
+tracing = { version = "0.1", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

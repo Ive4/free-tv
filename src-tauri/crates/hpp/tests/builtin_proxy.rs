@@ -113,7 +113,7 @@ async fn requests_go_through_meow_and_only_the_selected_plugin_uses_it() {
     .await
     .unwrap();
     let invalid = dispatch(&manager, "proxy.prepare".into(), json!({"input":{
-        "kind":"yaml", "name":"Invalid", "yaml":"proxy-providers:\n  Sample: { type: http, url: 'https://example.invalid/proxies' }"
+        "kind":"yaml", "name":"Invalid", "yaml":"strict: true\nproxy-providers:\n  Sample: { type: file, path: '../example.invalid/proxies.yaml' }"
     }})).await.unwrap_err();
     assert!(!invalid.message.contains("example.invalid"));
     assert_eq!(proxy::get()["profile"]["name"], "Fixture");

@@ -1,10 +1,20 @@
 use super::{Builtin, ConnectAction};
 use base64::{engine::general_purpose, Engine as _};
+use dashmap::DashMap;
 use futures_util::{stream::FuturesUnordered, StreamExt};
-use meow_common::{AdapterType, HealthCheckSpec, MeowError, Metadata, ProxyAdapter, ProxyConn};
+use meow_common::{
+    tcp_opts::OutboundTcpKeepalive, AdapterType, HealthCheckSpec, MeowError, Metadata, Proxy,
+    ProxyAdapter, ProxyConn,
+};
 use meow_config::{
     proxy_provider::ProxyProvider,
-    raw::{RawConfig, RawGeoDataConfig},
+    proxy_provider_refresh::ProxyProviderRefreshSupervisor,
+    raw::{
+        RawConfig, RawDns, RawGeoDataConfig, RawNameserverPolicy, RawNspValue, RawProfile,
+        RawProxyProvider,
+    },
+    rule_provider::RuleProvider,
+    rule_provider_refresh::RefreshSupervisor,
     Config,
 };
 use meow_proxy::{
@@ -16,10 +26,12 @@ use meow_proxy::{
 use meow_tunnel::{tunnel::RouteTable, Tunnel};
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     error::Error,
+    fmt::Write as _,
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
+    path::Path,
     sync::{Arc, Mutex, Once},
     time::Duration,
 };
@@ -29,14 +41,26 @@ use url::Url;
 
 const LINK_GROUP: &str = "GLOBAL";
 
-fn share_link_input(contents: &str) -> Option<(Cow<'_, str>, usize)> {
-    fn count_links(text: &str) -> Option<usize> {
-        let mut count = 0;
+const RESERVED_ADAPTER_NAMES: [&str; 7] = [
+    "DIRECT",
+    "GLOBAL",
+    "REJECT",
+    "REJECT-DROP",
+    "PASS",
+    "PASS-RULE",
+    "COMPATIBLE",
+];
+
+fn share_link_input(contents: &str) -> Option<Cow<'_, str>> {
+    fn has_links(text: &str) -> bool {
+        let mut count = 0usize;
         for line in text.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let (scheme, _) = line.split_once("://")?;
+            let Some((scheme, _)) = line.split_once("://") else {
+                return false;
+            };
             if !scheme
                 .as_bytes()
                 .first()
@@ -45,16 +69,16 @@ fn share_link_input(contents: &str) -> Option<(Cow<'_, str>, usize)> {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
             {
-                return None;
+                return false;
             }
             count += 1;
         }
-        (count != 0).then_some(count)
+        count != 0
     }
 
     let text = contents.trim_start_matches('\u{feff}').trim();
-    if let Some(count) = count_links(text) {
-        return Some((Cow::Borrowed(text), count));
+    if has_links(text) {
+        return Some(Cow::Borrowed(text));
     }
     let compact: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     [
@@ -66,16 +90,176 @@ fn share_link_input(contents: &str) -> Option<(Cow<'_, str>, usize)> {
     .iter()
     .find_map(|engine| {
         let decoded = String::from_utf8(engine.decode(&compact).ok()?).ok()?;
-        let count = count_links(&decoded)?;
-        Some((Cow::Owned(decoded), count))
+        has_links(&decoded).then_some(Cow::Owned(decoded))
     })
 }
 
-async fn install_link_group(
-    config: &mut Config,
-    links: &str,
-    expected: usize,
-) -> Result<(), String> {
+fn decode_base64_utf8(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    [
+        general_purpose::STANDARD,
+        general_purpose::STANDARD_NO_PAD,
+        general_purpose::URL_SAFE,
+        general_purpose::URL_SAFE_NO_PAD,
+    ]
+    .iter()
+    .find_map(|engine| String::from_utf8(engine.decode(trimmed).ok()?).ok())
+}
+
+fn percent_decode_bytes(input: &str) -> String {
+    let hex_val = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    };
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push(hi * 16 + lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn authority_fallback_name(scheme: &str, head: &str) -> String {
+    let authority = head.split('?').next().unwrap_or(head);
+    let hostport = if let Some((_, hp)) = authority.rsplit_once('@') {
+        hp
+    } else if scheme.eq_ignore_ascii_case("ss") {
+        if let Some(decoded) = decode_base64_utf8(authority) {
+            if let Some((_, hp)) = decoded.rsplit_once('@') {
+                return strip_authority_path(hp).to_owned();
+            }
+        }
+        authority
+    } else {
+        authority
+    };
+    let clean = strip_authority_path(hostport).trim();
+    if clean.is_empty() {
+        "node".to_owned()
+    } else {
+        clean.to_owned()
+    }
+}
+
+fn strip_authority_path(input: &str) -> &str {
+    let mut in_brackets = false;
+    for (i, c) in input.char_indices() {
+        match c {
+            '[' => in_brackets = true,
+            ']' => in_brackets = false,
+            '/' if !in_brackets => return &input[..i],
+            _ => {}
+        }
+    }
+    input
+}
+
+fn allocate_unique_name(raw_name: &str, seen: &mut HashSet<String>) -> (String, bool) {
+    let trimmed = raw_name.trim();
+    let base = if trimmed.is_empty() { "node" } else { trimmed };
+    if seen.insert(base.to_owned()) {
+        return (base.to_owned(), false);
+    }
+    let mut idx = 2usize;
+    loop {
+        let candidate = format!("{base} #{idx}");
+        if seen.insert(candidate.clone()) {
+            return (candidate, true);
+        }
+        idx += 1;
+    }
+}
+
+fn deduplicate_share_link_names(links: &str) -> String {
+    let mut seen: HashSet<String> = RESERVED_ADAPTER_NAMES.into_iter().map(str::to_owned).collect();
+    let mut out = String::with_capacity(links.len());
+    for raw_line in links.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((scheme, rest)) = line.split_once("://") else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        if scheme.eq_ignore_ascii_case("vmess") {
+            let (body, frag) = rest.split_once('#').map_or((rest, None), |(b, f)| (b, Some(f)));
+            if let Some(decoded) = decode_base64_utf8(body) {
+                if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&decoded) {
+                    if let Some(obj) = json.as_object_mut() {
+                        let str_field = |key: &str| match obj.get(key) {
+                            Some(serde_json::Value::String(s)) => s.clone(),
+                            Some(serde_json::Value::Number(n)) => n.to_string(),
+                            Some(serde_json::Value::Bool(b)) => b.to_string(),
+                            _ => String::new(),
+                        };
+                        let ps = str_field("ps");
+                        let base_name = if !ps.trim().is_empty() {
+                            ps
+                        } else if let Some(raw_frag) = frag
+                            .map(percent_decode_bytes)
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            raw_frag
+                        } else {
+                            let add = str_field("add");
+                            let port = str_field("port");
+                            if !add.is_empty() && !port.is_empty() {
+                                format!("{add}:{port}")
+                            } else {
+                                "vmess".to_owned()
+                            }
+                        };
+                        let (unique, changed) = allocate_unique_name(&base_name, &mut seen);
+                        if changed {
+                            obj.insert("ps".to_owned(), serde_json::Value::String(unique));
+                            if let Ok(serialized) = serde_json::to_string(&json) {
+                                out.push_str("vmess://");
+                                out.push_str(&general_purpose::STANDARD.encode(serialized));
+                                out.push('\n');
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+
+        let (head, frag) = line.split_once('#').map_or((line, None), |(h, f)| (h, Some(f)));
+        let base_name = frag
+            .map(percent_decode_bytes)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| authority_fallback_name(scheme, rest));
+        let (unique, changed) = allocate_unique_name(&base_name, &mut seen);
+        if changed {
+            out.push_str(head);
+            out.push('#');
+            out.push_str(&percent_encode_proxy_name(&unique));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+async fn install_link_group(config: &mut Config, links: &str) -> Result<(), String> {
+    let deduplicated = deduplicate_share_link_names(links);
     // Only parse the bytes FreeTV has already read. This provider has no fetchable URL.
     let definition = serde_json::from_value(serde_json::json!({
         "type": "http", "url": "about:blank"
@@ -86,35 +270,29 @@ async fn install_link_group(
         &definition,
         None,
         config.general.ipv6,
-        true,
+        false,
         config.provider_dialer_registry.clone(),
     )
     .map_err(|_| "无法创建本地节点列表")?;
     provider
-        .load_candidate_payload(links.as_bytes())
+        .load_candidate_payload(deduplicated.as_bytes())
         .await
-        .map_err(|_| "节点列表包含无效或当前内核不支持的链接")?;
-    let nodes = provider.proxies();
-    if nodes.len() != expected {
-        return Err(format!(
-            "节点列表有 {expected} 条链接，当前内核可读取 {} 条",
-            nodes.len()
-        ));
-    }
-    for node in &nodes {
-        if config
-            .proxies
-            .insert(node.name().into(), node.clone())
-            .is_some()
-        {
-            return Err("节点列表包含重复或保留的名称".into());
+        .map_err(|_| "节点列表没有当前内核可读取的有效节点")?;
+    let mut kept = Vec::new();
+    for node in provider.proxies() {
+        if !config.proxies.contains_key(node.name()) {
+            config.proxies.insert(node.name().into(), node.clone());
+            kept.push(node);
         }
+    }
+    if kept.is_empty() {
+        return Err("节点列表没有当前内核可读取的有效节点".into());
     }
     config.proxies.insert(
         LINK_GROUP.into(),
         Arc::new(AutoGroup::new(
             LINK_GROUP,
-            nodes,
+            kept,
             AutoGroupOptions::default(),
         )),
     );
@@ -143,8 +321,16 @@ pub(super) struct Engine {
     tunnel: Tunnel,
     dns: bool,
     pub(super) groups: Vec<serde_json::Value>,
+    selectable_groups: Vec<(String, Arc<dyn Proxy>)>,
     health_checks: Vec<HealthCheckSpec>,
-    health_started: Once,
+    proxy_providers: Arc<DashMap<String, Arc<ProxyProvider>>>,
+    rule_providers: Arc<parking_lot::RwLock<HashMap<String, Arc<RuleProvider>>>>,
+    raw_proxy_providers: Option<HashMap<String, RawProxyProvider>>,
+    proxy_provider_refresh: ProxyProviderRefreshSupervisor,
+    rule_provider_refresh: RefreshSupervisor,
+    tcp_concurrent: bool,
+    outbound_keepalive: OutboundTcpKeepalive,
+    background_started: Once,
     hedge_options: HedgeOptions,
     ingress: tokio::sync::OnceCell<Arc<super::ingress::Ingress>>,
     choices: Arc<Mutex<Choices>>,
@@ -553,6 +739,13 @@ fn collect_candidates(
     let Some(mut names) = group_proxy.members() else {
         return;
     };
+    let member_map: HashMap<String, Arc<dyn Proxy>> = group_proxy
+        .member_proxies()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|member| (member.name().to_owned(), member))
+        .collect();
+    let lookup_member = |name: &str| member_map.get(name).or_else(|| ctx.table.proxies.get(name));
     let mut group_quality: Option<Arc<MemberQualityStore>> = None;
     let mut group_hedge: Option<(bool, Option<u64>)> = None;
 
@@ -589,7 +782,7 @@ fn collect_candidates(
                     .failed
                     .get(&(group.to_owned(), node.clone()))
                     .is_some_and(|(_, retry_after)| *retry_after > now);
-                let member = ctx.table.proxies.get(node.as_str());
+                let member = lookup_member(node.as_str());
                 let unavailable = member.is_none_or(|m| !m.alive())
                     || (!member.is_some_and(is_exempt_member)
                         && !store.is_available_at(node, std_now));
@@ -620,7 +813,7 @@ fn collect_candidates(
         if adapter.adapter_type() == AdapterType::UrlTest {
             let current_probed = current
                 .as_deref()
-                .and_then(|name| ctx.table.proxies.get(name))
+                .and_then(&lookup_member)
                 .is_some_and(|m| m.last_delay() > 0);
             names.sort_by_key(|node| {
                 let failed = ctx
@@ -628,7 +821,7 @@ fn collect_candidates(
                     .failed
                     .get(&(group.to_owned(), node.clone()))
                     .is_some_and(|(_, retry_after)| *retry_after > now);
-                let member = ctx.table.proxies.get(node.as_str());
+                let member = lookup_member(node.as_str());
                 let dead = member.is_none_or(|m| !m.alive());
                 let target = if current_probed {
                     current.as_deref()
@@ -649,12 +842,13 @@ fn collect_candidates(
                     .failed
                     .get(&(group.to_owned(), node.clone()))
                     .is_some_and(|(_, retry_after)| *retry_after > now);
+                let dead = lookup_member(node.as_str()).is_none_or(|m| !m.alive());
                 let target = preferred.or_else(|| {
                     (adapter.adapter_type() == AdapterType::Fallback)
                         .then_some(current.as_deref())
                         .flatten()
                 });
-                (failed, target.is_some_and(|selected| selected != node))
+                (failed, dead, target.is_some_and(|selected| selected != node))
             });
         }
     }
@@ -664,7 +858,7 @@ fn collect_candidates(
         {
             break;
         }
-        if let Some(member) = ctx.table.proxies.get(name.as_str()) {
+        if let Some(member) = lookup_member(name.as_str()).cloned() {
             ctx.path.push((group.to_owned(), name.clone()));
             let pushed_observer = if let Some(ref store) = group_quality {
                 ctx.observers.push((Arc::clone(store), name.clone()));
@@ -678,7 +872,7 @@ fn collect_candidates(
             } else {
                 ctx.hedge = prev_hedge.clone();
             }
-            collect_candidates(member.clone(), ctx, candidates);
+            collect_candidates(member, ctx, candidates);
             ctx.hedge = prev_hedge;
             if pushed_observer {
                 ctx.observers.pop();
@@ -775,27 +969,41 @@ impl Engine {
         })
     }
 
-    pub(super) fn start_health_checks(&self) {
-        if self.health_checks.is_empty() {
-            return;
-        }
-        self.health_started.call_once(|| {
-            self.tunnel.reconcile_health_checks(&self.health_checks);
+    pub(super) fn current_groups(&self) -> Vec<serde_json::Value> {
+        format_groups(&self.selectable_groups)
+    }
+
+    pub(super) fn start_background_tasks(&self) {
+        self.background_started.call_once(|| {
+            meow_common::dial::set_tcp_concurrent(self.tcp_concurrent);
+            meow_common::set_outbound_tcp_keepalive(self.outbound_keepalive);
+            if !self.health_checks.is_empty() {
+                self.tunnel.reconcile_health_checks(&self.health_checks);
+            }
+            if !self.rule_providers.read().is_empty() {
+                self.rule_provider_refresh.reconcile(&self.rule_providers);
+            }
+            if !self.proxy_providers.is_empty() {
+                self.proxy_provider_refresh
+                    .reconcile(&self.proxy_providers, self.raw_proxy_providers.as_ref());
+                meow_config::proxy_provider::spawn_deferred_initial_fetches(&self.proxy_providers);
+            }
         });
     }
 
     pub(super) async fn build(profile: &Builtin) -> Result<Box<Self>, String> {
-        #[cfg(target_env = "ohos")]
-        {
-            static INIT: std::sync::Once = std::sync::Once::new();
-            INIT.call_once(|| {
+        static INIT: Once = Once::new();
+        INIT.call_once(|| {
+            meow_config::set_external_plugins_allowed(false);
+            #[cfg(target_env = "ohos")]
+            {
                 let network = Arc::new(HarmonyAppNetwork);
                 meow_common::set_socket_protector(network.clone());
                 meow_common::set_bootstrap_host_resolver(network);
-            });
-        }
+            }
+        });
 
-        let (raw, share_links) = match meow_config::parse_raw_yaml(&profile.contents) {
+        let (mut raw, share_links) = match meow_config::parse_raw_yaml(&profile.contents) {
             Ok(raw) => (raw, None),
             Err(_) => {
                 let links = share_link_input(&profile.contents)
@@ -809,19 +1017,16 @@ impl Engine {
                 )
             }
         };
-        if raw.proxy_providers.as_ref().is_some_and(|v| !v.is_empty())
-            || raw.rule_providers.as_ref().is_some_and(|v| !v.is_empty())
-        {
-            return Err("请导入节点和规则均在文件内的 YAML，内置代理不读取外部 provider".into());
-        }
+        let adapters = collect_adapter_names(&raw);
+        let domain_rule_providers = raw
+            .rule_providers
+            .as_ref()
+            .into_iter()
+            .flatten()
+            .filter(|(_, rp)| !rp.behavior.eq_ignore_ascii_case("ipcidr"))
+            .map(|(name, _)| name.clone())
+            .collect::<BTreeSet<_>>();
         let dns_enabled = raw.dns.as_ref().and_then(|dns| dns.enable).unwrap_or(false);
-        let dns = raw.dns.map(|mut dns| {
-            dns.listen = None;
-            dns.nftset = None;
-            dns.enhanced_mode = Some("redir-host".into());
-            dns.store_fake_ip = Some(false);
-            dns
-        });
         let mut groups = raw
             .proxy_groups
             .as_ref()
@@ -829,66 +1034,38 @@ impl Engine {
             .flatten()
             .map(|group| group.name.clone())
             .collect::<Vec<_>>();
-        let geodata_dir = super::STATE
+        let state_path = super::STATE
             .read()
             .unwrap()
             .path
-            .as_ref()
-            .ok_or("代理设置尚未初始化")?
-            .with_file_name("proxy-geodata");
-        let geodata_path = |name| {
-            geodata_dir
-                .join(name)
-                .into_os_string()
-                .into_string()
-                .map(Some)
-                .map_err(|_| "无法使用应用的地理规则库目录")
-        };
-        let mut raw = RawConfig {
-            mode: raw.mode,
-            strict: Some(true),
-            ipv6: raw.ipv6,
-            proxies: raw.proxies,
-            proxy_groups: raw.proxy_groups,
-            rules: raw.rules,
-            sub_rules: raw.sub_rules,
-            dns,
-            geodata: Some(RawGeoDataConfig {
-                mmdb_path: geodata_path("Country.mmdb")?,
-                asn_path: geodata_path("ASN.mmdb")?,
-                geosite_path: geodata_path("geosite.dat")?,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        // Adapter interface and socket marks belong to whole-system proxying.
-        for node in raw.proxies.iter_mut().flatten() {
-            node.remove("interface-name");
-            node.remove("routing-mark");
-            if node.get("plugin").is_some_and(|plugin| !plugin.is_null()) {
-                return Err("此配置使用了独立节点插件，请导入可直接使用的节点".into());
-            }
-            if node.get("ech-opts").is_some_and(|ech| {
-                ech["enable"] == true
-                    && ech["config"]
-                        .as_str()
-                        .is_none_or(|config| config.trim().is_empty())
-            }) {
-                return Err("内置代理的 ECH 节点需要在 YAML 中提供 ECH 配置".into());
-            }
-        }
-        let mut config = futures_util::FutureExt::boxed(meow_config::build_config(raw, None))
-            .await
-            .map_err(|_| "配置包含不支持的节点或规则，请检查配置")?;
+            .clone()
+            .ok_or("代理设置尚未初始化")?;
+        let geodata_dir = state_path.with_file_name("proxy-geodata");
+        let provider_cache_dir = state_path.with_file_name("proxy-providers");
+        std::fs::create_dir_all(&provider_cache_dir)
+            .map_err(|_| "无法创建内置代理缓存目录")?;
+        sanitize_raw_config(&mut raw, &adapters, &domain_rule_providers, &geodata_dir)?;
+        let raw_proxy_providers = raw.proxy_providers.clone();
+        let mut config = futures_util::FutureExt::boxed(meow_config::build_config(
+            raw,
+            Some(provider_cache_dir.as_path()),
+        ))
+        .await
+        .map_err(|error| {
+            let category = describe_build_error(&error);
+            log_redacted_build_error(category, &error);
+            category.to_owned()
+        })?;
         // Meow can build an inactive GeoSite rule or DNS filter when a download fails.
         if (config.geo_needs.geosite && !meow_config::geosite_db_present(&config.geodata))
             || (config.geo_needs.mmdb && !geodata_dir.join("Country.mmdb").is_file())
+            || (config.geo_needs.asn && !geodata_dir.join("ASN.mmdb").is_file())
         {
             return Err("未能下载配置所需的地理规则库，请检查网络后重试".into());
         }
         let has_share_links = share_links.is_some();
-        if let Some((links, count)) = share_links {
-            install_link_group(&mut config, &links, count).await?;
+        if let Some(links) = share_links {
+            install_link_group(&mut config, &links).await?;
             groups.push(LINK_GROUP.into());
         }
         let mut hedge_options = HedgeOptions::new();
@@ -935,34 +1112,53 @@ impl Engine {
             specs
         };
         health_checks.retain(|spec| config.proxies.contains_key(spec.group_name.as_str()));
-        let groups = groups
+        let selectable_groups: Vec<(String, Arc<dyn Proxy>)> = groups
             .into_iter()
             .filter_map(|name| {
-                let proxy = config.proxies.get(name.as_str())?;
-                if !selectable(proxy.as_ref()) {
-                    return None;
-                }
-                let nodes = proxy.members()?;
-                Some(serde_json::json!({"name": name, "nodes": nodes}))
+                let proxy = config.proxies.get(name.as_str())?.clone();
+                selectable(proxy.as_ref()).then_some((name, proxy))
             })
             .collect();
-        let tunnel = Tunnel::new(config.dns.resolver.clone());
+        let groups = format_groups(&selectable_groups);
+        let outbound_keepalive =
+            meow_config::resolve_outbound_tcp_keepalive(&config.raw).unwrap_or_default();
+        let tcp_concurrent = config.general.tcp_concurrent;
+        let proxy_providers =
+            Arc::new(config.proxy_providers.into_iter().collect::<DashMap<_, _>>());
+        let rule_providers = Arc::new(parking_lot::RwLock::new(config.rule_providers));
+        let tunnel = Tunnel::new_with_slot(Arc::clone(&config.dns.resolver_slot));
         tunnel.set_dialer_registry(config.provider_dialer_registry);
         tunnel.set_mode(config.general.mode);
         tunnel.set_resolver(config.dns.resolver, dns_enabled);
         tunnel.set_dns_outbound_cell(config.provider_dns_cell);
+        tunnel.set_tcp_idle_timeout(config.general.tcp_idle_timeout);
         tunnel.update_routing(
             config.proxies,
             config.rules,
             config.sub_rules,
             config.dialer_registry,
         );
+        if let Some(cell) = &config.dns.respect_rules_cell {
+            meow_tunnel::rules_dialer::publish(
+                cell,
+                &tunnel,
+                config.dns.respect_rules_bootstrap.clone(),
+            );
+        }
         Ok(Box::new(Self {
             tunnel,
             dns: dns_enabled,
             groups,
+            selectable_groups,
             health_checks,
-            health_started: Once::new(),
+            proxy_providers,
+            rule_providers,
+            raw_proxy_providers,
+            proxy_provider_refresh: ProxyProviderRefreshSupervisor::default(),
+            rule_provider_refresh: RefreshSupervisor::default(),
+            tcp_concurrent,
+            outbound_keepalive,
+            background_started: Once::new(),
             hedge_options,
             ingress: Default::default(),
             choices: Default::default(),
@@ -1082,4 +1278,574 @@ impl Engine {
             .await?;
         Ok((ingress.configure(builder, dial.clone())?, dial))
     }
+}
+
+const DEFAULT_DNS_BOOTSTRAP: [&str; 4] = ["114.114.114.114", "223.5.5.5", "8.8.8.8", "1.0.0.1"];
+
+fn collect_adapter_names(raw: &RawConfig) -> BTreeSet<String> {
+    let mut adapters = [
+        "DIRECT",
+        "GLOBAL",
+        "REJECT",
+        "REJECT-DROP",
+        "PASS",
+        "PASS-RULE",
+        "COMPATIBLE",
+    ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    for node in raw.proxies.iter().flatten() {
+        if let Some(name) = node.get("name").and_then(serde_json::Value::as_str) {
+            adapters.insert(name.to_owned());
+        }
+    }
+    for group in raw.proxy_groups.iter().flatten() {
+        adapters.insert(group.name.clone());
+    }
+    adapters
+}
+
+fn format_groups(groups: &[(String, Arc<dyn Proxy>)]) -> Vec<serde_json::Value> {
+    groups
+        .iter()
+        .filter_map(|(name, proxy)| {
+            let nodes = proxy.members()?;
+            Some(serde_json::json!({"name": name, "nodes": nodes}))
+        })
+        .collect()
+}
+
+fn sanitize_raw_config(
+    raw: &mut RawConfig,
+    adapters: &BTreeSet<String>,
+    domain_rule_providers: &BTreeSet<String>,
+    geodata_dir: &Path,
+) -> Result<(), String> {
+    // Strip daemon/system-routing sections; the app only exposes an embedded client tunnel.
+    raw.flclash_require_provider_payloads = None;
+    raw.port = None;
+    raw.socks_port = None;
+    raw.mixed_port = None;
+    raw.tproxy_port = None;
+    raw.redir_port = None;
+    raw.tproxy_sni = None;
+    raw.listeners = None;
+    raw.tun = None;
+    raw.allow_lan = None;
+    raw.bind_address = None;
+    raw.authentication = None;
+    raw.skip_auth_prefixes = None;
+    raw.lan_allowed_ips = None;
+    raw.lan_disallowed_ips = None;
+    raw.max_connections = None;
+    raw.tcp_keepalive = None;
+    raw.tcp_keepalive_idle = None;
+    raw.tcp_keepalive_interval = None;
+    raw.tcp_keepalive_probes = None;
+    raw.external_controller = None;
+    raw.external_controller_tls = None;
+    raw.external_controller_unix = None;
+    raw.external_controller_pipe = None;
+    raw.external_controller_cors = None;
+    raw.tls = None;
+    raw.external_ui = None;
+    raw.external_ui_name = None;
+    raw.external_ui_url = None;
+    raw.secret = None;
+    raw.interface_name = None;
+    raw.routing_mark = None;
+    raw.find_process_mode = None;
+    raw.ntp = None;
+    raw.logbook = None;
+    raw.traffic_ledger = None;
+    raw.connection_notes = None;
+    raw.subscriptions = None;
+    raw.http_actions = None;
+    raw.local_application_rules = None;
+    for node in raw.proxies.iter_mut().flatten() {
+        node.remove("interface-name");
+        node.remove("routing-mark");
+    }
+    raw.strict = Some(raw.strict.unwrap_or(false));
+    raw.profile = Some(RawProfile {
+        store_selected: Some(false),
+        store_fake_ip: Some(false),
+        extra: BTreeMap::new(),
+    });
+    raw.dns = raw
+        .dns
+        .take()
+        .map(|dns| normalize_dns(dns, adapters, domain_rule_providers));
+    if raw.geo_update_interval == Some(0) {
+        raw.geo_update_interval = None;
+    }
+    let geosite_is_mrs = raw
+        .geodata
+        .as_ref()
+        .and_then(|g| g.url.as_ref())
+        .and_then(|u| u.geosite.as_deref())
+        .or_else(|| raw.geox_url.as_ref().and_then(|g| g.geosite.as_deref()))
+        .is_some_and(|url| {
+            let path = url.split(['?', '#']).next().unwrap_or(url);
+            path.get(path.len().saturating_sub(4)..)
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(".mrs"))
+        });
+    let geodata_path = |name| {
+        geodata_dir
+            .join(name)
+            .into_os_string()
+            .into_string()
+            .map(Some)
+            .map_err(|_| "无法使用应用的地理规则库目录".to_owned())
+    };
+    let geodata = raw.geodata.get_or_insert_with(RawGeoDataConfig::default);
+    geodata.mmdb_path = geodata_path("Country.mmdb")?;
+    geodata.asn_path = geodata_path("ASN.mmdb")?;
+    geodata.geosite_path = geodata_path(if geosite_is_mrs {
+        "geosite.mrs"
+    } else {
+        "geosite.dat"
+    })?;
+    if geodata.auto_update_interval == Some(0) {
+        geodata.auto_update_interval = None;
+    }
+    Ok(())
+}
+
+/// Normalizes Mihomo DNS fields into the syntax and bootstrap invariants required by meow-rs.
+fn normalize_dns(
+    mut dns: RawDns,
+    adapters: &BTreeSet<String>,
+    domain_rule_providers: &BTreeSet<String>,
+) -> RawDns {
+    let enabled = dns.enable.unwrap_or(false);
+    let prefer_h3 = dns.prefer_h3.unwrap_or(false);
+    dns.listen = None;
+    dns.nftset = None;
+    dns.enhanced_mode = Some("redir-host".into());
+    dns.store_fake_ip = Some(false);
+
+    if let Some(list) = dns.default_nameserver.take() {
+        let mut normalized = normalize_dns_list(list, adapters, true, prefer_h3);
+        normalized.retain(|entry| nameserver_is_ip_literal(entry));
+        dns.default_nameserver = (!normalized.is_empty()).then_some(normalized);
+    }
+    if enabled && dns.default_nameserver.as_ref().is_none_or(Vec::is_empty) {
+        dns.default_nameserver = Some(
+            DEFAULT_DNS_BOOTSTRAP
+                .iter()
+                .map(|ip| (*ip).to_owned())
+                .collect(),
+        );
+    }
+
+    dns.nameserver = dns
+        .nameserver
+        .take()
+        .map(|list| normalize_dns_list(list, adapters, false, prefer_h3));
+    dns.fallback = dns
+        .fallback
+        .take()
+        .map(|list| normalize_dns_list(list, adapters, false, prefer_h3));
+    dns.proxy_server_nameserver = dns
+        .proxy_server_nameserver
+        .take()
+        .map(|list| normalize_dns_list(list, adapters, false, prefer_h3));
+    dns.direct_nameserver = dns
+        .direct_nameserver
+        .take()
+        .map(|list| normalize_dns_list(list, adapters, false, prefer_h3));
+
+    if enabled
+        && dns.respect_rules == Some(true)
+        && dns
+            .proxy_server_nameserver
+            .as_ref()
+            .is_none_or(Vec::is_empty)
+    {
+        dns.proxy_server_nameserver = dns.default_nameserver.clone();
+    }
+
+    dns.nameserver_policy = dns
+        .nameserver_policy
+        .take()
+        .map(|policy| normalize_policy_map(policy, adapters, domain_rule_providers, prefer_h3))
+        .filter(|policy| !policy.is_empty());
+    dns.proxy_server_nameserver_policy = dns
+        .proxy_server_nameserver_policy
+        .take()
+        .map(|policy| normalize_policy_map(policy, adapters, domain_rule_providers, prefer_h3))
+        .filter(|policy| !policy.is_empty());
+
+    dns
+}
+
+fn normalize_dns_list(
+    list: Vec<String>,
+    adapters: &BTreeSet<String>,
+    is_default: bool,
+    prefer_h3: bool,
+) -> Vec<String> {
+    list.into_iter()
+        .map(|entry| normalize_dns_url(&entry, adapters, is_default, prefer_h3))
+        .collect()
+}
+
+fn normalize_policy_map(
+    policy: RawNameserverPolicy,
+    adapters: &BTreeSet<String>,
+    domain_rule_providers: &BTreeSet<String>,
+    prefer_h3: bool,
+) -> RawNameserverPolicy {
+    policy
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let key = filter_policy_key(&key, domain_rule_providers)?;
+            let value = match value {
+                RawNspValue::One(url) => {
+                    RawNspValue::One(normalize_dns_url(&url, adapters, false, prefer_h3))
+                }
+                RawNspValue::Many(urls) => RawNspValue::Many(
+                    urls.into_iter()
+                        .map(|url| normalize_dns_url(&url, adapters, false, prefer_h3))
+                        .collect(),
+                ),
+            };
+            Some((key, value))
+        })
+        .collect()
+}
+
+fn has_ascii_prefix_ignore_case(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn filter_policy_key(raw_key: &str, domain_rule_providers: &BTreeSet<String>) -> Option<String> {
+    let trimmed = raw_key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed
+        .split(',')
+        .map(str::trim)
+        .filter(|part| {
+            if part.is_empty() {
+                return false;
+            }
+            if has_ascii_prefix_ignore_case(part, "rule-set:") {
+                let name = part["rule-set:".len()..].trim();
+                return domain_rule_providers.contains(name);
+            }
+            true
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(","))
+}
+
+fn normalize_dns_url(
+    raw: &str,
+    adapters: &BTreeSet<String>,
+    is_default: bool,
+    prefer_h3: bool,
+) -> String {
+    let trimmed = raw.trim();
+    if has_ascii_prefix_ignore_case(trimmed, "dhcp://") {
+        return "system".to_owned();
+    }
+    let is_https = trimmed.starts_with("https://");
+    let is_quic = trimmed.starts_with("quic://");
+    let is_encrypted = is_https || trimmed.starts_with("tls://") || is_quic;
+    if !is_encrypted {
+        return normalize_plain_dns_url(trimmed, adapters, is_default);
+    }
+
+    let (before_hash, opt_frag) = match trimmed.split_once('#') {
+        Some((head, frag)) => (head, Some(frag)),
+        None => (trimmed, None),
+    };
+    let (url_head, existing_proxy, existing_h3) = split_meow_params(before_hash, is_default);
+    let (frag_proxy, frag_h3, frag_sni) = match opt_frag {
+        Some(frag) => parse_encrypted_fragment(frag, adapters, is_default),
+        None => (None, None, None),
+    };
+
+    let mut encoded_proxy = if is_default {
+        None
+    } else {
+        existing_proxy.or_else(|| frag_proxy.as_deref().map(percent_encode_proxy_name))
+    };
+    let mut final_h3 = if is_https {
+        existing_h3.or(frag_h3)
+    } else {
+        None
+    };
+
+    if is_quic && encoded_proxy.is_some() && !nameserver_is_ip_literal(url_head) {
+        // meow-config rejects proxied quic:// hostname upstreams because the QUIC peer IP is needed before dial.
+        encoded_proxy = None;
+    }
+
+    let proxied_hostname =
+        is_https && encoded_proxy.is_some() && !nameserver_is_ip_literal(url_head);
+    if proxied_hostname {
+        // meow-config rejects proxied QUIC/HTTP3 hostname upstreams; keep DoH on H2/H1.
+        if matches!(final_h3.as_deref(), Some("true" | "prefer")) {
+            final_h3 = None;
+        }
+        if prefer_h3 && final_h3.is_none() {
+            final_h3 = Some("false".to_owned());
+        }
+    }
+
+    let mut out = url_head.to_owned();
+    let mut params = Vec::new();
+    if let Some(ref proxy) = encoded_proxy {
+        params.push(format!("proxy={proxy}"));
+    }
+    if let Some(h3) = final_h3 {
+        params.push(format!("h3={h3}"));
+    }
+    if !params.is_empty() {
+        out.push('?');
+        out.push_str(&params.join("&"));
+    }
+    if let Some(sni) = frag_sni {
+        out.push('#');
+        out.push_str(&sni);
+    }
+    out
+}
+
+fn normalize_plain_dns_url(trimmed: &str, adapters: &BTreeSet<String>, is_default: bool) -> String {
+    let Some((base, frag)) = trimmed.split_once('#') else {
+        return trimmed.to_owned();
+    };
+    let base = base.trim();
+    if is_default {
+        return base.to_owned();
+    }
+    let first = frag.split('&').next().unwrap_or("").trim();
+    if first.is_empty() || (!adapters.contains(first) && first.contains('=')) {
+        return base.to_owned();
+    }
+    if frag.contains('&') {
+        return format!("{base}#{first}");
+    }
+    trimmed.to_owned()
+}
+
+fn is_meow_param_key(kv: &str) -> bool {
+    kv.split_once('=').is_some_and(|(key, _)| {
+        let key = key.trim();
+        key.eq_ignore_ascii_case("proxy") || key.eq_ignore_ascii_case("h3")
+    })
+}
+
+fn split_meow_params(before_hash: &str, is_default: bool) -> (&str, Option<String>, Option<String>) {
+    let Some(qidx) = before_hash.rfind('?') else {
+        return (before_hash, None, None);
+    };
+    let tail = &before_hash[qidx + 1..];
+    if !tail.split('&').any(is_meow_param_key) {
+        return (before_hash, None, None);
+    }
+    let mut proxy = None;
+    let mut h3 = None;
+    for kv in tail.split('&') {
+        let Some((key, val)) = kv.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        if key.eq_ignore_ascii_case("proxy") && !is_default && !val.is_empty() && proxy.is_none() {
+            proxy = Some(val.to_owned());
+        } else if key.eq_ignore_ascii_case("h3") && h3.is_none() {
+            h3 = normalize_h3_value(val).map(str::to_owned);
+        }
+    }
+    (&before_hash[..qidx], proxy, h3)
+}
+
+fn parse_encrypted_fragment(
+    frag: &str,
+    adapters: &BTreeSet<String>,
+    is_default: bool,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let mut proxy = None;
+    let mut h3 = None;
+    let mut sni = None;
+    for part in frag.split('&') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((key, val)) = part.split_once('=') {
+            let key = key.trim();
+            let val = val.trim();
+            if key.eq_ignore_ascii_case("h3") && h3.is_none() {
+                h3 = normalize_h3_value(val).map(str::to_owned);
+            } else if key.eq_ignore_ascii_case("proxy")
+                && !is_default
+                && !val.is_empty()
+                && proxy.is_none()
+            {
+                proxy = Some(val.to_owned());
+            } else if key.eq_ignore_ascii_case("sni") && !val.is_empty() && sni.is_none() {
+                sni = Some(val.to_owned());
+            }
+        } else if adapters.contains(part) {
+            if !is_default && proxy.is_none() {
+                proxy = Some(part.to_owned());
+            }
+        } else if part.contains('.')
+            && part.is_ascii()
+            && !part.bytes().any(|b| b.is_ascii_whitespace())
+            && sni.is_none()
+        {
+            sni = Some(part.to_owned());
+        }
+    }
+    (proxy, h3, sni)
+}
+
+fn normalize_h3_value(val: &str) -> Option<&'static str> {
+    if val.eq_ignore_ascii_case("true") {
+        Some("true")
+    } else if val.eq_ignore_ascii_case("false") {
+        Some("false")
+    } else if val.eq_ignore_ascii_case("prefer") {
+        Some("prefer")
+    } else {
+        None
+    }
+}
+
+fn nameserver_is_ip_literal(raw: &str) -> bool {
+    let without_frag = raw.trim().split('#').next().unwrap_or("");
+    let rest = ["https://", "tls://", "quic://", "udp://", "tcp://"]
+        .into_iter()
+        .find_map(|scheme| without_frag.strip_prefix(scheme))
+        .map_or_else(
+            || (!without_frag.contains("://")).then_some(without_frag),
+            |tail| tail.split(['/', '?']).next(),
+        )
+        .unwrap_or("")
+        .trim();
+    if rest.is_empty() {
+        return false;
+    }
+    if rest.parse::<IpAddr>().is_ok() || rest.parse::<SocketAddr>().is_ok() {
+        return true;
+    }
+    rest.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .is_some_and(|inner| inner.parse::<IpAddr>().is_ok())
+}
+
+fn percent_encode_proxy_name(name: &str) -> String {
+    let mut encoded = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+fn describe_build_error(error: &(impl std::fmt::Display + ?Sized)) -> &'static str {
+    let message = format!("{error:#}").to_ascii_lowercase();
+    if message.contains("escapes the provider directory") {
+        "配置中的 provider 路径超出应用私有目录，请检查配置"
+    } else if message.contains("failed to load geoip database")
+        || message.contains("failed to load geolite2-asn database")
+        || message.contains("failed to build geoip")
+        || message.contains("failed to build asn")
+        || message.contains("requires a loaded geosite db")
+        || message.contains("requires a loaded database")
+    {
+        "未能下载配置所需的地理规则库，请检查网络后重试"
+    } else if message.contains("cannot resolve") || message.contains("bootstrap") {
+        "内置代理 DNS 引导解析失败，请检查网络或配置中的 DNS 设置"
+    } else if message.contains("nameserver")
+        || message.contains("dns.")
+        || message.contains("fallback-filter")
+        || message.contains("default-nameserver")
+    {
+        "配置中的 DNS 设置无效或不受支持，请检查配置"
+    } else if message.contains("not compiled into this build")
+        || message.contains("unsupported proxy type")
+    {
+        "配置包含当前内置代理不支持的节点协议，请检查配置"
+    } else if message.contains("has no valid proxies or providers")
+        || message.contains("unsupported group type")
+    {
+        "配置中的代理组无效或没有可用节点，请检查配置"
+    } else {
+        "配置包含不支持的节点或规则，请检查配置"
+    }
+}
+
+fn redact_summary(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(160));
+    let mut chars = raw.chars().peekable();
+    let mut active_quote: Option<char> = None;
+    let mut token = String::new();
+    let flush_token = |token: &mut String, out: &mut String| {
+        if token.is_empty() {
+            return;
+        }
+        if has_ascii_prefix_ignore_case(token, "http://")
+            || has_ascii_prefix_ignore_case(token, "https://")
+        {
+            out.push_str("[url]");
+        } else {
+            let trimmed = token.trim_matches(|c: char| matches!(c, ',' | ';' | ')' | '('));
+            let is_ip = trimmed.parse::<IpAddr>().is_ok()
+                || trimmed.parse::<SocketAddr>().is_ok()
+                || trimmed
+                    .strip_prefix('[')
+                    .and_then(|s| s.split(']').next())
+                    .is_some_and(|inner| inner.parse::<IpAddr>().is_ok());
+            if is_ip {
+                out.push_str("[ip]");
+            } else {
+                out.push_str(token);
+            }
+        }
+        token.clear();
+    };
+    while let Some(c) = chars.next() {
+        if out.chars().count() >= 160 {
+            break;
+        }
+        if let Some(q) = active_quote {
+            if c == q {
+                active_quote = None;
+                out.push_str("[redacted]");
+            }
+            continue;
+        }
+        if matches!(c, '\'' | '"') {
+            flush_token(&mut token, &mut out);
+            active_quote = Some(c);
+        } else if c.is_whitespace() {
+            flush_token(&mut token, &mut out);
+            out.push(' ');
+        } else {
+            token.push(c);
+        }
+    }
+    if out.chars().count() < 160 {
+        flush_token(&mut token, &mut out);
+    }
+    out.chars().take(160).collect()
+}
+
+fn log_redacted_build_error(category: &str, error: &(impl std::fmt::Display + ?Sized)) {
+    let summary = redact_summary(&format!("{error:#}"));
+    tracing::warn!(category, summary = %summary, "builtin proxy config build failed");
 }

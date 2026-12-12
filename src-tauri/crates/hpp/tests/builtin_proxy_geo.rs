@@ -5,8 +5,11 @@ use serde_json::json;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
+static PROXY_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn uses_cached_geosite_to_select_the_route() {
+    let _serial = PROXY_TEST_SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     proxy::bind(dir.path());
     let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
@@ -55,4 +58,25 @@ async fn uses_cached_geosite_to_select_the_route() {
         assert_eq!(result["ok"], expected, "{host}: {result}");
     }
     server.abort();
+}
+
+#[tokio::test]
+async fn reports_missing_geoip_and_asn_databases_accurately() {
+    let _serial = PROXY_TEST_SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+
+    for (label, yaml) in [
+        ("GeoIP fixture", "mode: rule\nrules: ['GEOIP,CN,DIRECT', 'MATCH,REJECT']"),
+        ("ASN fixture", "mode: rule\nrules: ['IP-ASN,13335,DIRECT', 'MATCH,REJECT']"),
+    ] {
+        let missing = proxy::prepare(yaml.into(), label.into(), None)
+            .await
+            .unwrap_err();
+        assert!(missing.contains("地理规则库"), "{label}: {missing}");
+        assert!(
+            !missing.contains("不支持的节点或规则"),
+            "{label}: {missing}"
+        );
+    }
 }
