@@ -761,12 +761,12 @@ impl PluginManager {
         include_source: bool,
     ) -> Result<Value> {
         let plugin = self.get(id).await?;
-        let (info, logs, strict, origin_kind) = {
+        let (info, logs, strict, origin_kind, raw_endpoint) = {
             let p = plugin.lock().await;
             let info = self.info(&p);
             let logs = p.logs.lock().unwrap().snapshot();
             let origin_kind = p.entry.origin.as_ref().map(|o| o.kind.clone());
-            (info, logs, p.network.strict(), origin_kind)
+            (info, logs, p.network.strict(), origin_kind, p.entry.endpoint.clone())
         };
         let _ = strict;
         let raw_code = std::fs::read_to_string(self.root.join(id).join("plugin.js"))?;
@@ -801,6 +801,20 @@ impl PluginManager {
             .or(info.site_base_url.as_deref())
         {
             prompt.push_str(&format!("- 当前站点：{site}\n"));
+        }
+        if let Some(ep_url) = raw_endpoint["url"].as_str() {
+            let ep_id = raw_endpoint["id"].as_str().unwrap_or("");
+            let ep_label = raw_endpoint["label"].as_str().unwrap_or("");
+            prompt.push_str(&format!(
+                "- 已选线路（endpoint）：id=`{ep_id}`, label=`{ep_label}`, url={ep_url}\n"
+            ));
+        }
+        if let Some(ov) = &info.site_override {
+            let from = ov.from_origin.as_deref().unwrap_or("-");
+            prompt.push_str(&format!(
+                "- 站点覆写（siteOverride）：{from} -> {}\n",
+                ov.url
+            ));
         }
         prompt.push_str(&format!("- 代理模式：{:?}\n", info.proxy_mode));
         if !info.methods.is_empty() {
@@ -937,6 +951,13 @@ impl PluginManager {
         prompt.push_str("\",\n  \"siteUrl\": \"https://new-site.example\",\n  \"proxyMode\": \"default\",\n  \"imageRules\": [\n    {\n      \"hostPattern\": \"pic.example\",\n      \"rewriteHost\": \"https://plain.example\",\n      \"aesCbc\": { \"key\": \"<Base64>\", \"iv\": \"<Base64>\", \"padding\": \"pkcs7\" },\n      \"headers\": { \"Referer\": \"https://site.example/\" },\n      \"stripReferer\": false,\n      \"fallbackOriginal\": true\n    }\n  ]\n}\n```\n",
         );
         prompt.push_str("（上面字段按需保留；`key`/`iv` 需 Base64；`headers` 不含 Cookie/Authorization。）\n\n");
+        if raw_endpoint["id"].as_str().is_some()
+            || info.methods.iter().any(|method| method == "endpoints.list")
+        {
+            prompt.push_str(
+                "注意：宿主会按 `endpoint.id` 持久化用户当前选中的线路。若当前 `endpoint` 本身无效（例如指向仅返回 HTML 跳转页而非 API 的域名，导致接口 404 或非 JSON），仅调整 `endpoints.list()` 的数组顺序不会切换掉已选 `endpoint.id`；请使用方式 A 的 `siteUrl` 覆写，或在 `endpoints.list()` 中删除/修正该无效 `id`。\n\n",
+            );
+        }
         if source_kind == "kazumi" {
             prompt.push_str("### 方式 B：完整 Kazumi 规则 JSON（```json ... ```）或完整 JS 模块（保持 `meta.id` 不变）\n");
         } else {

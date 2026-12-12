@@ -242,12 +242,12 @@ function Application() {
       <div className="absolute inset-0" data-route-surface={app.tab==="home"&&!top||undefined} inert={app.tab!=="home"||!!top} hidden={app.tab!=="home"||!!top}>
         <ImmersiveHome active={app.tab==="home"&&!top} open={open} manage={manage} settings={app.openSettings}/>
       </div>
-      <div className="absolute inset-0" data-route-surface={app.tab!=="home"&&!top||undefined} inert={!!top} hidden={app.tab==="home"||smartSettingsOpen}>{app.tab!=="home"&&(!top||top.kind==="media"||smartSettingsOpen)&&(app.tab==="category"?<PluginCategory open={open} manage={manage} openContent={(kind,pluginId)=>app.push({kind,pluginId})}/>:app.tab==="search"?<PluginSearch open={open} manage={()=>manage()} active={!canvasPage}/>:<LibraryPage open={open} active={!top}
-        tvRemoteEnabled={remote.enabled} openTvRemote={()=>setRemoteOpen(true)}/>)}</div>
+      <div className="absolute inset-0" data-route-surface={app.tab!=="home"&&!top||undefined} inert={!!top} hidden={app.tab==="home"||smartSettingsOpen}>{app.tab!=="home"&&(!top||top.kind==="media"||smartSettingsOpen)&&(app.tab==="category"?<PluginCategory open={open} manage={manage} openContent={(kind,pluginId)=>app.push({kind,pluginId})}/>:app.tab==="search"?<PluginSearch open={open} manage={()=>manage()} active={!canvasPage}/>:<LibraryPage open={open} active={!top}/>)}</div>
       {app.stack.map((page,i)=><div key={page.key} data-route-surface={page===top||undefined} data-tv-scope={isTv&&page===top&&app.watching||undefined} data-tv-local={remoteAvailable&&(page.kind==="settings"||page.kind==="plugins")||undefined} inert={remoteAvailable&&page!==top} className={`absolute inset-0 ${page.kind==="media"?"":"bg-bg"} ${i===app.stack.length-1?"z-30":i===app.stack.length-2&&top?.kind==="media"&&!app.watching?"pointer-events-none":"invisible pointer-events-none"}`}>
         {page.kind==="plugins" ? <Plugins onBack={app.pop} focusId={page.focusId} importResultId={page.importResultId} remoteImport={page.remoteImport}/>
           : page.kind==="settings" ? <ApplicationSettings active={page === top} managePlugins={()=>manage()}
-            setDesktopTvMode={setDesktopTvMode} changingTvMode={changingTvMode}/>
+            setDesktopTvMode={setDesktopTvMode} changingTvMode={changingTvMode}
+            tvRemoteEnabled={remote.enabled} openTvRemote={()=>setRemoteOpen(true)}/>
           : page.kind==="cacheSettings" ? <CacheSettings onBack={app.pop}/>
           : page.kind==="openMedia" ? <OpenMedia active={page===top} onBack={app.pop}/>
           : page.kind==="downloads" ? <DownloadsPage active={page===top} onBack={app.pop}/>
@@ -257,7 +257,7 @@ function Application() {
           : <ContentRoute page={page} active={i===app.stack.length-1}/>}
       </div>)}
       {host.authPrompt&&<div className="hpp-global-auth" role="status"><span>{host.authPrompt.message}</span><Button size="sm" onClick={()=>manage(host.authPrompt?.id)}>前往插件登录</Button><Button size="sm" onClick={host.clearAuth}>关闭</Button></div>}
-      {pendingUpdates(host.updates).length>0&&!top&&<div className="hpp-global-updates" role="status"><span>{pendingUpdates(host.updates).length} 个插件有更新{host.updates.policy.autoInstall?"，将在播放结束后安装":""}</span><Button size="sm" onClick={()=>manage()}>查看插件更新</Button></div>}
+      {pendingUpdates(host.updates).length>0&&!top&&<div className="hpp-global-updates" role="status"><span>{pendingUpdates(host.updates).length} 个插件有更新{host.updates.policy.autoInstall?"，将在播放结束后安装":""}</span><Button size="sm" onClick={()=>{const pending=pendingUpdates(host.updates);manage(pending.length===1?pending[0].id:undefined);}}>查看插件更新</Button></div>}
       <PluginImportToast result={host.pluginImport.result} onView={app.openPluginImport}/>
     </main></div>
     {showMobileNav&&<MainNavigation mobile/>}

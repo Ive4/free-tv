@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, GlassNativeSelect } from "../components/ui";
+import LoadingStatus, { InlineLoading } from "../components/LoadingStatus";
 import { Checkbox } from "../components/liquid-glass/controls/Checkbox";
 import { useGlassPreferences } from "../components/liquidGlassSupport";
 import { registerBackHandler } from "../back";
@@ -127,17 +128,17 @@ export default function SourceSwitcher({ plugin, detail, previousEpisode, initia
       {!chosen ? <><p className="hpp-muted">确认其他来源后保留原来源的收藏和进度。</p>
         {!available.length && <p>没有其他可用数据源，请先导入并启用数据源。</p>}
         <div className="hpp-source-candidates">{candidates.map(hit => <button key={JSON.stringify([hit.pluginId, hit.item.id])} onClick={() => void choose(hit)}><strong>{hit.item.title}</strong><span>{available.find(p => p.meta.id === hit.pluginId)?.meta.name} · {[hit.item.year, hit.item.type].filter(Boolean).join(" · ")}</span><small>{!metadataCompatible(detail, hit.item) ? "年份或类型不同，请确认作品" : sourceScore(detail, hit.item) >= 1000 ? "标题一致" : "相似候选，请确认作品"}{linked.some(e => e.pluginId === hit.pluginId && e.mediaId === hit.item.id) ? " · 已关联" : ""}</small></button>)}</div>
-        {searchable.map(p => <section key={p.meta.id}><Notice error={errors[p.meta.id] || ""}/>{loading[p.meta.id] && <p>正在搜索 {p.meta.name}…</p>}{errors[p.meta.id] && <Button size="sm" onClick={() => void search(p, searchEpoch.current)}>重试换源搜索 · {p.meta.name}</Button>}{pages[p.meta.id]?.next && <Button size="sm" disabled={loading[p.meta.id]} onClick={() => void search(p, searchEpoch.current, pages[p.meta.id].next!)}>更多换源候选 · {p.meta.name}</Button>}</section>)}
+        {searchable.map(p => <section key={p.meta.id}><Notice error={errors[p.meta.id] || ""}/>{loading[p.meta.id] && <InlineLoading>{`正在搜索 ${p.meta.name}…`}</InlineLoading>}{errors[p.meta.id] && <Button size="sm" onClick={() => void search(p, searchEpoch.current)}>重试换源搜索 · {p.meta.name}</Button>}{pages[p.meta.id]?.next && <Button size="sm" loading={loading[p.meta.id]} onClick={() => void search(p, searchEpoch.current, pages[p.meta.id].next!)}>更多换源候选 · {p.meta.name}</Button>}</section>)}
         {!candidates.length && !Object.values(loading).some(Boolean) && <p>未找到候选，可重试其他来源或先在搜索页查找。</p>}</>
         : <><Button size="sm" disabled={busy} onClick={() => { targetEpoch.current++; setChosen(null); setTarget(null); setError(""); }}>返回候选来源</Button>
           <h3>{available.find(p => p.meta.id === chosen.pluginId)?.meta.name} · {target?.title || chosen.item.title}</h3>
-          {busy && !target && <p>正在读取候选详情…</p>}
+          {busy && !target && <LoadingStatus>正在读取候选详情…</LoadingStatus>}
           {!target && !busy && <Button size="sm" onClick={() => void choose(chosen)}>重试候选详情</Button>}
           {target && <><p className="hpp-muted">{matchedSourceEpisode(previousEpisode, target) ? "已按明确季集编号定位候选，请确认。" : "无法唯一对齐季集编号，请选择分集；也可先打开新来源详情。"}</p>
             <label className="hpp-source-episode">新来源分集<GlassNativeSelect aria-label="新来源分集" disabled={busy} value={episodeKey} onChange={e => setEpisodeKey(e.target.value)}><option value="">先打开详情，不自动播放</option>{sourceEpisodes(target).map(({ playlistId, episode }) => <option key={JSON.stringify([playlistId, episode.id])} value={JSON.stringify([playlistId, episode.id])} disabled={episode.locked}>{target.playlists.find(p => p.id === playlistId)?.label || playlistId} · {episode.season === undefined ? "" : `第 ${episode.season} 季 · `}{episode.label || episode.title || `第 ${episode.index} 集`}{episode.locked ? " · 不可播放" : ""}</option>)}</GlassNativeSelect></label>
-            {available.find(p => p.meta.id === chosen.pluginId)?.methods.includes("media.listEpisodes") && target.playlists.filter(p => p.next).map(p => <Button size="sm" key={p.id} disabled={busy} onClick={() => void more(p.id, p.next!)}>加载候选分集 · {p.label || p.id}</Button>)}
+            {available.find(p => p.meta.id === chosen.pluginId)?.methods.includes("media.listEpisodes") && target.playlists.filter(p => p.next).map(p => <Button size="sm" key={p.id} loading={busy} onClick={() => void more(p.id, p.next!)}>加载候选分集 · {p.label || p.id}</Button>)}
             {selected && (saved ? <p role="status">优先使用新来源进度 · {Math.floor(saved.positionSec)} 秒</p> : progressReady && <Checkbox size="sm" theme={theme} className="hpp-check" ariaLabel={`沿用原来源播放位置（当前约 ${Math.floor(getPosition())} 秒，不同剪辑可能不一致）`} label={`沿用原来源播放位置（当前约 ${Math.floor(getPosition())} 秒，不同剪辑可能不一致）`} checked={usePosition} onChange={setUsePosition}/>)}
-            <Button variant="primary" size="sm" disabled={busy || (!!selected && !progressReady)} onClick={() => void confirm()}>确认换源{selected ? "并播放" : "并打开详情"}</Button>
+            <Button variant="primary" size="sm" loading={busy || (!!selected && !progressReady)} onClick={() => void confirm()}>确认换源{selected ? "并播放" : "并打开详情"}</Button>
           </>}
         </>}
     </div></div>

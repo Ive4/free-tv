@@ -5,9 +5,6 @@
   padding-top: calc(var(--sat, 0px) + 8px);
 }
 .discovery-page.hpp-category-page :is(.category-page-body, .refined-category-results) > .hpp-scroll > .hpp-content { padding-top: 8px; }
-.discovery-page.hpp-category-page .category-source-picker :where(.category-source-prev:not([data-glass-host]), .category-source-next:not([data-glass-host]), .category-source-expand:not([data-glass-host])) {
-  background: var(--hg-quiet-button-glass);
-}
 .discovery-page.hpp-category-page .category-source-switcher .category-source-prev,
 .discovery-page.hpp-category-page .category-source-switcher .category-source-next {
   border-color: transparent;

@@ -34,7 +34,7 @@ const drafts = new Map<string, string>();
 const pairMessages = {
   idle: "",
   denied: "电视拒绝了本次配对，可以重新申请。",
-  blocked: "电视已永久拒绝这次安装。请在电视的「我的 → 手机遥控」中解除拒绝。",
+  blocked: "电视已永久拒绝这次安装。请在电视的「设置 → 网络 → 手机遥控」中解除拒绝。",
   expired: "配对申请已失效，请重新申请。",
 };
 
@@ -238,7 +238,7 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
                   </div>
                 </form> : forgetting?.id === tv.id ? <div className="hg-my-tvs-confirm">
                   <h3>忘记 {name}？</h3>
-                  <p>{onlyLocal ? "将从手机移除。电视上的授权可在电视的「我的 → 手机遥控」中清理。" : "将从手机移除设备，并撤销电视授权。"}</p>
+                  <p>{onlyLocal ? "将从手机移除。电视上的授权可在电视的「设置 → 网络 → 手机遥控」中清理。" : "将从手机移除设备，并撤销电视授权。"}</p>
                   <div className="hg-my-tvs-actions">
                     <Button size="sm" className="danger" disabled={busy} onClick={() => void forget()}>{onlyLocal ? "只从手机移除" : "忘记并撤销"}</Button>
                     <Button size="sm" disabled={busy} onClick={() => setForgetting(undefined)}>取消</Button>
@@ -254,7 +254,7 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
       </section>}
       <section className="hg-my-tvs-add" aria-labelledby={pageId + "-add"}>
         <h2 id={pageId + "-add"}>添加电视</h2>
-        {devices?.saved.length === 0 && !waiting && <p>在电视上打开「我的 → 手机遥控」，扫描二维码完成配对。</p>}
+        {devices?.saved.length === 0 && !waiting && <p>在电视上打开「设置 → 网络 → 手机遥控」，扫描二维码完成配对。</p>}
         <div className="hg-my-tvs-add-actions">
           <Button size="sm" variant={hasSaved ? "secondary" : "primary"} disabled={busy || !!waiting} onClick={() => void operate(async () => {
             const scan = await command<{ link?: string }>({ kind: "scanCamera" });

@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button, GlassNativeSelect } from "../components/ui";
+import { InlineLoading, LoadingSpinner } from "../components/LoadingStatus";
 import { GlassInput } from "../components/liquid-glass/glass-input";
 import { onPluginAuthFailure, openPluginLink, pluginCommand, pluginError, releaseMedia, type InstalledPlugin } from "./client";
 import type { AuthMethod, AuthResult, Form, ImageRef, PluginFailure, UserProfile } from "./protocol";
@@ -38,7 +39,8 @@ export default function PluginForms({ plugin }: { plugin: InstalledPlugin }) {
   const [profile, setProfile] = useState<UserProfile | null>(null), [target, setTarget] = useState<Target | null>(null);
   const [values, setValues] = useState<Record<string, string>>({}), [error, setError] = useState("");
   const [accountError, setAccountError] = useState(""), [actionsError, setActionsError] = useState("");
-  const [notice, setNotice] = useState(""), [busy, setBusy] = useState(false), [loading, setLoading] = useState(false), [refresh, setRefresh] = useState(0);
+  const [notice, setNotice] = useState(""), [pendingAction, setPendingAction] = useState<string | null>(null), [loading, setLoading] = useState(false), [refresh, setRefresh] = useState(0);
+  const busy = pendingAction !== null;
   const hasAuth = plugin.methods.includes("auth.getMethods"), hasUi = plugin.methods.includes("ui.getActions");
   const ready = plugin.enabled && (plugin.status === "ready" || plugin.status === "unloaded");
   const imageRefs = useMemo(() => [
@@ -56,7 +58,7 @@ export default function PluginForms({ plugin }: { plugin: InstalledPlugin }) {
   useEffect(() => {
     const n = ++generation.current;
     setTarget(null); setValues({}); setProfile(null); setMethods({ methods: [] }); setActions([]);
-    setAccountError(""); setActionsError(""); setError(""); setNotice(""); setBusy(false);
+    setAccountError(""); setActionsError(""); setError(""); setNotice(""); setPendingAction(null);
     if (!ready || (!hasAuth && !hasUi)) return;
     setLoading(true);
     const epoch = authEpoch.current;
@@ -70,9 +72,9 @@ export default function PluginForms({ plugin }: { plugin: InstalledPlugin }) {
     return () => { generation.current++; };
   }, [plugin, hasAuth, hasUi, ready, request, refresh]);
 
-  const submit = async (chosen: Target, submitted: Record<string, string>) => {
+  const submit = async (chosen: Target, submitted: Record<string, string>, key = "submit") => {
     const n = generation.current;
-    setBusy(true); setError(""); setNotice("");
+    setPendingAction(key); setError(""); setNotice("");
     try {
       const result = await request<AuthResult | ActionResult>("form.submit", { id: plugin.meta.id, target: { kind: chosen.kind, id: chosen.id }, values: submitted });
       if (n !== generation.current) return;
@@ -86,14 +88,14 @@ export default function PluginForms({ plugin }: { plugin: InstalledPlugin }) {
     } catch (e) {
       if (n !== generation.current || (e as PluginFailure)?.code === "CANCELLED") return;
       setError(pluginError(e));
-    } finally { if (n === generation.current) setBusy(false); }
+    } finally { if (n === generation.current) setPendingAction(null); }
   };
   const choose = (chosen: Target) => {
     setTarget(chosen); setValues(initialValues(chosen.form)); setError(""); setNotice("");
-    if (!chosen.form) void submit(chosen, {});
+    if (!chosen.form) void submit(chosen, {}, `${chosen.kind}:${chosen.id}`);
   };
   const logout = async () => {
-    const n = generation.current; setBusy(true); setAccountError(""); setNotice(""); closeForm();
+    const n = generation.current; setPendingAction("logout"); setAccountError(""); setNotice(""); closeForm();
     try {
       await request("call", { id: plugin.meta.id, method: "auth.logout", args: {} });
       if (n === generation.current) { setProfile(null); setNotice("已退出登录"); }
@@ -106,7 +108,7 @@ export default function PluginForms({ plugin }: { plugin: InstalledPlugin }) {
         const user = await request<UserProfile | null>("call", { id: plugin.meta.id, method: "auth.getProfile", args: {} });
         if (n === generation.current) setProfile(user);
       } catch { if (n === generation.current) setProfile(null); }
-    } finally { if (n === generation.current) setBusy(false); }
+    } finally { if (n === generation.current) setPendingAction(null); }
   };
   if (!ready || (!hasAuth && !hasUi)) return null;
   const missingRequired = target?.form?.fields.some(f => f.required && !values[f.key]);
@@ -114,11 +116,11 @@ export default function PluginForms({ plugin }: { plugin: InstalledPlugin }) {
   return <section className="hpp-forms" aria-label="插件账号与操作">
     {hasAuth && <div className="hpp-account"><h3>插件账号</h3>
       {accountError && <p role="alert" className="hpp-error">{accountError}</p>}
-      {profile ? <div className="hpp-profile">{images[0] && profile.avatar && <img src={images[0]} alt="账号头像" />}<div><strong>{profile.name}</strong>{profile.description && <p>{profile.description}</p>}{profile.stats && <p>{Object.entries(profile.stats).map(([label, count]) => `${label} ${count}`).join(" · ")}</p>}</div><Button size="sm" disabled={busy || loading} onClick={() => void logout()}>退出登录</Button></div> : <div className="hpp-form-actions">{methods.methods.map(m => <Button size="sm" disabled={busy || loading} key={m.id} onClick={() => choose({ ...m, kind: "auth" })}>{m.label}</Button>)}{!loading && !methods.methods.length && <p className="hpp-muted">暂无可用登录方式</p>}</div>}
+      {profile ? <div className="hpp-profile">{images[0] && profile.avatar && <img src={images[0]} alt="账号头像" />}<div><strong>{profile.name}</strong>{profile.description && <p>{profile.description}</p>}{profile.stats && <p>{Object.entries(profile.stats).map(([label, count]) => `${label} ${count}`).join(" · ")}</p>}</div><Button size="sm" loading={pendingAction === "logout"} disabled={busy || loading} onClick={() => void logout()}>退出登录</Button></div> : <div className="hpp-form-actions">{methods.methods.map(m => <Button size="sm" loading={pendingAction === `auth:${m.id}`} disabled={busy || loading} key={m.id} onClick={() => choose({ ...m, kind: "auth" })}>{m.label}</Button>)}{!loading && !methods.methods.length && <p className="hpp-muted">暂无可用登录方式</p>}</div>}
       {methods.registerUrl && <Button size="sm" className="hpp-register" onClick={() => void openPluginLink(methods.registerUrl!).catch(e => setAccountError(pluginError(e)))}>注册账号</Button>}
     </div>}
-    {hasUi && <div className="hpp-actions"><h3>插件操作</h3>{actionsError && <p role="alert" className="hpp-error">{actionsError}</p>}<div className="hpp-action-list">{actions.map(a => <button key={a.id} aria-label={a.label} disabled={busy || loading} onClick={() => choose({ ...a, kind: "ui" })}><span>{a.label}{a.description && <small>{a.description}</small>}</span><IChevR size={16}/></button>)}</div></div>}
-    {loading && <p role="status" className="hpp-muted">正在读取账号与操作…</p>}
+    {hasUi && <div className="hpp-actions"><h3>插件操作</h3>{actionsError && <p role="alert" className="hpp-error">{actionsError}</p>}<div className="hpp-action-list">{actions.map(a => <button key={a.id} aria-label={a.label} aria-busy={pendingAction === `ui:${a.id}` || undefined} disabled={busy || loading} onClick={() => choose({ ...a, kind: "ui" })}><span>{a.label}{a.description && <small>{a.description}</small>}</span>{pendingAction === `ui:${a.id}` ? <LoadingSpinner size={15}/> : <IChevR size={16}/>}</button>)}</div></div>}
+    {loading && <InlineLoading>正在读取账号与操作…</InlineLoading>}
     {(accountError || actionsError) && <Button size="sm" disabled={loading || busy} onClick={() => setRefresh(n => n + 1)}>重新读取账号与操作</Button>}
     {target && <form className="hpp-form" aria-label={target.form?.title || target.label} data-tv-fill-private={target.kind === "auth" || undefined} onSubmit={e => { e.preventDefault(); if (!busy && !missingRequired) void submit(target, values); }}>
       <h3>{target.form?.title || target.label}</h3>{target.form?.description && <p className="hpp-muted">{target.form.description}</p>}
@@ -132,7 +134,7 @@ export default function PluginForms({ plugin }: { plugin: InstalledPlugin }) {
         </div>;
       })}
       {error && <p role="alert" className="hpp-error">{error}</p>}
-      <div className="hpp-form-actions">{target.form && <Button variant="primary" size="sm" type="submit" disabled={busy || missingRequired}>{busy ? "正在提交…" : target.form.submitLabel || "提交"}</Button>}<Button size="sm" disabled={busy} onClick={closeForm}>取消</Button></div>
+      <div className="hpp-form-actions">{target.form && <Button variant="primary" size="sm" type="submit" loading={pendingAction === "submit"} disabled={busy || missingRequired}>{pendingAction === "submit" ? "正在提交…" : target.form.submitLabel || "提交"}</Button>}<Button size="sm" disabled={busy} onClick={closeForm}>取消</Button></div>
     </form>}
     {notice && <p role="status" className="hpp-form-notice">{notice}</p>}
   </section>;

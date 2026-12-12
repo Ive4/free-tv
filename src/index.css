@@ -258,6 +258,13 @@ html.theme-light .elev-3 { box-shadow: 0 6px 20px rgba(0,0,0,.09); }
 @keyframes kf-kenburns { 0%{transform:scale(1.02) translateY(0)} 50%{transform:scale(1.12) translateY(-2%)} 100%{transform:scale(1.02) translateY(0)} }
 .a-kenburns { animation: kf-kenburns 18s ease-in-out infinite; }
 .spinner { border: 3px solid rgba(255,255,255,.18); border-top-color: var(--p-primary); border-radius: 999px; animation: kf-spin .8s linear infinite; }
+.hg-spinner { display: inline-block; flex: none; animation: kf-spin .75s linear infinite; }
+.hg-inline-loading { display: inline-flex; align-items: center; gap: 8px; color: var(--p-mut); font-size: 13px; line-height: 1.5; }
+.hg-inline-loading > .hg-spinner { color: var(--p-primary); }
+.hg-button[aria-busy="true"] { cursor: progress; }
+@media (prefers-reduced-motion: reduce) {
+  .hg-spinner { animation: none; opacity: .75; }
+}
 
 /* ——— 进度滑杆 ——— */
 input[type="range"].hg-range { -webkit-appearance: none; appearance: none; height: 20px; background: transparent; cursor: pointer; }

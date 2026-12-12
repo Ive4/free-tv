@@ -502,6 +502,16 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   const settingsTab = nav.getByRole("button",{name:"设置",exact:true});
   await settingsTab.click();
   await settingsTab.click();
+  const mobileNavSize = mobile.getByRole("combobox", { name: "底部菜单大小", exact: true });
+  assert.equal(await mobileNavSize.inputValue(), "medium");
+  const mobileMedium = await settingsTab.boundingBox();
+  await mobileNavSize.selectOption("small");
+  const mobileSmall = await settingsTab.boundingBox();
+  assert(mobileSmall.height < mobileMedium.height && mobileSmall.width < mobileMedium.width);
+  await mobileNavSize.selectOption("large");
+  const mobileLarge = await settingsTab.boundingBox();
+  assert(mobileLarge.height > mobileMedium.height && mobileLarge.width > mobileMedium.width);
+  await mobileNavSize.selectOption("medium");
   await mobile.screenshot({animations:"disabled",path:join(output,"restored-mobile-settings.png")});
   assert.equal(await settingsTab.getAttribute("aria-current"),"page");
   await mobile.setViewportSize({width:320,height:680});assert(await mobile.locator(".legacy-settings").evaluate(e=>e.scrollWidth<=innerWidth));

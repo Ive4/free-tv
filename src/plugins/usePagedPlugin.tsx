@@ -65,5 +65,5 @@ export function PageLoadMore({ next, busy, error, more, label = "加载更多", 
     observer.observe(node); return () => observer.disconnect();
   }, [next, busy, error, auto]);
   const hasNext = next != null;
-  return <><div ref={sentinel} className="hpp-page-sentinel" aria-hidden="true"/><Button size="sm" className="hpp-more" disabled={busy || !hasNext} onClick={more}>{busy ? "正在加载…" : hasNext ? label : "没有更多内容"}</Button></>;
+  return <><div ref={sentinel} className="hpp-page-sentinel" aria-hidden="true"/><Button size="sm" className="hpp-more" loading={busy} disabled={!hasNext} onClick={more}>{busy ? "正在加载…" : hasNext ? label : "没有更多内容"}</Button></>;
 }

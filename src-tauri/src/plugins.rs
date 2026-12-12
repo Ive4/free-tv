@@ -2,6 +2,8 @@
 use hghub_hpp::{manager::ImportKind, PluginManager, Result};
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_fs::FsExt;
 
@@ -122,6 +124,12 @@ impl PluginHost {
                 let manager = PluginManager::with_cache_dir(
                     self.dir.clone(), self.cache_dir.clone(), None,
                 )?.with_document_reader(Arc::new(PickedDocuments(app.clone())));
+                let manager = match app.path().app_data_dir() {
+                    Ok(log_dir) => manager.with_debug_logger(Arc::new(move |message| {
+                        let _ = crate::logging::append_debug(&log_dir, message);
+                    })),
+                    Err(_) => manager,
+                };
                 #[cfg(target_os = "windows")]
                 let manager = match crate::windows_login::WindowsLogin::detect() {
                     Some(provider) => manager.with_web_login(Arc::new(provider)),
@@ -143,11 +151,70 @@ impl PluginHost {
     }
 }
 
+const SLOW_IPC_LOG_DELAY: Duration = Duration::from_secs(8);
+
+fn ipc_context(action: &str, params: &Value) -> String {
+    let mut parts = vec![format!("action={action}")];
+    if let Some(id) = params.get("id").and_then(Value::as_str) {
+        parts.push(format!("plugin={id}"));
+    }
+    if let Some(method) = params.get("method").and_then(Value::as_str) {
+        parts.push(format!("method={method}"));
+    }
+    parts.join(" ")
+}
+
+fn log_ipc(app: &tauri::AppHandle, message: &str) {
+    if let Ok(dir) = app.path().app_data_dir() {
+        let _ = crate::logging::append_debug(&dir, message);
+    }
+}
+
 #[tauri::command]
 pub async fn hpp_manage(
     app: tauri::AppHandle,
     host: tauri::State<'_, PluginHost>,
     action: String,
+    params: Value,
+) -> Result<Value> {
+    let started = Instant::now();
+    let context = ipc_context(&action, &params);
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    let watchdog_app = app.clone();
+    let watchdog_context = context.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::select! {
+            _ = done_rx => {}
+            _ = tokio::time::sleep(SLOW_IPC_LOG_DELAY) => {
+                log_ipc(
+                    &watchdog_app,
+                    &format!("[ipc:slow] {watchdog_context} elapsed_ms={} (still pending)", SLOW_IPC_LOG_DELAY.as_millis()),
+                );
+            }
+        }
+    });
+
+    let result = hpp_manage_inner(&app, &host, &action, params).await;
+    let _ = done_tx.send(());
+    let elapsed_ms = started.elapsed().as_millis();
+    if elapsed_ms >= SLOW_IPC_LOG_DELAY.as_millis() {
+        let outcome = match &result {
+            Ok(_) => "ok".to_owned(),
+            Err(error) => format!("err={}", error.code),
+        };
+        log_ipc(&app, &format!("[ipc:done] {context} elapsed_ms={elapsed_ms} {outcome}"));
+    } else if let Err(error) = &result {
+        if matches!(error.code.as_str(), "TIMEOUT" | "INTERNAL") {
+            log_ipc(&app, &format!("[ipc:error] {context} elapsed_ms={elapsed_ms} code={}", error.code));
+        }
+    }
+    result
+}
+
+async fn hpp_manage_inner(
+    app: &tauri::AppHandle,
+    host: &tauri::State<'_, PluginHost>,
+    action: &str,
     params: Value,
 ) -> Result<Value> {
     if action == "sync.connection" {
@@ -156,6 +223,7 @@ pub async fn hpp_manage(
             .map_err(|_| hghub_hpp::PluginError::internal("无法读取已保存的 WebDAV 连接"))?;
     }
     if action == "library.sync.config" || action == "library.sync.enable" {
+        let action = action.to_owned();
         return tauri::async_runtime::spawn_blocking(move || {
             if action == "library.sync.config" {
                 crate::webdav_credentials::library_config()
@@ -164,19 +232,19 @@ pub async fn hpp_manage(
             }
         }).await.map_err(|_| hghub_hpp::PluginError::internal("无法读取片库同步设置"))?;
     }
-    let manager = host.manager(&app).await?;
+    let manager = host.manager(app).await?;
     if action == "library.sync.run" {
         let automatic = params["automatic"] == true;
         let configured = tauri::async_runtime::spawn_blocking(move || {
             crate::webdav_credentials::library_sync_params(automatic)
         }).await.map_err(|_| hghub_hpp::PluginError::internal("无法读取片库同步凭据"))??;
         return match configured {
-            Some(params) => Box::pin(hghub_hpp::ipc::dispatch(manager, action, params)).await,
+            Some(params) => Box::pin(hghub_hpp::ipc::dispatch(manager, action.to_owned(), params)).await,
             None => Ok(Value::Null),
         };
     }
     if action == "sync.test" {
-        Box::pin(hghub_hpp::ipc::dispatch(manager, action, params.clone())).await?;
+        Box::pin(hghub_hpp::ipc::dispatch(manager, action.to_owned(), params.clone())).await?;
         let saved = tauri::async_runtime::spawn_blocking(move || {
             crate::webdav_credentials::save(params).is_ok()
         })
@@ -184,7 +252,7 @@ pub async fn hpp_manage(
         .unwrap_or(false);
         return Ok(serde_json::json!({ "saved": saved }));
     }
-    Box::pin(hghub_hpp::ipc::dispatch(manager, action, params)).await
+    Box::pin(hghub_hpp::ipc::dispatch(manager, action.to_owned(), params)).await
 }
 
 #[tauri::command]

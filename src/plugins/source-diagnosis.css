@@ -226,10 +226,23 @@
 }
 
 .source-diagnosis-logs summary {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  margin: -4px -6px;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
   cursor: pointer;
   font-size: 12px;
   color: var(--p-mut);
   user-select: none;
+}
+
+.source-diagnosis-logs summary:hover,
+.source-diagnosis-logs summary:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .source-diagnosis-logs summary:focus {
+  background: var(--p-hover);
+  color: var(--p-on);
 }
 
 .source-diagnosis-dialog .hpp-logs {
@@ -248,6 +261,36 @@
 .source-diagnosis-logs .hpp-muted {
   margin: 8px 0 0;
   font-size: 12px;
+}
+
+.source-diagnosis-backfill {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-lg);
+  background: var(--p-s2);
+}
+
+.source-diagnosis-backfill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.source-diagnosis-backfill-head strong {
+  font-size: 13px;
+}
+
+.source-diagnosis-backfill-form {
+  display: grid;
+  gap: 8px;
+}
+
+.source-diagnosis-backfill-form .plugin-repair-textarea,
+.source-diagnosis-backfill-form .plugin-repair-preview {
+  background: var(--p-s1);
 }
 
 .source-diagnosis-dialog .hpp-error {
@@ -290,6 +333,11 @@
   color: var(--p-danger);
 }
 
+:is(.plat-android, .plat-ios) .source-diagnosis-dialog :is(button:not([data-glass-drop]):not([role="switch"]), select),
+:is(.plat-android, .plat-ios) .source-diagnosis-logs summary {
+  min-height: 44px;
+}
+
 @media (max-width: 599px), (pointer: coarse) {
   .source-diagnosis-dialog {
     width: calc(100vw - 20px);
@@ -300,7 +348,8 @@
   .source-diagnosis-footer {
     padding-inline: 14px;
   }
-  .source-diagnosis-dialog :is(button:not([data-glass-drop]):not([role="switch"]), select) {
+  .source-diagnosis-dialog :is(button:not([data-glass-drop]):not([role="switch"]), select),
+  .source-diagnosis-logs summary {
     min-height: 44px;
   }
 }

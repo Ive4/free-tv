@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "../components/ui";
+import { InlineLoading } from "../components/LoadingStatus";
 import { pluginCommand, pluginError, type PlaybackDiagnosis } from "./client";
 
 const stages = { plugin: "插件", resolve: "解析", media: "媒体读取", player: "播放器" };
@@ -45,7 +46,7 @@ export function PlaybackDiagnosisView({ diagnosis, requestId, session }: {
         <strong>{stages[step.stage]} · {statuses[step.status]}</strong>
         {step.status !== "notRun" && <span>{step.message}</span>}
       </li>)}
-    </ul><Button size="sm" disabled={saving} onClick={() => void save()}>导出诊断</Button>
-    {feedback && <p role="status">{feedback}</p>}</> : <p role="status">{lookup === undefined ? "正在读取诊断…" : "暂无本次诊断记录"}</p>)}
+    </ul><Button size="sm" loading={saving} onClick={() => void save()}>导出诊断</Button>
+    {feedback && <p role="status">{feedback}</p>}</> : lookup === undefined ? <InlineLoading>正在读取诊断…</InlineLoading> : <p role="status">暂无本次诊断记录</p>)}
   </div>;
 }

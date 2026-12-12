@@ -33,6 +33,8 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();
   const sourceRegion = page.getByRole("region", { name: "分类片源", exact: true });
   const currentSource = sourceRegion.locator(".category-source-current");
+  assert.equal(await page.locator(".refined-category-sidebar").getByRole("heading").count(), 0, "Sidebar omits redundant category headings");
+  assert.equal(await sourceRegion.getByRole("button", { name: "展开全部片源", exact: true }).count(), 0, "Sidebar omits redundant expand button");
   assert.equal(await sourceRegion.locator(".category-source-name").innerText(), names[0]);
   assert.equal(await sourceRegion.getByRole("button", { name: names[1], exact: true }).count(), 0, "Only the active source is displayed inline");
   const prevSource = sourceRegion.getByRole("button", { name: "上一个片源", exact: true });

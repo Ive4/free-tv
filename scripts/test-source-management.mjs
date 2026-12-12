@@ -154,7 +154,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await page.getByRole("button", { name: "返回", exact: true }).click();
   await selectCategorySource(page, "虚构好片库");
   const initialViewport = page.viewportSize();
-  await page.getByRole("button", { name: "展开全部片源", exact: true }).click();
+  await page.locator(".category-source-current").click();
   const overview = page.getByRole("dialog", { name: "全部片源", exact: true });
   const tile = overview.getByRole("button", { name: "虚构好片库", exact: true });
   for (const size of [initialViewport, { width: 1920, height: 1080 }, { width: 390, height: 844 }]) {
@@ -182,7 +182,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await overview.waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "展开全部片源", exact: true }).click();
+  await page.locator(".category-source-current").click();
   assert.equal(await overview.getByRole("button", { name: /虚构旧片库/ }).count(), 0);
   await overview.getByRole("button", { name: "虚构盒子片库", exact: true }).click();
   await overview.waitFor({ state: "hidden" });
@@ -231,7 +231,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await page.locator(".refined-search-sources").getByText("虚构旧片库", { exact: true }).waitFor({ state: "hidden" });
   await main.getByRole("button", { name: "分类", exact: true }).click();
   await page.locator(".category-source-name").getByText("虚构旧片库", { exact: true }).waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "展开全部片源", exact: true }).click();
+  await page.locator(".category-source-current").click();
   await overview.getByRole("button", { name: "虚构盒子片库", exact: true }).waitFor();
   assert.equal(await overview.getByRole("button", { name: "虚构旧片库", exact: true }).count(), 0);
   await page.keyboard.press("Escape");
@@ -375,6 +375,36 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await sourceDiagnosisDialog.locator('.source-check-label[data-state="unavailable"]', { hasText: "无效" }).waitFor();
   assert.equal((await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-cat-error").proxyMode, "direct");
 
+  const backfillButton = sourceDiagnosisDialog.getByRole("button", { name: "回填修复", exact: true });
+  await backfillButton.click();
+  const backfillInput = sourceDiagnosisDialog.getByRole("textbox", { name: "AI 修复方案或源码", exact: true });
+  await backfillInput.fill(JSON.stringify({
+    kind: "code-patch",
+    pluginId: "fixture.health-cat-error",
+    replacements: [
+      { find: 'version:"1.0.0"', replace: 'version:"1.0.1"' },
+      {
+        find: 'getCategories(){throw new hg.PluginError("UPSTREAM_CHANGED","分类接口异常");}',
+        replace: 'getCategories(){return [{id:"1",label:"电影"},{id:"2",label:"剧集"}]}',
+      },
+    ],
+  }));
+  await sourceDiagnosisDialog.getByRole("button", { name: "解析预览", exact: true }).click();
+  await sourceDiagnosisDialog.getByText("源码补丁 · v1.0.1", { exact: true }).waitFor();
+  await sourceDiagnosisDialog.getByRole("button", { name: "应用修复", exact: true }).click();
+  await sourceDiagnosisDialog.locator(".source-diagnosis-notice").filter({ hasText: "已应用源码补丁" }).waitFor();
+  await sourceDiagnosisDialog.locator('.source-check-label[data-state="available"]', { hasText: /可用/ }).waitFor();
+  let repairedPlugin = (await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-cat-error");
+  assert.equal(repairedPlugin.meta.version, "1.0.1");
+  assert.equal(repairedPlugin.canRestore, true);
+
+  await backfillButton.click();
+  await sourceDiagnosisDialog.getByRole("button", { name: "恢复上一版本", exact: true }).click();
+  await sourceDiagnosisDialog.getByText("已恢复上一可用版本", { exact: true }).waitFor();
+  await sourceDiagnosisDialog.locator('.source-check-label[data-state="unavailable"]', { hasText: "无效" }).waitFor();
+  repairedPlugin = (await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-cat-error");
+  assert.equal(repairedPlugin.meta.version, "1.0.0");
+
   await sourceDiagnosisDialog.getByRole("button", { name: "插件详情", exact: true }).click();
   await sourceDiagnosisDialog.waitFor({ state: "hidden" });
   await pluginDetail.getByRole("heading", { name: /^分类报错源/ }).waitFor();
@@ -421,5 +451,54 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await stateFilter.selectOption("invalid");
   await page.getByRole("button", { name: "查看 分类报错源 的设置与日志", exact: true }).waitFor();
   await page.getByRole("button", { name: "查看 空内容分类源 的设置与日志", exact: true }).waitFor();
+  await stateFilter.selectOption("all");
+
+  const makeGoodVersion = version => makePlugin("good", "虚构好片库", good).replace('"1.0.0"', JSON.stringify(version));
+  const makeGroupVersion = version => JSON.stringify({
+    name: "虚构 FreeTV 合集",
+    plugins: [
+      { id: "fixture.health-good", name: "虚构好片库", version, url: "./good.js" },
+      { id: "fixture.health-gone", name: "虚构旧片库", version: "1.0.0", url: "./gone.js" },
+    ],
+  });
+  distributionFiles.set("/distribution/group.json", makeGroupVersion("1.0.0"));
+  distributionFiles.set("/distribution/good.js", makeGoodVersion("1.0.0"));
+  const updatePreview = await host("distribution.preview", { kind: "hpp", locations: [base + "/distribution/group.json"] });
+  const updateApplied = await host("distribution.apply", {
+    token: updatePreview.token,
+    selected: updatePreview.items.filter(item => !item.error).map(item => item.key),
+  });
+  assert(updateApplied.items.every(item => item.plugin), JSON.stringify(updateApplied));
+  await page.reload();
+  await openPluginCenter(page);
+
+  distributionFiles.set("/distribution/group.json", makeGroupVersion("1.1.0"));
+  distributionFiles.set("/distribution/good.js", makeGoodVersion("1.1.0"));
+  await groupButton.click();
+  await groupDetail.getByRole("button", { name: /^虚构好片库/ }).click();
+  await pluginDetail.getByRole("button", { name: "检查更新", exact: true }).click();
+  await pluginDetail.getByText("发现新版本 v1.1.0", { exact: true }).waitFor();
+  await pluginDetail.getByRole("button", { name: "安装更新 v1.1.0", exact: true }).click();
+  await pluginDetail.getByText("已更新到最新版本", { exact: true }).waitFor();
+  assert.equal((await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-good").meta.version, "1.1.0");
+
+  distributionFiles.set("/distribution/group.json", makeGroupVersion("1.2.0"));
+  distributionFiles.set("/distribution/good.js", makeGoodVersion("1.2.0"));
+  await groupButton.click();
+  await groupDetail.getByRole("button", { name: "检查此组更新", exact: true }).click();
+  await groupDetail.getByText("发现 1 个插件有更新", { exact: true }).waitFor();
+  await groupDetail.getByRole("button", { name: "更新此组（1）", exact: true }).click();
+  await groupDetail.getByText("已更新到最新版本", { exact: true }).waitFor();
+  assert.equal((await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-good").meta.version, "1.2.0");
+
+  distributionFiles.set("/distribution/group.json", makeGroupVersion("1.3.0"));
+  distributionFiles.set("/distribution/good.js", makeGoodVersion("1.3.0"));
+  await page.locator(".source-update-trigger").click();
+  await page.locator(".plugin-update-banner").getByText("1 个插件有更新", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "全部更新（1）", exact: true }).click();
+  await page.locator(".plugin-update-banner").getByText("已更新到最新版本", { exact: true }).waitFor();
+  assert.equal((await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-good").meta.version, "1.3.0");
+
   report.passed.push("Category errors and empty listings can be manually marked invalid with immediate undo and sync to Search and Plugin Center");
+  report.passed.push("Installed plugin detail, group detail, and toolbar expose single-plugin, group, and batch update check and install entries");
 }

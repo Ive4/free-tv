@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Button, IconButton } from "../components/ui";
-import { IBack, IChevR, IClose, IGrid, ISearch, ISource } from "../icons";
+import { IconButton } from "../components/ui";
+import { IBack, IChevR, IClose, ISearch, ISource } from "../icons";
 import { registerBackHandler } from "../back";
 import type { InstalledPlugin } from "./client";
 import { groupPlugins } from "./sourceGroups";
@@ -94,13 +94,6 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
   }
 
   return <section className="category-source-picker" aria-label="分类片源">
-    <h2>分类</h2>
-    <Button size="sm" aria-label="展开全部片源" title="展开全部片源" disabled={!plugins.length}
-      aria-haspopup="dialog" aria-expanded={overviewOpen} aria-controls={overviewId}
-      className="source-strip-control category-source-expand" onClick={event => openOverview(event.detail > 0)}>
-      <IGrid size={16}/>
-      <span className="category-source-expand-label">全部片源</span>
-    </Button>
     <div className="category-source-switcher" role="group" aria-label="切换分类">
       <IconButton size="sm" className="source-strip-control category-source-prev"
         aria-label="上一个片源" title="上一个片源" disabled={!hasPrevious}

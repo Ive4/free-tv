@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, GlassNativeSelect, IconButton, SegmentedControl } from "../components/ui";
+import LoadingStatus, { LoadingSpinner } from "../components/LoadingStatus";
 import { GlassCard } from "../components/liquid-glass/glass-card";
 import { GlassInput } from "../components/liquid-glass/glass-input";
 import { FREETV_DIALOG_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
@@ -178,6 +179,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
       <IconButton aria-label="关闭代理设置" disabled={busy !== null} onClick={close}><IClose size={18}/></IconButton>
     </header>
     <div className="hg-proxy-body">
+      {!draft && busy === "load" && <div className="hg-proxy-loading-state"><LoadingStatus>正在读取代理设置…</LoadingStatus></div>}
       {draft && <>
         <SegmentedControl className="hg-proxy-modes" label="代理来源" disabled={disabled} value={draft.source}
           options={proxySources.filter(source => source !== "builtin" || draft.builtinAvailable).map(source => ({ value: source, label: labels[source] }))}
@@ -212,17 +214,17 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
             </div>
             <div className="hg-proxy-actions" hidden={editor !== null}>
               {profile?.subscription ? <>
-                <Button disabled={disabled || editor !== null} onClick={event => {
+                <Button loading={busy === "edit"} disabled={disabled || editor !== null} onClick={event => {
                   editorTrigger.current = event.currentTarget;
                   void modify();
                 }}>修改订阅</Button>
-                <Button disabled={disabled || editor !== null} onClick={() => void prepare("refresh")}><IRefresh size={15}/>更新订阅</Button>
+                <Button loading={busy === "refresh"} disabled={disabled || editor !== null} onClick={() => void prepare("refresh")}>{busy !== "refresh" && <IRefresh size={15}/>}更新订阅</Button>
               </> : <Button variant="primary" disabled={disabled || editor !== null} onClick={event => {
                 editorTrigger.current = event.currentTarget;
                 setError("");
                 setEditor({ kind: "add", url: "" });
               }}><IPlus size={15}/>添加订阅</Button>}
-              <Button disabled={disabled || editor !== null} onClick={() => void prepare("file")}>
+              <Button loading={busy === "file"} disabled={disabled || editor !== null} onClick={() => void prepare("file")}>
                 {profile ? "替换为文件" : "导入文件"}
               </Button>
               {profile && <Button className="hg-proxy-danger" disabled={disabled || editor !== null} onClick={event => {
@@ -252,7 +254,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
               </div>
               <div className="hg-proxy-actions">
                 <Button disabled={disabled} onClick={dismissEditor}>取消</Button>
-                <Button variant="primary" type="submit" disabled={disabled || !editor.url.trim()}>
+                <Button variant="primary" type="submit" loading={busy === "subscription"} disabled={disabled || !editor.url.trim()}>
                   {editor.kind === "edit" ? "读取新地址" : "导入订阅"}
                 </Button>
               </div>
@@ -282,11 +284,11 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
       </>}
     </div>
     <footer>
-      {error && <div className="hg-proxy-error" role="alert">{error}{!draft && <Button onClick={() => void load()}>重新读取</Button>}</div>}
-      <p className="hg-proxy-status" role="status" data-result={probe ? probe.ok ? "success" : "error" : undefined}>{status}</p>
+      {error && <div className="hg-proxy-error" role="alert">{error}{!draft && <Button loading={busy === "load"} onClick={() => void load()}>重新读取</Button>}</div>}
+      <p className="hg-proxy-status" role="status" data-result={probe ? probe.ok ? "success" : "error" : undefined}>{busy ? <><LoadingSpinner size={14}/><span>{status}</span></> : status}</p>
       <div className="hg-proxy-footer-actions">
-        <Button disabled={disabled || profileRequired || !target.trim() || editor !== null} onClick={() => void submit("test")}>测试连接</Button>
-        <Button variant="primary" disabled={disabled || profileRequired || editor !== null} onClick={() => void submit("save")}>保存代理</Button>
+        <Button loading={busy === "test"} disabled={disabled || profileRequired || !target.trim() || editor !== null} onClick={() => void submit("test")}>测试连接</Button>
+        <Button variant="primary" loading={busy === "save"} disabled={disabled || profileRequired || editor !== null} onClick={() => void submit("save")}>保存代理</Button>
       </div>
     </footer>
     </GlassCard>

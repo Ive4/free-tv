@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { Button } from "../components/ui";
+import { InlineLoading } from "../components/LoadingStatus";
 import { GlassInput } from "../components/liquid-glass/glass-input";
 import { FREETV_INPUT_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 import { IChevR, IRefresh } from "../icons";
@@ -152,8 +153,8 @@ export function LibrarySyncSetting({ active }: { active: boolean }) {
                 <span>{sync.lastSuccessAt ? "上次成功 " + new Date(sync.lastSuccessAt).toLocaleString() : "等待首次同步"}</span>
               </p>
               <div className="library-sync-actions">
-                <Button className="settings-action" variant="primary" size="sm" disabled={sync.busy} onClick={() => void sync.synchronize()}>
-                  <IRefresh size={14} />{sync.busy ? "正在同步…" : "立即同步"}
+                <Button className="settings-action" variant="primary" size="sm" loading={sync.busy} onClick={() => void sync.synchronize()}>
+                  {!sync.busy && <IRefresh size={14} />}{sync.busy ? "正在同步…" : "立即同步"}
                 </Button>
                 <Button className="settings-action" size="sm" disabled={sync.busy} onClick={() => void sync.configure(false)}>停用同步</Button>
               </div>
@@ -176,11 +177,11 @@ export function LibrarySyncSetting({ active }: { active: boolean }) {
                 tint={theme === "dark" ? 0.62 : 0.82}
                 optics={FREETV_INPUT_OPTICS}
               />
-              <Button className="settings-action" variant="primary" size="sm" type="submit" disabled={sync.busy || !sync.password}>启用同步</Button>
+              <Button className="settings-action" variant="primary" size="sm" type="submit" loading={sync.busy} disabled={!sync.password}>启用同步</Button>
             </form>
           ) : sync.config ? (
             <p className="library-sync-hint">请先在插件配置同步中保存 WebDAV 连接。</p>
-          ) : null}
+          ) : !sync.error ? <InlineLoading>正在读取同步设置…</InlineLoading> : null}
           {sync.error && <p className="library-sync-error" role="alert">{sync.error}</p>}
         </section>
       )}

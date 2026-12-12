@@ -1,28 +1,19 @@
 import { useEffect, useState } from "react";
 import { Button, GlassNativeSelect, SegmentedControl } from "../components/ui";
-import { Checkbox } from "../components/liquid-glass/controls/Checkbox";
 import { Switch } from "../components/liquid-glass/controls/Switch";
 import { GlassInput } from "../components/liquid-glass/glass-input";
 import { useGlassPreferences } from "../components/liquidGlassSupport";
-import { IImage, IRefresh, IRestore, ISparkF, ITrash } from "../icons";
+import { IImage, IRestore, ISparkF, ITrash } from "../icons";
 import {
   pluginError,
   type AiPromptResult,
   type ImageRepairRule,
   type InstalledPlugin,
-  type RepairApplyResult,
-  type RepairPreviewResult,
 } from "./client";
+import RepairBackfillForm, { copyText, type RepairBackfillOp } from "./RepairBackfillForm";
 import { usePluginRequests } from "./usePluginRequests";
 
 type RuleMode = "rewrite" | "aes" | "headers";
-
-const repairModeLabels: Record<RepairPreviewResult["mode"], string> = {
-  "repair-rules": "通用规则修复",
-  "code-patch": "源码补丁",
-  "full-source": "完整源码",
-  "kazumi-rule": "Kazumi 规则",
-};
 
 function encodeAesInput(raw: string, validByteLengths: number[]): string | null {
   const trimmed = raw.trim();
@@ -40,27 +31,6 @@ function encodeAesInput(raw: string, validByteLengths: number[]): string | null 
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary);
-}
-
-async function copyText(text: string) {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {
-      // Fall back to a hidden textarea when Clipboard API is restricted.
-    }
-  }
-  const area = document.createElement("textarea");
-  area.value = text;
-  area.setAttribute("readonly", "");
-  area.style.position = "fixed";
-  area.style.opacity = "0";
-  document.body.appendChild(area);
-  area.select();
-  const ok = document.execCommand("copy");
-  document.body.removeChild(area);
-  if (!ok) throw new Error("剪贴板写入失败，请手动复制");
 }
 
 function describeRule(rule: ImageRepairRule): string {
@@ -100,16 +70,14 @@ export default function PluginRepairPanel({
       || (plugin.sourceCheck && plugin.sourceCheck.state !== "available"),
   );
 
-  const [busy, setBusy] = useState(false);
+  const [pendingOp, setPendingOp] = useState<string | RepairBackfillOp | null>(null);
+  const busy = pendingOp !== null;
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [problem, setProblem] = useState("");
   const [copiedPrompt, setCopiedPrompt] = useState(false);
 
   const [showBackfill, setShowBackfill] = useState(false);
-  const [repairInput, setRepairInput] = useState("");
-  const [preview, setPreview] = useState<RepairPreviewResult | null>(null);
-  const [allowDowngrade, setAllowDowngrade] = useState(false);
 
   const [showImageRules, setShowImageRules] = useState(false);
   const [ruleMode, setRuleMode] = useState<RuleMode>("rewrite");
@@ -128,7 +96,7 @@ export default function PluginRepairPanel({
   }, [defaultHost]);
 
   const handleCopyPrompt = async () => {
-    setBusy(true);
+    setPendingOp("prompt");
     setError("");
     setNotice("");
     setCopiedPrompt(false);
@@ -148,54 +116,12 @@ export default function PluginRepairPanel({
     } catch (e) {
       setError(pluginError(e));
     } finally {
-      setBusy(false);
+      setPendingOp(null);
     }
   };
 
-  const handlePreviewRepair = async () => {
-    if (!repairInput.trim() || busy) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const res = await request<RepairPreviewResult>("repair.preview", {
-        id: plugin.meta.id,
-        input: repairInput,
-      });
-      setPreview(res);
-    } catch (e) {
-      setPreview(null);
-      setError(pluginError(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleApplyRepair = async () => {
-    if (!repairInput.trim() || busy) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const res = await request<RepairApplyResult>("repair.apply", {
-        id: plugin.meta.id,
-        input: repairInput,
-        allowDowngrade,
-      });
-      await reload();
-      setNotice(res.summary);
-      setRepairInput("");
-      setPreview(null);
-      setAllowDowngrade(false);
-    } catch (e) {
-      setError(pluginError(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveRules = async (nextRules: ImageRepairRule[], successMessage: string) => {
-    setBusy(true);
+  const saveRules = async (nextRules: ImageRepairRule[], successMessage: string, opKey = "rules") => {
+    setPendingOp(opKey);
     setError("");
     setNotice("");
     try {
@@ -205,7 +131,7 @@ export default function PluginRepairPanel({
     } catch (e) {
       setError(pluginError(e));
     } finally {
-      setBusy(false);
+      setPendingOp(null);
     }
   };
 
@@ -272,11 +198,12 @@ export default function PluginRepairPanel({
     await saveRules(
       mergeRule(rules, rule),
       mode === "site" ? `已补齐站点 Referer（${pattern}）` : `已移除 Referer（${pattern}）`,
+      `quick-${mode}`,
     );
   };
 
   const handleClearDiagnostics = async () => {
-    setBusy(true);
+    setPendingOp("clear-diag");
     setError("");
     setNotice("");
     try {
@@ -285,12 +212,12 @@ export default function PluginRepairPanel({
     } catch (e) {
       setError(pluginError(e));
     } finally {
-      setBusy(false);
+      setPendingOp(null);
     }
   };
 
   const handleClearRules = async () => {
-    setBusy(true);
+    setPendingOp("clear-rules");
     setError("");
     setNotice("");
     try {
@@ -300,7 +227,7 @@ export default function PluginRepairPanel({
     } catch (e) {
       setError(pluginError(e));
     } finally {
-      setBusy(false);
+      setPendingOp(null);
     }
   };
 
@@ -329,7 +256,7 @@ export default function PluginRepairPanel({
               {latestSample?.contentType ? ` · ${latestSample.contentType}` : ""}
             </p>
           </div>
-          <Button size="sm" disabled={busy} onClick={() => void handleClearDiagnostics()}>
+          <Button size="sm" loading={pendingOp === "clear-diag"} disabled={busy} onClick={() => void handleClearDiagnostics()}>
             清除记录
           </Button>
         </div>
@@ -350,10 +277,11 @@ export default function PluginRepairPanel({
           <Button
             size="sm"
             variant={hasIssues ? "primary" : "secondary"}
+            loading={pendingOp === "prompt"}
             disabled={busy}
             onClick={() => void handleCopyPrompt()}
           >
-            <IRestore size={15} />
+            {pendingOp !== "prompt" && <IRestore size={15} />}
             {copiedPrompt ? "已复制" : "复制 AI 提示词"}
           </Button>
           <Button
@@ -376,99 +304,37 @@ export default function PluginRepairPanel({
       </div>
 
       {showBackfill && (
-        <div className="plugin-repair-drawer">
-          <textarea
-            className="plugin-repair-textarea"
-            aria-label="AI 修复方案或源码"
-            placeholder="粘贴 AI 返回的完整回复、freetv-repair / freetv-patch JSON 或完整插件代码"
-            value={repairInput}
-            disabled={busy}
-            rows={5}
-            onChange={event => {
-              setRepairInput(event.target.value);
-              setPreview(null);
-            }}
-          />
-          <div className="plugin-repair-actions">
-            <Button
-              size="sm"
-              disabled={busy || !repairInput.trim()}
-              onClick={() => void handlePreviewRepair()}
-            >
-              解析预览
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={busy || !repairInput.trim()}
-              onClick={() => void handleApplyRepair()}
-            >
-              应用修复
-            </Button>
-            {plugin.canRestore && (
-              <Button
-                size="sm"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  setError("");
-                  setNotice("");
-                  try {
-                    await request("restore", { id: plugin.meta.id });
-                    await reload();
-                    setNotice("已恢复上一可用版本");
-                  } catch (e) {
-                    setError(pluginError(e));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                <IRefresh size={14} />
-                恢复上一版本
-              </Button>
-            )}
-          </div>
-          {preview && (
-            <div className="plugin-repair-preview" role="status">
-              <strong>
-                {repairModeLabels[preview.mode]}
-                {preview.newVersion ? ` · v${preview.newVersion}` : ""}
-              </strong>
-              <ul>
-                {preview.changes.map((change, index) => (
-                  <li key={index}>{change}</li>
-                ))}
-              </ul>
-              {preview.warnings?.map((warning, index) => (
-                <p key={index} className="plugin-repair-warning">{warning}</p>
-              ))}
-              {preview.needsDowngradeConfirm && (
-                <label className="plugin-repair-downgrade">
-                  <Checkbox
-                    size="sm"
-                    theme={theme}
-                    checked={allowDowngrade}
-                    disabled={busy}
-                    onChange={setAllowDowngrade}
-                  />
-                  <span>允许降级版本</span>
-                </label>
-              )}
-            </div>
-          )}
-        </div>
+        <RepairBackfillForm
+          plugin={plugin}
+          request={request}
+          busy={busy}
+          pendingOp={pendingOp}
+          onPendingOp={setPendingOp}
+          onApplied={async res => {
+            await reload();
+            setNotice(res.summary);
+          }}
+          onRestored={async () => {
+            await reload();
+            setNotice("已恢复上一可用版本");
+          }}
+          onError={setError}
+          onClearFeedback={() => {
+            setError("");
+            setNotice("");
+          }}
+        />
       )}
 
       {showImageRules && (
         <form className="plugin-repair-drawer" onSubmit={event => void handleAddRule(event)}>
           <div className="plugin-repair-quick">
             {siteOrigin && (
-              <Button size="sm" disabled={busy} onClick={() => void handleQuickReferer("site")}>
+              <Button size="sm" loading={pendingOp === "quick-site"} disabled={busy} onClick={() => void handleQuickReferer("site")}>
                 补齐站点 Referer
               </Button>
             )}
-            <Button size="sm" disabled={busy} onClick={() => void handleQuickReferer("strip")}>
+            <Button size="sm" loading={pendingOp === "quick-strip"} disabled={busy} onClick={() => void handleQuickReferer("strip")}>
               移除 Referer
             </Button>
           </div>
@@ -579,7 +445,7 @@ export default function PluginRepairPanel({
             </>
           )}
           <div className="plugin-repair-actions">
-            <Button variant="primary" size="sm" type="submit" disabled={busy}>
+            <Button variant="primary" size="sm" type="submit" loading={pendingOp === "rules"} disabled={busy}>
               添加并生效
             </Button>
           </div>
@@ -590,7 +456,7 @@ export default function PluginRepairPanel({
         <div className="plugin-repair-rules">
           <div className="plugin-repair-rules-head">
             <strong>已配置图片规则</strong>
-            <Button size="sm" disabled={busy} onClick={() => void handleClearRules()}>
+            <Button size="sm" loading={pendingOp === "clear-rules"} disabled={busy} onClick={() => void handleClearRules()}>
               清空规则
             </Button>
           </div>
@@ -617,13 +483,14 @@ export default function PluginRepairPanel({
                   <Button
                     size="sm"
                     aria-label={`删除规则 ${rule.hostPattern}`}
+                    loading={pendingOp === `del:${rule.id}`}
                     disabled={busy}
                     onClick={() => {
                       const next = rules.filter(item => item.id !== rule.id);
-                      void saveRules(next, "已删除图片规则");
+                      void saveRules(next, "已删除图片规则", `del:${rule.id}`);
                     }}
                   >
-                    <ITrash size={14} />
+                    {pendingOp !== `del:${rule.id}` && <ITrash size={14} />}
                   </Button>
                 </div>
               </li>

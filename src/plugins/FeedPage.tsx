@@ -1,5 +1,6 @@
 import PluginMediaDetail from "./PluginMediaDetail";
 import { Button } from "../components/ui";
+import LoadingStatus from "../components/LoadingStatus";
 import { useStore } from "../store";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Episode, MediaDetail, MediaItem, Page } from "./protocol";
@@ -64,7 +65,7 @@ export default function FeedPage({ plugin, onBack, active, openMedia }: {
       <div>
         <h1>{plugin.meta.name} · 信息流</h1>
         <Notice error={error || markError}/>
-        {busy && <p role="status">正在读取信息流…</p>}
+        {busy && <LoadingStatus media>正在读取信息流…</LoadingStatus>}
         {!busy && !error && <p>暂无信息流</p>}
         {!busy && <div className="cinema-content-actions">
           <Button size="sm" onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</Button>

@@ -8,7 +8,7 @@ export async function openPluginCenter(page) {
 
 export async function selectCategorySource(page, name) {
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "分类", exact: true }).click();
-  await page.getByRole("button", { name: "展开全部片源", exact: true }).click();
+  await page.locator(".category-source-current").click();
   const overview = page.getByRole("dialog", { name: "全部片源", exact: true });
   const find = overview.getByRole("button", { name: "搜索片源", exact: true });
   if (await find.getAttribute("aria-expanded") !== "true") await find.click();

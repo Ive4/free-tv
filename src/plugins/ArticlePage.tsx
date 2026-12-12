@@ -1,5 +1,6 @@
 import { createElement, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "../components/ui";
+import LoadingStatus from "../components/LoadingStatus";
 import type { ArticleDetail, ArticleItem, Page } from "./protocol";
 import { openPluginLink, pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
@@ -29,7 +30,7 @@ export function ArticleList({ plugin, onBack, open, manage }: { plugin: Installe
     <div className="cinema-articles">
       <Notice error={error || markError}/>
       <div className="cinema-article-index">{page?.items.map(item => <ArticleCard key={item.id} cover={item.cover ? covers.urls[coverIndex++] : undefined} coverPending={!!item.cover && covers.pending} item={item} open={() => open(item.id)}/>)}</div>
-      {busy && <p role="status" className="cinema-content-state">正在读取图文…</p>}
+      {busy && <LoadingStatus>正在读取图文…</LoadingStatus>}
       {!busy && page && !page.items.length && <p className="cinema-content-state">暂无图文</p>}
       <div className="cinema-content-actions">
         {error && <Button size="sm" onClick={() => void load()}>重试图文</Button>}
@@ -37,7 +38,7 @@ export function ArticleList({ plugin, onBack, open, manage }: { plugin: Installe
           <Button size="sm" disabled={marking} onClick={() => setDiagnosis({ scene: "图文", error: error || "暂无图文", onRetry: () => void load() })}>诊断</Button>
           <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>
         </>}
-        {page?.next && <Button size="sm" disabled={busy} onClick={() => void load(page.next || undefined)}>更多图文</Button>}
+        {page?.next && <Button size="sm" loading={busy && !!page} onClick={() => void load(page.next || undefined)}>更多图文</Button>}
       </div>
     </div>
     {diagnosis && (
@@ -67,6 +68,7 @@ export default function ArticlePage({ plugin, articleId, onBack, openMedia, acti
   useEffect(() => { void request<ArticleDetail>("call", { id: plugin.meta.id, method: "articles.getDetail", args: { id: articleId } }).then(setDetail).catch(e => setError(pluginError(e))); }, []);
   return <BrowseFrame className="cinema-content-page" title={detail?.title || "图文详情"} tools={<Button size="sm" onClick={onBack}>返回</Button>}>
     <div className="cinema-article-reading"><Notice error={error}/>
+    {!detail && !error && <LoadingStatus>正在读取图文详情…</LoadingStatus>}
     {detail && <article className="hpp-article-detail"><p className="cinema-article-byline">{plugin.meta.name}{detail.author ? ` · ${detail.author.name}` : ""}{detail.publishedAt !== undefined ? ` · ${new Date(detail.publishedAt).toLocaleDateString()}` : ""}</p>
       {detail.contentHtml !== undefined ? <ArticleHtml plugin={plugin} html={detail.contentHtml}/> : <p className="hpp-article-text">{detail.contentText || detail.summary}</p>}
       {play && <ContentPlayer plugin={plugin} action="article.prepare" contentId={articleId} active={active}/>}

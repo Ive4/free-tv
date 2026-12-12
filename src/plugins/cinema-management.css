@@ -216,11 +216,58 @@
 .hpp-plugins-page.cinema-management .plugin-kind-tabs > .hg-segment[aria-pressed=true] {
   font-weight: 650;
 }
+.hpp-plugins-page.cinema-management .source-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+.hpp-plugins-page.cinema-management .source-update-trigger,
 .hpp-plugins-page.cinema-management .source-scan-trigger {
   min-height: 36px;
-  margin-inline-start: auto;
   padding: 0 8px;
   white-space: nowrap;
+}
+.hpp-plugins-page.cinema-management .plugin-update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-md);
+  background: var(--p-s1);
+}
+.hpp-plugins-page.cinema-management .plugin-update-banner-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12px;
+  min-width: 0;
+}
+.hpp-plugins-page.cinema-management .plugin-update-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.hpp-plugins-page.cinema-management .plugin-maintenance-status {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--p-mut);
+  overflow-wrap: anywhere;
+}
+.hpp-plugins-page.cinema-management .plugin-maintenance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hpp-plugins-page.cinema-management .plugin-maintenance-actions button {
+  margin: 0;
 }
 .hpp-plugins-page.cinema-management .source-scan-feedback {
   display: flex;
@@ -384,7 +431,8 @@
 .refined-mobile.hpp-plugins-page.cinema-management .plugin-management-segments > .hg-segment { flex: 1; min-height: 44px; padding-inline: 6px; }
 .refined-mobile.hpp-plugins-page.cinema-management .plugin-kind-tabs > .hg-segment,
 .refined-mobile.hpp-plugins-page.cinema-management .source-scan-actions button,
-.refined-mobile.hpp-plugins-page.cinema-management :is(.plugin-state-filter,.source-scan-trigger,.refined-plugin-filter) { min-height: 44px; }
+.refined-mobile.hpp-plugins-page.cinema-management .plugin-update-banner-actions button,
+.refined-mobile.hpp-plugins-page.cinema-management :is(.plugin-state-filter,.source-update-trigger,.source-scan-trigger,.refined-plugin-filter) { min-height: 44px; }
 .refined-mobile.hpp-plugins-page.cinema-management .plugin-sync-trigger { width: auto; height: 44px; }
 .refined-mobile.hpp-plugins-page.cinema-management .plugin-local-import summary,
 .refined-mobile.hpp-plugins-page.cinema-management .plugin-maintenance button { min-height: 44px; }
@@ -557,61 +605,15 @@
   width: 100%;
   min-width: 0;
 }
-.plugin-repair-actions,
 .plugin-repair-quick {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
-.plugin-repair-actions button,
 .plugin-repair-quick button {
   min-height: 34px;
   padding: 0 10px;
-}
-.plugin-repair-drawer {
-  display: grid;
-  gap: 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--surface-border);
-}
-.plugin-repair-textarea {
-  width: 100%;
-  min-width: 0;
-  min-height: 96px;
-  padding: 8px 10px;
-  border: 1px solid var(--surface-border);
-  border-radius: var(--r-md);
-  background: var(--p-s2);
-  color: var(--p-on);
-  font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  resize: vertical;
-}
-.plugin-repair-preview {
-  display: grid;
-  gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--surface-border);
-  border-radius: var(--r-md);
-  background: var(--p-s2);
-  font-size: 12px;
-}
-.plugin-repair-preview ul {
-  margin: 0;
-  padding-left: 16px;
-  display: grid;
-  gap: 3px;
-}
-.plugin-repair-warning {
-  margin: 0;
-  color: var(--p-danger);
-}
-.plugin-repair-downgrade {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
 }
 .plugin-repair-rules {
   display: grid;

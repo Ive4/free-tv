@@ -29,6 +29,9 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 const MAX_RESOURCE: usize = 8 * 1024 * 1024;
+pub(super) const STREAM_CHUNK_TIMEOUT: Duration = Duration::from_secs(20);
+const SLOW_MEDIA_QUEUE_DELAY: Duration = Duration::from_secs(5);
+const SLOW_MEDIA_PROXY_DELAY: Duration = Duration::from_secs(8);
 static MEDIA_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
     once_cell::sync::Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(6)));
 static IMAGE_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
@@ -369,6 +372,98 @@ mod tests {
         ));
         assert!(super::matches("*.example", "https://page.example./watch"));
         assert!(super::matches("[::1]", "http://[::1]/watch"));
+    }
+
+    #[tokio::test]
+    async fn timed_upstream_body_aborts_stalled_stream_and_logs_timeout() {
+        use axum::{body::Body, http::Response, routing::get, Router};
+        use futures_util::StreamExt;
+        use std::{sync::{Arc, Mutex}, time::Duration};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/stalled",
+            get(|| async {
+                let stream = futures_util::stream::once(async {
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"first"))
+                })
+                .chain(futures_util::stream::pending());
+                Response::builder()
+                    .header("content-length", "10")
+                    .body(Body::from_stream(stream))
+                    .unwrap()
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let upstream = client.get(format!("{base}/stalled")).send().await.unwrap();
+        let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let logged = logs.clone();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let body = super::timed_upstream_body(
+            upstream,
+            None,
+            cancel,
+            Duration::from_millis(80),
+            None,
+            Some(Arc::new(move |msg| logged.lock().unwrap().push(msg.to_owned()))),
+            "kind=image provider=test".into(),
+        );
+        let mut data = body.into_data_stream();
+        assert_eq!(data.next().await.unwrap().unwrap(), b"first".as_slice());
+        let stalled = tokio::time::timeout(Duration::from_secs(1), data.next())
+            .await
+            .expect("stalled chunk must time out")
+            .expect("stalled chunk must yield error");
+        assert!(stalled.is_err());
+        let recorded = logs.lock().unwrap();
+        assert!(recorded.iter().any(|line| line.contains("[media:stream-err]") && line.contains("code=TIMEOUT")));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn timed_upstream_body_ends_cleanly_on_cancel() {
+        use axum::{body::Body, http::Response, routing::get, Router};
+        use futures_util::StreamExt;
+        use std::{sync::{Arc, Mutex}, time::Duration};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/stalled",
+            get(|| async {
+                let stream = futures_util::stream::once(async {
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"first"))
+                })
+                .chain(futures_util::stream::pending());
+                Response::new(Body::from_stream(stream))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let upstream = client.get(format!("{base}/stalled")).send().await.unwrap();
+        let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let logged = logs.clone();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let body = super::timed_upstream_body(
+            upstream,
+            None,
+            cancel.clone(),
+            Duration::from_secs(5),
+            None,
+            Some(Arc::new(move |msg| logged.lock().unwrap().push(msg.to_owned()))),
+            "kind=media provider=test".into(),
+        );
+        let mut data = body.into_data_stream();
+        assert_eq!(data.next().await.unwrap().unwrap(), b"first".as_slice());
+        cancel.cancel();
+        let ended = tokio::time::timeout(Duration::from_secs(1), data.next())
+            .await
+            .expect("cancelled stream must end immediately");
+        assert!(ended.is_none());
+        assert!(logs.lock().unwrap().is_empty());
+        server.abort();
     }
 }
 
@@ -1155,6 +1250,35 @@ fn cors(mut r: Response<Body>) -> Response<Body> {
     }
     r
 }
+async fn await_with_slow_log<F, T>(
+    manager: &PluginManager,
+    cancel: &CancellationToken,
+    delay: Duration,
+    label: &str,
+    context: &str,
+    fut: F,
+) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    let started = std::time::Instant::now();
+    tokio::pin!(fut);
+    let mut warned = false;
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+            out = &mut fut => return out,
+            _ = tokio::time::sleep(delay), if !warned => {
+                warned = true;
+                manager.debug_log(&format!(
+                    "[{label}] {context} elapsed_ms={} (still pending)",
+                    started.elapsed().as_millis()
+                ));
+            }
+        }
+    }
+}
+
 async fn serve_resource(
     State(weak): State<Weak<PluginManager>>,
     Path((id, index)): Path<(String, usize)>,
@@ -1250,11 +1374,30 @@ async fn serve_resource(
             }
             (&*MEDIA_TRANSFERS, Some(Foreground(manager.sessions.foreground.clone())))
         };
-        let permit = tokio::select! {
-            _ = session.cancel.cancelled() => return Err(PluginError::cancelled()),
-            value = gate.clone().acquire_owned() => value.map_err(|_| PluginError::cancelled())?,
-        };
-        let response = proxy(manager, &session, &id, resource_index, resource, method, headers).await?;
+        let log_context = format!("session={id} index={index} kind={} provider={}", resource.kind, resource.provider);
+        let permit = await_with_slow_log(
+            manager,
+            &session.cancel,
+            SLOW_MEDIA_QUEUE_DELAY,
+            "media:queue-slow",
+            &log_context,
+            async {
+                gate.clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| PluginError::cancelled())
+            },
+        )
+        .await?;
+        let response = await_with_slow_log(
+            manager,
+            &session.cancel,
+            SLOW_MEDIA_PROXY_DELAY,
+            "media:proxy-slow",
+            &log_context,
+            proxy(manager, &session, &id, resource_index, resource, method, headers),
+        )
+        .await?;
         let (parts, body) = response.into_parts();
         // Keep the permit for the streamed body, not only until response headers.
         let stream = body.into_data_stream().map(move |chunk| {
@@ -1295,7 +1438,20 @@ async fn serve_resource(
             Ok(Response::from_parts(parts, Body::from_stream(stream)))
         }
         (Some(manager), Some(session), Err(error)) if !session.cancel.is_cancelled() => {
+            if matches!(error.code.as_str(), "TIMEOUT" | "INTERNAL" | "NETWORK") {
+                manager.debug_log(&format!(
+                    "[media:error] session={id} index={index} code={}",
+                    error.code
+                ));
+            }
             manager.diagnostics.observe_read(&id, session.version, Err(error.clone()));
+            Err(error)
+        }
+        (Some(manager), None, Err(error)) if matches!(error.code.as_str(), "TIMEOUT" | "INTERNAL" | "NETWORK") => {
+            manager.debug_log(&format!(
+                "[media:error] session={id} index={index} code={}",
+                error.code
+            ));
             Err(error)
         }
         (_, _, result) => result,
@@ -1416,19 +1572,62 @@ pub(super) fn issue_kind_for_status(status: StatusCode) -> crate::repair::ImageI
     }
 }
 
+pub(super) async fn next_upstream_chunk(
+    upstream: &mut reqwest::Response,
+    cancel: &CancellationToken,
+    timeout: Duration,
+) -> Result<Option<axum::body::Bytes>> {
+    tokio::select! {
+        _ = cancel.cancelled() => Err(PluginError::cancelled()),
+        v = tokio::time::timeout(timeout, upstream.chunk()) => {
+            v.map_err(|_| PluginError::timeout())?
+                .map_err(|_| PluginError::new("NETWORK", "媒体读取失败"))
+        }
+    }
+}
+
+pub(super) fn timed_upstream_body(
+    upstream: reqwest::Response,
+    first_chunk: Option<axum::body::Bytes>,
+    cancel: CancellationToken,
+    timeout: Duration,
+    active_route: Option<crate::proxy::Route>,
+    logger: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    log_context: String,
+) -> Body {
+    Body::from_stream(futures_util::stream::try_unfold(
+        (upstream, first_chunk, cancel, timeout, active_route, logger, log_context),
+        |(mut upstream, mut first, cancel, timeout, active_route, logger, log_context)| async move {
+            if let Some(chunk) = first.take() {
+                return Ok::<_, PluginError>(Some((
+                    chunk,
+                    (upstream, first, cancel, timeout, active_route, logger, log_context),
+                )));
+            }
+            match next_upstream_chunk(&mut upstream, &cancel, timeout).await {
+                Ok(Some(chunk)) => Ok(Some((
+                    chunk,
+                    (upstream, first, cancel, timeout, active_route, logger, log_context),
+                ))),
+                Ok(None) => Ok(None),
+                Err(err) if err.code == "CANCELLED" => Ok(None),
+                Err(err) => {
+                    if let Some(logger) = &logger {
+                        logger(&format!("[media:stream-err] {log_context} code={}", err.code));
+                    }
+                    Err(err)
+                }
+            }
+        },
+    ))
+}
+
 pub(super) async fn read_first_non_empty_chunk(
     upstream: &mut reqwest::Response,
     cancel: &CancellationToken,
 ) -> Result<Option<axum::body::Bytes>> {
     loop {
-        let chunk = tokio::select! {
-            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-            v = tokio::time::timeout(Duration::from_secs(20), upstream.chunk()) => {
-                v.map_err(|_| PluginError::timeout())?
-                    .map_err(|_| PluginError::new("NETWORK", "媒体读取失败"))?
-            }
-        };
-        match chunk {
+        match next_upstream_chunk(upstream, cancel, STREAM_CHUNK_TIMEOUT).await? {
             Some(bytes) if bytes.is_empty() => continue,
             other => return Ok(other),
         }
@@ -1922,16 +2121,18 @@ async fn proxy_upstream(
         }
         let cancel = session.cancel.clone();
         let active_route = route.clone();
-        let stream = futures_util::stream::iter(first_chunk.map(Ok))
-            .chain(upstream.bytes_stream())
-            .map(move |chunk| {
-                let _keep_ingress = &active_route;
-                chunk
-            });
         let body = if method == Method::HEAD {
             Body::empty()
         } else {
-            Body::from_stream(stream.take_until(cancel.cancelled_owned()))
+            timed_upstream_body(
+                upstream,
+                first_chunk,
+                cancel,
+                STREAM_CHUNK_TIMEOUT,
+                Some(active_route),
+                manager.debug_logger_clone(),
+                format!("session={id} kind={} provider={}", r.kind, r.provider),
+            )
         };
         return Ok(response.body(body).unwrap());
     }
@@ -2078,8 +2279,7 @@ async fn read_upstream(
 ) -> Result<Vec<u8>> {
     let mut data = vec![];
     loop {
-        let chunk = tokio::select! {_=cancel.cancelled()=>return Err(PluginError::cancelled()),v=tokio::time::timeout(Duration::from_secs(20),upstream.chunk())=>v.map_err(|_|PluginError::timeout())?.map_err(|_|PluginError::new("NETWORK","媒体读取失败"))?};
-        let Some(chunk) = chunk else {
+        let Some(chunk) = next_upstream_chunk(upstream, cancel, STREAM_CHUNK_TIMEOUT).await? else {
             break;
         };
         if data.len() + chunk.len() > buffer_limit {

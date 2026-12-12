@@ -25,7 +25,7 @@ impl PairError {
         match self {
             Self::Pending => "电视正在处理另一条配对申请。",
             Self::NeedsApproval => "授权已失效或尚未配对，请在电视上重新确认。",
-            Self::Blocked => "电视已永久拒绝这次安装，可在电视的「我的 → 手机遥控」中解除拒绝。",
+            Self::Blocked => "电视已永久拒绝这次安装，可在电视的「设置 → 网络 → 手机遥控」中解除拒绝。",
             Self::Expired => "配对申请已失效，请重新申请。",
             Self::Storage(error) => error,
         }

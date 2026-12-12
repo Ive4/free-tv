@@ -776,3 +776,43 @@ async fn repair_preview_and_apply_supports_rules_patch_full_source_and_rollback(
 
     server.abort();
 }
+
+#[tokio::test]
+async fn ai_prompt_includes_endpoint_and_site_override_guidance() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let code = r#"
+export const meta = { id: "fixture.endpoints", name: "线路测试", version: "1.0.0", protocol: 1, kind: "source" };
+export default hg => ({
+  endpoints: {
+    list: () => [
+      { id: "main", label: "主站", url: "https://main.example" },
+      { id: "alt", label: "备用", url: "https://landing.example" }
+    ]
+  },
+  search: { search: async () => ({ items: [], next: null }) },
+  media: {
+    getDetail: async () => ({ id: "1", title: "x", playlists: [] }),
+    resolvePlayback: async () => ({ streams: [] })
+  }
+});
+"#;
+    manager.import_code(code.into(), None, false).await.unwrap();
+    manager.endpoint_set("fixture.endpoints", "alt").await.unwrap();
+    manager
+        .site_set("fixture.endpoints", "https://mirror.example", None)
+        .await
+        .unwrap();
+
+    let prompt_res = dispatch(
+        &manager,
+        "plugin.aiPrompt".into(),
+        json!({ "id": "fixture.endpoints", "includeSource": false }),
+    )
+    .await
+    .unwrap();
+    let prompt = prompt_res["prompt"].as_str().unwrap();
+    assert!(prompt.contains("已选线路（endpoint）：id=`alt`, label=`备用`, url=https://landing.example"));
+    assert!(prompt.contains("站点覆写（siteOverride）：https://landing.example -> https://mirror.example"));
+    assert!(prompt.contains("仅调整 `endpoints.list()` 的数组顺序不会切换掉已选 `endpoint.id`"));
+}

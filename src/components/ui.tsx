@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { clsx } from "clsx";
+import { LoadingSpinner } from "./LoadingStatus";
 import { GlassButton, type GlassButtonProps, type GlassButtonSize } from "./liquid-glass/glass-button";
 import { GlassCard } from "./liquid-glass/glass-card";
 import { GlassDialog, GlassDialogContent } from "./liquid-glass/glass-dialog";
@@ -21,9 +22,10 @@ import "./ui.css";
 type ButtonProps = React.ComponentPropsWithRef<"button"> & {
   variant?: "primary" | "secondary";
   size?: GlassButtonSize;
+  loading?: boolean;
 };
 
-export function Button({ type = "button", variant = "secondary", size = "md", className, children, ...props }: ButtonProps) {
+export function Button({ type = "button", variant = "secondary", size = "md", loading = false, disabled, className, children, ...props }: ButtonProps) {
   const { glassEnabled, motionOff, theme } = useGlassPreferences();
   const isPrimary = variant === "primary";
   const tint = isPrimary
@@ -35,6 +37,10 @@ export function Button({ type = "button", variant = "secondary", size = "md", cl
       {...(props as unknown as Omit<GlassButtonProps, "children" | "className">)}
       type={type}
       size={size}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      icon={loading ? <LoadingSpinner /> : undefined}
+      iconPosition="start"
       material={isPrimary ? "tinted" : "clear"}
       blur={isPrimary ? 8 : 6}
       tint={tint}
@@ -51,8 +57,17 @@ export function Button({ type = "button", variant = "secondary", size = "md", cl
 
 type IconButtonProps = Omit<ButtonProps, "variant" | "aria-label"> & { "aria-label": string };
 
-export function IconButton({ className, ...props }: IconButtonProps) {
-  return <Button {...props} className={clsx("hg-icon-button", className)} />;
+export function IconButton({ className, loading = false, disabled, children, ...props }: IconButtonProps) {
+  return (
+    <Button
+      {...props}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      className={clsx("hg-icon-button", className)}
+    >
+      {loading ? <LoadingSpinner size={18} /> : children}
+    </Button>
+  );
 }
 
 export function Panel({ as: Element = "div", className, children, ...props }: React.HTMLAttributes<HTMLElement> & {

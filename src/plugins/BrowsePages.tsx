@@ -189,7 +189,6 @@ export function PluginCategory({ open, manage, openContent }: {
         <aside className="refined-category-sidebar">
           <CategorySourcePicker plugins={available} selectedId={currentId} onSelect={setSelected}/>
           {hasCatalog && tree && tree.length > 0 && root && <div className="refined-category-directory category-directory">
-            <h2>分类目录</h2>
             <nav aria-label="分类目录">{tree.map(category => <button key={category.id}
               aria-pressed={root.id === category.id} onClick={() => selectCategory(category.children?.[0] || category)}>
               {category.label}

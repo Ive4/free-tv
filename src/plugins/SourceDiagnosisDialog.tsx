@@ -3,7 +3,8 @@ import { registerBackHandler } from "../back";
 import { GlassCard } from "../components/liquid-glass/glass-card";
 import { FREETV_DIALOG_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 import { Button, GlassNativeSelect, IconButton } from "../components/ui";
-import { IClose, IRestore } from "../icons";
+import { LoadingSpinner } from "../components/LoadingStatus";
+import { IClose, IRestore, ISparkF } from "../icons";
 import {
   pluginError,
   type AiPromptResult,
@@ -13,6 +14,11 @@ import {
 } from "./client";
 import { useHost } from "./HostContext";
 import { PlaybackDiagnosisView } from "./PlaybackDiagnosisView";
+import RepairBackfillForm, {
+  copyText,
+  isCancelledPluginError,
+  type RepairBackfillOp,
+} from "./RepairBackfillForm";
 import { SourceCheckLabel, SourceTypeLabel, sourceType } from "./sourceGroups";
 import { usePluginRequests } from "./usePluginRequests";
 import { canCheckSource } from "./useSourceChecks";
@@ -35,31 +41,6 @@ interface SiteProbeResult {
   redirectStatus?: number;
   applied?: boolean;
   plugin?: InstalledPlugin;
-}
-
-function isCancelledError(error: unknown): boolean {
-  return Boolean(error && typeof error === "object" && "code" in error && error.code === "CANCELLED");
-}
-
-async function copyText(text: string) {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {
-      // Fall back to a hidden textarea when Clipboard API is restricted.
-    }
-  }
-  const area = document.createElement("textarea");
-  area.value = text;
-  area.setAttribute("readonly", "");
-  area.style.position = "fixed";
-  area.style.opacity = "0";
-  document.body.appendChild(area);
-  area.select();
-  const ok = document.execCommand("copy");
-  document.body.removeChild(area);
-  if (!ok) throw new Error("剪贴板写入失败，请手动复制");
 }
 
 function formatSiteStatus(probe: SiteProbeResult | null, running: boolean): string {
@@ -98,7 +79,8 @@ export default function SourceDiagnosisDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const epochRef = useRef(0);
-  const proxyChangedRef = useRef(false);
+  const retryOnCloseRef = useRef(false);
+  const initialRevisionRef = useRef(plugin.revision);
 
   const [running, setRunning] = useState(true);
   const [stopped, setStopped] = useState(false);
@@ -106,16 +88,19 @@ export default function SourceDiagnosisDialog({
   const [siteProbe, setSiteProbe] = useState<SiteProbeResult | null>(null);
   const [logs, setLogs] = useState<unknown[] | null>(null);
   const [runError, setRunError] = useState("");
-  const [actionBusy, setActionBusy] = useState(false);
+  const [actionOp, setActionOp] = useState<"site" | "proxy" | "prompt" | RepairBackfillOp | null>(null);
+  const actionBusy = actionOp !== null;
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
+  const [showBackfill, setShowBackfill] = useState(false);
+  const [repairError, setRepairError] = useState("");
 
   const handleClose = useCallback(() => {
-    const shouldRetry = proxyChangedRef.current;
-    proxyChangedRef.current = false;
+    const shouldRetry = retryOnCloseRef.current && livePlugin.revision === initialRevisionRef.current;
+    retryOnCloseRef.current = false;
     onClose();
     if (shouldRetry) context?.onRetry?.();
-  }, [context, onClose]);
+  }, [context, livePlugin.revision, onClose]);
 
   const handleCloseRef = useRef(handleClose);
   handleCloseRef.current = handleClose;
@@ -144,6 +129,7 @@ export default function SourceDiagnosisDialog({
     setStopped(false);
     setRunError("");
     setActionError("");
+    setRepairError("");
     if (!keepNotice) setActionNotice("");
     setCheckResult(null);
     setSiteProbe(null);
@@ -166,7 +152,7 @@ export default function SourceDiagnosisDialog({
           setSiteProbe(result);
         })
         .catch(failure => {
-          if (epochRef.current !== epoch || isCancelledError(failure)) return;
+          if (epochRef.current !== epoch || isCancelledPluginError(failure)) return;
           localError ||= pluginError(failure);
         })
       : Promise.resolve();
@@ -183,7 +169,7 @@ export default function SourceDiagnosisDialog({
         })
         .catch(failure => {
           if (epochRef.current !== epoch) return;
-          if (isCancelledError(failure)) {
+          if (isCancelledPluginError(failure)) {
             checkCancelled = true;
             return;
           }
@@ -208,7 +194,7 @@ export default function SourceDiagnosisDialog({
             setCheckResult(result.check);
           })
           .catch(failure => {
-            if (epochRef.current !== epoch || isCancelledError(failure)) return;
+            if (epochRef.current !== epoch || isCancelledPluginError(failure)) return;
             localError ||= pluginError(failure);
           });
       }
@@ -251,19 +237,20 @@ export default function SourceDiagnosisDialog({
     request.cancelAll();
     setRunning(false);
     setStopped(false);
-    setActionBusy(true);
+    setActionOp("site");
     setActionError("");
     setActionNotice("");
     try {
       const updated = await request<InstalledPlugin>("site.applyDetected", { id: livePlugin.meta.id });
+      retryOnCloseRef.current = true;
       await reload();
       const targetSite = updated.siteOverride?.url || updated.endpoint?.url || "";
       setActionNotice(targetSite ? `已切换站点至 ${targetSite}` : "已应用新站点");
       void runDiagnosis(updated, true);
     } catch (failure) {
-      if (!isCancelledError(failure)) setActionError(pluginError(failure));
+      if (!isCancelledPluginError(failure)) setActionError(pluginError(failure));
     } finally {
-      setActionBusy(false);
+      setActionOp(null);
     }
   };
 
@@ -273,7 +260,7 @@ export default function SourceDiagnosisDialog({
     request.cancelAll();
     setRunning(false);
     setStopped(false);
-    setActionBusy(true);
+    setActionOp("proxy");
     setActionError("");
     setActionNotice("");
     try {
@@ -281,20 +268,20 @@ export default function SourceDiagnosisDialog({
         id: livePlugin.meta.id,
         mode,
       });
-      proxyChangedRef.current = true;
+      retryOnCloseRef.current = true;
       await reload();
       setActionNotice("代理设置已保存");
       void runDiagnosis(updated, true);
     } catch (failure) {
-      if (!isCancelledError(failure)) setActionError(pluginError(failure));
+      if (!isCancelledPluginError(failure)) setActionError(pluginError(failure));
     } finally {
-      setActionBusy(false);
+      setActionOp(null);
     }
   };
 
   const handleCopyPrompt = async () => {
     if (actionBusy) return;
-    setActionBusy(true);
+    setActionOp("prompt");
     setActionError("");
     setActionNotice("");
     try {
@@ -302,7 +289,9 @@ export default function SourceDiagnosisDialog({
         ? siteProbe.redirectedOrigin
           ? `站点探测跳转到 ${siteProbe.redirectedOrigin}（HTTP ${siteProbe.redirectStatus ?? ""}）`
           : siteProbe.ok
-            ? `站点探测可达（HTTP ${siteProbe.status ?? 200}，${siteProbe.latencyMs}ms）`
+            ? displayCheck && displayCheck.state !== "available"
+              ? `站点首页返回 HTTP ${siteProbe.status ?? 200}（${siteProbe.latencyMs}ms，但来源抽查失败，首页可达不代表 API 接口可用）`
+              : `站点探测可达（HTTP ${siteProbe.status ?? 200}，${siteProbe.latencyMs}ms）`
             : `站点探测失败（${siteProbe.error || `HTTP ${siteProbe.status ?? "unknown"}`}）`
         : "";
       const problem = [
@@ -320,9 +309,9 @@ export default function SourceDiagnosisDialog({
       await copyText(res.prompt);
       setActionNotice(res.truncated ? "已复制 AI 提示词（源码已截断）" : "已复制 AI 提示词");
     } catch (failure) {
-      if (!isCancelledError(failure)) setActionError(pluginError(failure));
+      if (!isCancelledPluginError(failure)) setActionError(pluginError(failure));
     } finally {
-      setActionBusy(false);
+      setActionOp(null);
     }
   };
 
@@ -378,7 +367,7 @@ export default function SourceDiagnosisDialog({
             <div>
               <div className="source-diagnosis-badges">
                 {running ? (
-                  <span className="source-check-label" data-state="running">正在诊断…</span>
+                  <span className="source-check-label" data-state="running"><LoadingSpinner size={12} />正在诊断…</span>
                 ) : stopped && !displayCheck ? (
                   <span className="source-check-label" data-state="review">已停止诊断</span>
                 ) : displayCheck ? (
@@ -437,7 +426,7 @@ export default function SourceDiagnosisDialog({
                 </div>
                 {effectiveSite && (
                   <p className="source-diagnosis-site-status">
-                    {formatSiteStatus(siteProbe, running)}
+                    {running && !siteProbe ? <span className="hg-inline-loading"><LoadingSpinner size={12} /><span>探测中…</span></span> : formatSiteStatus(siteProbe, running)}
                   </p>
                 )}
                 {livePlugin.detectedSiteChange && (
@@ -449,6 +438,7 @@ export default function SourceDiagnosisDialog({
                     <Button
                       variant="primary"
                       size="sm"
+                      loading={actionOp === "site"}
                       disabled={actionBusy}
                       onClick={() => void handleApplyDetected()}
                     >
@@ -460,7 +450,7 @@ export default function SourceDiagnosisDialog({
             )}
 
             <label className="source-diagnosis-proxy">
-              <span>代理访问</span>
+              <span className="inline-flex items-center gap-1.5">代理访问{actionOp === "proxy" && <LoadingSpinner size={12} />}</span>
               <GlassNativeSelect
                 aria-label="单插件代理访问"
                 value={livePlugin.proxyMode}
@@ -514,20 +504,76 @@ export default function SourceDiagnosisDialog({
               )}
             </details>
           )}
+
+          {showBackfill && (
+            <section className="source-diagnosis-backfill" aria-label="回填修复">
+              <div className="source-diagnosis-backfill-head">
+                <strong>回填修复</strong>
+              </div>
+              <RepairBackfillForm
+                plugin={livePlugin}
+                request={request}
+                busy={actionBusy}
+                pendingOp={actionOp}
+                onPendingOp={setActionOp}
+                onBeforeMutate={() => {
+                  epochRef.current++;
+                  request.cancelAll();
+                  setRunning(false);
+                  setStopped(false);
+                }}
+                onApplied={async result => {
+                  retryOnCloseRef.current = true;
+                  await reload();
+                  setActionNotice(result.summary);
+                  setShowBackfill(false);
+                  void runDiagnosis(result.plugin, true);
+                }}
+                onRestored={async restored => {
+                  retryOnCloseRef.current = true;
+                  await reload();
+                  setActionNotice("已恢复上一可用版本");
+                  setShowBackfill(false);
+                  void runDiagnosis(restored, true);
+                }}
+                onError={setRepairError}
+                onClearFeedback={() => {
+                  setActionError("");
+                  setActionNotice("");
+                  setRepairError("");
+                }}
+                inlineError={repairError}
+                className="source-diagnosis-backfill-form"
+                autoFocus
+              />
+            </section>
+          )}
         </div>
 
         <footer className="source-diagnosis-footer">
           <div className="source-diagnosis-footer-group">
-            <Button size="sm" disabled={actionBusy} onClick={() => void handleCopyPrompt()}>
-              <IRestore size={14} />
+            <Button size="sm" loading={actionOp === "prompt"} disabled={actionBusy} onClick={() => void handleCopyPrompt()}>
+              {actionOp !== "prompt" && <IRestore size={14} />}
               复制 AI 提示词
+            </Button>
+            <Button
+              size="sm"
+              aria-expanded={showBackfill}
+              disabled={actionBusy}
+              onClick={() => {
+                setRepairError("");
+                setShowBackfill(open => !open);
+              }}
+            >
+              <ISparkF size={14} />
+              回填修复
             </Button>
             {onManage && (
               <Button
                 size="sm"
                 disabled={actionBusy}
                 onClick={() => {
-                  proxyChangedRef.current = false;
+                  retryOnCloseRef.current = false;
                   onClose();
                   onManage(livePlugin.meta.id);
                 }}
@@ -543,7 +589,7 @@ export default function SourceDiagnosisDialog({
                 className="danger"
                 disabled={actionBusy || marking}
                 onClick={() => {
-                  proxyChangedRef.current = false;
+                  retryOnCloseRef.current = false;
                   onClose();
                   onMarkInvalid();
                 }}

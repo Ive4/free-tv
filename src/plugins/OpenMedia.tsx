@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "../components/ui";
+import LoadingStatus from "../components/LoadingStatus";
 import { GlassInput } from "../components/liquid-glass/glass-input";
 import { BrowseFrame, Notice } from "./BrowsePages";
 import { cancelTorrentSelection, pluginCommand, pluginError, releaseMedia, type PreparedMedia, type TorrentFileSelection } from "./client";
@@ -72,7 +73,7 @@ export default function OpenMedia({ active, onBack }: { active: boolean; onBack:
       <Button size="sm" disabled={busy} onClick={() => void begin(requestId => invoke("media_open_file", { requestId }))}>选择本地文件</Button>
       {busy && <Button size="sm" onClick={() => { cancel(); setBusy(false); }}>取消</Button>}
     </form>
-    {busy && <p role="status">正在准备媒体…</p>}
+    {busy && <LoadingStatus>正在准备媒体…</LoadingStatus>}
     <Notice error={error}/>
     {selection && <TorrentFiles files={selection.files} busy={busy} onChoose={fileIndex => {
       void begin(requestId => pluginCommand("media.torrent.select", { requestId, fileIndex }), selection.requestId);

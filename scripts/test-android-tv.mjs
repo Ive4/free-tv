@@ -119,6 +119,9 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
 
   assert.equal(await nav.getByRole("button", { name: "手机遥控" }).count(), 0);
   await nav.getByRole("button", { name: "我的", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: /^手机遥控/ }).count(), 0);
+  await nav.getByRole("button", { name: "设置", exact: true }).click();
+  await page.locator(".cinema-settings").waitFor();
   const remote = page.getByRole("button", { name: /^手机遥控/ });
   await remote.getByText("已关闭", { exact: true }).waitFor();
   assert(await remote.evaluate(button => !!button.closest("[data-tv-local]")));
@@ -281,7 +284,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   const categoryCard = page.getByRole("button", { name: /分类中的虚构短剧/ });
   await categoryCard.waitFor();
   await auditTvButtons(page, report, "分类");
-  await page.getByRole("button", { name: "展开全部片源", exact: true }).click();
+  await page.locator(".category-source-current").click();
   const overview = page.getByRole("dialog", { name: "全部片源", exact: true });
   await auditTvButtons(page, report, "分类 · 全部片源", overview);
   await press("Escape");
@@ -565,7 +568,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   const extra = (await readFile(join(root, "src-tauri/crates/hpp/tests/fixtures/extra-content.js"), "utf8")).replaceAll("__FIXTURE_BASE__", base);
   assert((await dispatch({ action: "import", params: { code: extra } })).ok);
   await page.evaluate(() => window.dispatchEvent(new Event("hpp.changed")));
-  await page.getByRole("button", { name: "展开全部片源", exact: true }).click();
+  await page.locator(".category-source-current").click();
   await page.getByRole("dialog", { name: "全部片源", exact: true }).getByRole("button", { name: "虚构直播图文", exact: true }).click();
   await page.getByRole("button", { name: "直播 · 虚构直播图文", exact: true }).click();
   const channel = stacked.getByRole("button", { name: /虚构频道一/ });
@@ -815,7 +818,8 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     }, cacheFixture);
 
     const nav = desktop.getByRole("navigation", { name: "主导航" });
-    await nav.getByRole("button", { name: "我的", exact: true }).click();
+    await nav.getByRole("button", { name: "设置", exact: true }).click();
+    await desktop.locator(".cinema-settings").waitFor();
     await desktop.getByRole("button", { name: /^手机遥控/ }).getByText("已开启", { exact: true }).waitFor({ timeout: 4000 });
     await desktop.evaluate(() => {
       window.testRemoteConnection = { id: "original", kind: "browser", startedAt: 1 };

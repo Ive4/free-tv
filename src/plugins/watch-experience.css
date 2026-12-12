@@ -187,6 +187,17 @@ html.theme-light .hg-detail-sheet .hg-episode-picker .hpp-episodes .hg-ep.select
 .hg-episode-picker h4{font-size:12px;margin:12px 0}
 .hg-episode-picker .hg-load-episodes{width:100%;margin-top:14px}
 .hg-episode-empty{font-size:13px;color:var(--p-mut);padding:12px 0}
+.hg-episode-loading{margin-inline-start:auto}
+.hg-episode-loading-box{display:grid;gap:12px;padding:4px 0}
+.hg-ep-skeleton{display:block;min-height:48px;border-radius:12px;background:var(--p-s3)}
+.hg-detail-skeleton-meta{display:flex;gap:8px;margin-top:8px}
+.hg-detail-skeleton-meta>span{height:22px;width:54px;border-radius:6px;background:var(--p-s3)}
+.hg-detail-skeleton-meta>span:last-child{width:76px}
+.hg-detail-skeleton-lines{display:grid;gap:8px;padding:2px 0}
+.hg-detail-skeleton-lines>span{display:block;height:14px;width:100%;border-radius:6px;background:var(--p-s3)}
+.hg-detail-skeleton-lines>span.is-short{width:62%}
+.hg-proxy-loading-state{display:flex;justify-content:center;padding:28px 0}
+.hg-proxy-status{display:flex;align-items:center;gap:8px}
 .legacy-panel-body .hg-episode-picker .hpp-episodes{grid-template-columns:repeat(5,minmax(0,1fr))}
 .hg-detail-sheet .hg-section-title{margin:16px 0 12px}
 .hg-media-glass-action{

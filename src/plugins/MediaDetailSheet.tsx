@@ -43,9 +43,9 @@ function animateDetailExit(dialog: HTMLDialogElement, duration: number, transfor
 }
 
 /** The same decision surface is used by discovery, search and the library. */
-export default function MediaDetailSheet({ item, poster, posterPending, source, favorite, tracking, trackingBusy, onFavorite, onTrack, onClose, error, onRetry, children }: {
+export default function MediaDetailSheet({ item, poster, posterPending, source, favorite, tracking, trackingBusy, loading = false, onFavorite, onTrack, onClose, error, onRetry, children }: {
   item: MediaDetail | MediaItem | null; poster?: string; posterPending?: boolean; source: string; favorite: boolean;
-  tracking: boolean; trackingBusy?: boolean; onFavorite: () => void; onTrack: () => void; onClose: () => void;
+  tracking: boolean; trackingBusy?: boolean; loading?: boolean; onFavorite: () => void; onTrack: () => void; onClose: () => void;
   error: string; onRetry: () => void; children: ReactNode;
 }) {
   const { theme } = useGlassPreferences();
@@ -84,7 +84,7 @@ export default function MediaDetailSheet({ item, poster, posterPending, source, 
         <IconButton size="sm" aria-label={favorite ? "取消本地收藏" : "本地收藏"} title={favorite ? "取消本地收藏" : "本地收藏"} aria-pressed={favorite} onClick={onFavorite} disabled={!item}>
           {favorite ? <IStarF size={20}/> : <IStar size={20}/>}
         </IconButton>
-        <IconButton size="sm" aria-label={tracking ? "取消追更" : "追更这部作品"} title={tracking ? "已追更" : "追更这部作品"} aria-pressed={tracking} onClick={onTrack} disabled={!item || trackingBusy}>
+        <IconButton size="sm" aria-label={tracking ? "取消追更" : "追更这部作品"} title={tracking ? "已追更" : "追更这部作品"} aria-pressed={tracking} loading={trackingBusy} onClick={onTrack} disabled={!item}>
           {tracking ? <IBellF size={20}/> : <IBell size={20}/>}
         </IconButton>
         <IconButton size="sm" aria-label="关闭详情" onClick={e => dismiss(e.detail > 0)} autoFocus>
@@ -93,15 +93,20 @@ export default function MediaDetailSheet({ item, poster, posterPending, source, 
       </div></header>
       <div className="hg-detail-scroll">
         <div className="hg-detail-hero"><div className="hg-detail-cover"><CoverImage src={poster} pending={posterPending}/></div>
-          <div><h1>{item?.title || "正在读取作品…"}</h1><p>{[item?.year,
+          <div className="min-w-0 flex-1"><h1>{item?.title || (loading ? "正在读取作品…" : "作品详情")}</h1><p>{[item?.year,
             item?.totalEpisodes !== undefined ? `共 ${item.totalEpisodes} 集` : undefined,
             item?.episodeCount !== undefined && item.episodeCount !== item.totalEpisodes ? `已更新 ${item.episodeCount} 集` : undefined,
             item?.episodeCount === undefined && item?.totalEpisodes === undefined ? item?.badge : undefined, source].filter(Boolean).join(" · ")}</p>
+            {!item && loading && <div className="hg-detail-skeleton-meta" aria-hidden="true"><span className="shimmer"/><span className="shimmer"/></div>}
             {item?.score !== undefined && <strong className="hg-detail-score"><IStarF size={17}/> {item.score.toFixed(1)} <small>分</small></strong>}
             <div className="hg-detail-tags">{item?.tags?.map(tag => <span key={tag}>{tag}</span>)}</div>
           </div>
         </div>
-        <div className="hg-synopsis"><p className={expanded ? "" : "is-clamped"}>{item?.description || "暂无简介"}</p>{!!item?.description && item.description.length > 80 && <GlassButton material="clear" size="sm" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? "收起" : "展开简介"}</GlassButton>}</div>
+        <div className="hg-synopsis">
+          {!item?.description && loading
+            ? <div className="hg-detail-skeleton-lines" role="status" aria-label="正在读取简介"><span className="shimmer"/><span className="shimmer"/><span className="shimmer is-short"/></div>
+            : <><p className={expanded ? "" : "is-clamped"}>{item?.description || "暂无简介"}</p>{!!item?.description && item.description.length > 80 && <GlassButton material="clear" size="sm" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? "收起" : "展开简介"}</GlassButton>}</>}
+        </div>
         {error && <div role="alert" className="hg-detail-error"><p>{error}</p><Button size="sm" onClick={onRetry}>重新加载</Button></div>}
         {children}
       </div>

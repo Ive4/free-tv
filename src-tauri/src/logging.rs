@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
 
+const MAX_DEBUG_LOG_BYTES: u64 = 2 * 1024 * 1024;
 static DEBUG_WRITER: Mutex<()> = Mutex::new(());
 
 fn format_utc(at: OffsetDateTime) -> Result<String, String> {
@@ -33,10 +34,18 @@ pub(crate) fn append_debug(dir: &Path, message: &str) -> Result<(), String> {
         record.push_str(&prefix);
         record.push('\n');
     }
+    let path = dir.join("debug.log");
+    if let Ok(meta) = fs::metadata(&path) {
+        if meta.len() >= MAX_DEBUG_LOG_BYTES {
+            let backup = dir.join("debug.log.old");
+            let _ = fs::remove_file(&backup);
+            let _ = fs::rename(&path, &backup);
+        }
+    }
     OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("debug.log"))
+        .open(&path)
         .and_then(|mut f| f.write_all(record.as_bytes()))
         .map_err(|_| "无法写入调试日志".to_string())
 }
@@ -254,6 +263,22 @@ mod tests {
             assert_eq!(pair[1], pair[0].replace("start ", "end "));
             assert!(pair[0].contains("Z] [pid="));
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rotates_debug_log_when_size_reaches_cap() {
+        let dir = test_dir();
+        let path = dir.join("debug.log");
+        fs::write(&path, vec![b'x'; MAX_DEBUG_LOG_BYTES as usize]).unwrap();
+        append_debug(&dir, "after rotation").unwrap();
+        assert_eq!(
+            fs::metadata(dir.join("debug.log.old")).unwrap().len(),
+            MAX_DEBUG_LOG_BYTES
+        );
+        let current = fs::read_to_string(&path).unwrap();
+        assert!(current.contains("after rotation"));
+        assert!(current.len() < 256);
         fs::remove_dir_all(dir).unwrap();
     }
 }

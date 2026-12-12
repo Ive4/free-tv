@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button, GlassNativeSelect } from "../components/ui";
 import { Checkbox } from "../components/liquid-glass/controls/Checkbox";
 import { useGlassPreferences } from "../components/liquidGlassSupport";
-import LoadingStatus from "../components/LoadingStatus";
+import LoadingStatus, { LoadingSpinner } from "../components/LoadingStatus";
 import { pluginCommand, pluginError, type InstalledPlugin } from "./client";
 import type { PluginFailure } from "./protocol";
 import { usePluginRequests } from "./usePluginRequests";
@@ -93,7 +93,7 @@ function ImportProgressPanel({ task, onCancel }: { task: ActiveImport; onCancel:
   }, [task.id]);
   const { total = task.total, completed = 0, failed = 0, currentName } = progress ?? {};
   return <section className="hpp-import-progress" aria-label="导入进度">
-    <div className="hpp-section-title"><h2>正在后台导入</h2><span>已处理 {completed} / {total}</span></div>
+    <div className="hpp-section-title"><h2 className="inline-flex items-center gap-2"><LoadingSpinner size={14}/>正在后台导入</h2><span>已处理 {completed} / {total}</span></div>
     <progress aria-label="插件导入进度" max={total} value={completed}/>
     <p className="hpp-muted">成功 {completed - failed} · 失败 {failed}</p>
     <p className="hpp-muted">{task.stopping ? "正在取消…" : error ? `暂时无法读取进度 · ${error}` : currentName || "准备导入…"}</p>
@@ -115,8 +115,8 @@ export default function PluginDistribution({ plugins, reload, active, importResu
   const [code, setCode] = useState("");
   const [preview, setPreview] = useState<ImportPreview | null>(() => remoteImport?.kind === "preview" ? remoteImport.preview : null);
   const [selected, setSelected] = useState<string[]>(() => defaultImportKeys(preview, false));
-  const [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const [reading, setReading] = useState(false);
+  const [pendingWork, setPendingWork] = useState<{ kind: string; label: string } | null>(null), [error, setError] = useState("");
+  const busy = pendingWork !== null;
   const [downgrade, setDowngrade] = useState(false), [installOnly, setInstallOnly] = useState(false);
   const [updates, setUpdates] = useState<UpdateStatus[]>([]);
   const [directoryFiles, setDirectoryFiles] = useState<{ name: string; location: string }[]>([]);
@@ -156,21 +156,16 @@ export default function PluginDistribution({ plugins, reload, active, importResu
     setError("");
     setUpdates([]);
   };
-  const run = async (work: () => Promise<void>) => {
-    setBusy(true); setError("");
+  const run = async (workKind: string, workLabel: string, work: () => Promise<void>) => {
+    setPendingWork({ kind: workKind, label: workLabel }); setError("");
     try { await work(); } catch (e) { setError(pluginError(e)); }
-    finally { setBusy(false); }
+    finally { setPendingWork(null); }
   };
   const read = async (input: { locations: string[] } | { content: string }) => {
     if ("locations" in input && !input.locations.length) return;
     replacePreview(null);
     setUpdates([]);
-    setReading(true);
-    try {
-      replacePreview(await request<ImportPreview>("distribution.preview", { kind, ...input }));
-    } finally {
-      setReading(false);
-    }
+    replacePreview(await request<ImportPreview>("distribution.preview", { kind, ...input }));
   };
   const apply = () => {
     if (!preview || !start({ token: preview.token, selected, allowDowngrade: downgrade, installOnly })) return;
@@ -180,7 +175,7 @@ export default function PluginDistribution({ plugins, reload, active, importResu
     setError("");
     setUpdates([]);
   };
-  const saveSubscriptions = (previewToken: string, locations: string[]) => run(async () => {
+  const saveSubscriptions = (workKind: string, previewToken: string, locations: string[]) => run(workKind, "正在保存订阅…", async () => {
     await request("subscriptions.save", { token: previewToken, locations });
     await host.refreshUpdates();
   });
@@ -232,20 +227,20 @@ export default function PluginDistribution({ plugins, reload, active, importResu
       </label>
       <form className="hpp-distribution-location" onSubmit={e => {
         e.preventDefault();
-        if (locations.length && !busy) void run(() => read({ locations }));
+        if (locations.length && !busy) void run("location", "正在读取插件…", () => read({ locations }));
       }}>
         <textarea aria-label="来源地址" placeholder="每行一个网址、GitHub 仓库（如 owner/repo）、本地路径或分享链接" rows={3} spellCheck={false}
           value={location} onChange={e => setLocation(e.target.value)}
           data-tv-fill-blocked={busy || undefined} />
-        <Button size="sm" type="submit" disabled={busy || !locations.length}>读取</Button>
+        <Button size="sm" type="submit" loading={pendingWork?.kind === "location"} disabled={busy || !locations.length}>读取</Button>
       </form>
       {busy && <Button size="sm" onClick={() => request.cancelAll()}>取消当前操作</Button>}
     </section>
     <section className="plugin-local-import"><h2><IFileText size={18}/>本地文件</h2><div className="hpp-distribution-buttons">
-        <Button variant="primary" size="sm" disabled={busy} onClick={() => void run(async () => {
+        <Button variant="primary" size="sm" loading={pendingWork?.kind === "file"} disabled={busy} onClick={() => void run("file", "正在读取插件…", async () => {
           await read({ locations: await invoke<string[]>("pick_plugin_files", { kind: kind === "auto" ? null : kind }) });
         })}>读取文件</Button>
-        {canPickDirectory && <Button size="sm" disabled={busy} onClick={() => void run(async () => {
+        {canPickDirectory && <Button size="sm" loading={pendingWork?.kind === "directory"} disabled={busy} onClick={() => void run("directory", "正在读取目录…", async () => {
           setDirectoryFiles(await invoke<{ name: string; location: string }[]>("pick_plugin_directory"));
         })}>选择列表所在目录</Button>}
       </div>
@@ -253,7 +248,7 @@ export default function PluginDistribution({ plugins, reload, active, importResu
         className="hpp-distribution-buttons"
         aria-label="目录中的列表文件"
       >
-        {directoryFiles.map(file => <Button size="sm" key={file.location} disabled={busy} onClick={() => void run(async () => {
+        {directoryFiles.map(file => <Button size="sm" key={file.location} loading={pendingWork?.kind === `dir:${file.location}`} disabled={busy} onClick={() => void run(`dir:${file.location}`, "正在读取插件…", async () => {
           await read({ locations: [file.location] });
           setDirectoryFiles([]);
         })}>{file.name}</Button>)}
@@ -261,19 +256,19 @@ export default function PluginDistribution({ plugins, reload, active, importResu
       </div>}
       <details><summary data-tv-remote-confirm>粘贴内容<IChevronDown size={16}/></summary>
         <textarea aria-label="来源内容" placeholder="粘贴插件代码、配置、规则或分享链接" spellCheck={false} value={code} onChange={e => setCode(e.target.value)} />
-        <Button size="sm" disabled={busy || !code.trim()} onClick={() => void run(() => read({ content: code.trim() }))}>读取内容</Button>
+        <Button size="sm" loading={pendingWork?.kind === "content"} disabled={busy || !code.trim()} onClick={() => void run("content", "正在读取插件…", () => read({ content: code.trim() }))}>读取内容</Button>
       </details>
     </section>
-    {reading && <LoadingStatus>正在读取插件…</LoadingStatus>}
+    {pendingWork && <LoadingStatus>{pendingWork.label}</LoadingStatus>}
     {error && <div className="hpp-error" role="alert">{error}</div>}
     {active && running && <ImportProgressPanel key={running.id} task={running} onCancel={cancel}/>}
     {preview && <section className="hpp-distribution-preview" aria-label="读取预览"><div className="hpp-section-title"><h2 ref={previewTitle} tabIndex={-1}>{preview.name}</h2><span>{preview.items.length} 个条目</span></div>
       {previewKinds.length > 0 && kind === "auto" && <p className="hpp-muted">已识别为 {previewKinds.map(option => option.label).join("、")}</p>}
       {preview.description && <p className="hpp-muted">{preview.description}</p>}
       {subscriptions.length > 0 && <div className="hpp-distribution-buttons">
-        {unsavedLocations.length > 1 && <Button size="sm" disabled={busy} onClick={() => void saveSubscriptions(preview.token, unsavedLocations)}>保存全部订阅（{unsavedLocations.length}）</Button>}
-        {subscriptions.map(subscription => <Button size="sm" key={subscription.location} disabled={busy || subscription.saved}
-          onClick={() => void saveSubscriptions(preview.token, [subscription.location])}>
+        {unsavedLocations.length > 1 && <Button size="sm" loading={pendingWork?.kind === "save-subs"} disabled={busy} onClick={() => void saveSubscriptions("save-subs", preview.token, unsavedLocations)}>保存全部订阅（{unsavedLocations.length}）</Button>}
+        {subscriptions.map(subscription => <Button size="sm" key={subscription.location} loading={pendingWork?.kind === `save-sub:${subscription.location}`} disabled={busy || subscription.saved}
+          onClick={() => void saveSubscriptions(`save-sub:${subscription.location}`, preview.token, [subscription.location])}>
           {subscription.saved ? "已保存订阅" : "保存订阅"} · {subscription.name}
         </Button>)}
       </div>}
@@ -311,18 +306,19 @@ export default function PluginDistribution({ plugins, reload, active, importResu
     </p>)}</section>}
     <section className="hpp-subscriptions" aria-label="插件订阅"><div className="hpp-section-title"><h2><IList size={18}/>插件订阅</h2><span>{host.updates.subscriptions.length} 个列表</span></div>
       {host.updates.subscriptions.length ? host.updates.subscriptions.map(subscription => <div className="hpp-subscription" key={subscription.id}><div><strong>{subscription.name}</strong><small>{subscription.location}</small>{subscription.description && <p>{subscription.description}</p>}</div>
-        <Button size="sm" disabled={busy} onClick={() => void run(async () => { setUpdates([]); replacePreview(await request<ImportPreview>("subscriptions.refresh", { id: subscription.id }), true); })}>刷新订阅 · {subscription.name}</Button>
-        <Button size="sm" disabled={busy} onClick={() => void run(async () => { await request("subscriptions.remove", { id: subscription.id }); await host.refreshUpdates(); })}>取消订阅 · {subscription.name}</Button></div>) : <p className="hpp-muted">远程来源列表可在导入预览中保存为订阅。</p>}
+        <Button size="sm" loading={pendingWork?.kind === `refresh-sub:${subscription.id}`} disabled={busy} onClick={() => void run(`refresh-sub:${subscription.id}`, "正在刷新订阅…", async () => { setUpdates([]); replacePreview(await request<ImportPreview>("subscriptions.refresh", { id: subscription.id }), true); })}>刷新订阅 · {subscription.name}</Button>
+        <Button size="sm" loading={pendingWork?.kind === `remove-sub:${subscription.id}`} disabled={busy} onClick={() => void run(`remove-sub:${subscription.id}`, "正在取消订阅…", async () => { await request("subscriptions.remove", { id: subscription.id }); await host.refreshUpdates(); })}>取消订阅 · {subscription.name}</Button></div>) : <p className="hpp-muted">远程来源列表可在导入预览中保存为订阅。</p>}
     </section>
     <section className="hpp-update-queue" aria-label="插件更新队列"><div className="hpp-section-title"><h2><IRefresh size={18}/>插件更新</h2>
-        <Button size="sm" disabled={busy || !plugins.length} onClick={() => void run(async () => {
+        <Button size="sm" loading={pendingWork?.kind === "updates-check"} disabled={busy || !plugins.length} onClick={() => void run("updates-check", "正在检查插件更新…", async () => {
           const result = await request<{ preview: ImportPreview; statuses: UpdateStatus[] }>("updates.check", { ids: plugins.map(p => p.meta.id) });
           replacePreview(result.preview.items.length ? result.preview : null); if (!result.preview.items.length) void pluginCommand("distribution.discard", { token: result.preview.token });
           setUpdates(result.statuses);
+          await host.refreshUpdates();
         })}>检查插件更新</Button>
     </div>{host.updates.items.map(item => <div className="hpp-subscription" key={item.id}><div><strong>{item.name} · v{item.version}</strong><small>{item.error?.message || ({available:"有新版本",deferred:"等待播放结束后安装",installed:"已更新",current:"已是此版本或更高版本",failed:"更新失败，可重新检查或恢复上一版本"})[item.status]}</small></div>
-      {["available","deferred"].includes(item.status)&&<Button size="sm" disabled={busy} onClick={() => void run(async () => { await request("updates.install", { ids: [item.id] }); await host.refreshUpdates(); await reload(); })}>安装更新 · {item.name}</Button>}
-      <Button size="sm" disabled={busy} onClick={() => void run(async () => { await request("updates.dismiss", { id: item.id }); await host.refreshUpdates(); })}>忽略更新 · {item.name}</Button>
+      {["available","deferred"].includes(item.status)&&<Button size="sm" loading={pendingWork?.kind === `update-install:${item.id}`} disabled={busy} onClick={() => void run(`update-install:${item.id}`, "正在安装插件更新…", async () => { await request("updates.install", { ids: [item.id] }); if (preview?.updatesOnly) replacePreview(null); await host.refreshUpdates(); await reload(); })}>安装更新 · {item.name}</Button>}
+      <Button size="sm" loading={pendingWork?.kind === `update-dismiss:${item.id}`} disabled={busy} onClick={() => void run(`update-dismiss:${item.id}`, "正在忽略更新…", async () => { await request("updates.dismiss", { id: item.id }); await host.refreshUpdates(); })}>忽略更新 · {item.name}</Button>
     </div>)}</section>
   </div>;
 }

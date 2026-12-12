@@ -671,6 +671,8 @@ pub(super) async fn proxy(
         total_content_length.map(|len| len as usize),
         pending_first,
         session.cancel.clone(),
+        manager.debug_logger_clone(),
+        format!("kind={} provider={}", resource.kind, resource.provider),
     )
     .await;
     Ok(Some(response.body(stream).unwrap()))
@@ -684,6 +686,8 @@ async fn response_body(
     content_length: Option<usize>,
     pending_first: Option<axum::body::Bytes>,
     cancel: CancellationToken,
+    logger: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    log_context: String,
 ) -> Body {
     if let Some(meta) = meta {
         let length = prefix.or(content_length);
@@ -696,52 +700,75 @@ async fn response_body(
             }),
             ticket: Some(ticket),
             pending_first,
+            cancel,
+            logger,
+            log_context,
         };
-        Body::from_stream(
-            futures_util::stream::try_unfold(capture, move |mut capture| async move {
-                let chunk = if let Some(first) = capture.pending_first.take() {
-                    Some(first)
-                } else {
-                    capture.upstream.chunk().await?
-                };
-                let Some(chunk) = chunk else {
-                    if let Some(ticket) = capture.ticket {
-                        ticket
-                            .finish(capture.entry.filter(|_| prefix.is_none()))
-                            .await;
-                    }
-                    return Ok::<_, reqwest::Error>(None);
-                };
-                if let Some(entry) = capture.entry.as_mut() {
-                    let length = prefix.map_or(chunk.len(), |limit| {
-                        chunk.len().min(limit - entry.body.len())
-                    });
-                    if length <= MAX_RESOURCE - entry.body.len() {
-                        entry.body.extend_from_slice(&chunk[..length]);
-                        if Some(entry.body.len()) == capture.length {
-                            capture
-                                .ticket
-                                .take()
-                                .unwrap()
-                                .finish(capture.entry.take())
-                                .await;
+        Body::from_stream(futures_util::stream::try_unfold(capture, move |mut capture| async move {
+            let chunk = if let Some(first) = capture.pending_first.take() {
+                Some(first)
+            } else {
+                match super::next_upstream_chunk(
+                    &mut capture.upstream,
+                    &capture.cancel,
+                    super::STREAM_CHUNK_TIMEOUT,
+                )
+                .await
+                {
+                    Ok(chunk) => chunk,
+                    Err(err) if err.code == "CANCELLED" => return Ok(None),
+                    Err(err) => {
+                        if let Some(logger) = &capture.logger {
+                            logger(&format!(
+                                "[media:stream-err] {} code={}",
+                                capture.log_context, err.code
+                            ));
                         }
-                    } else {
-                        capture.entry = None;
+                        return Err(err);
                     }
                 }
-                Ok(Some((chunk, capture)))
-            })
-            .take_until(cancel.cancelled_owned()),
-        )
+            };
+            let Some(chunk) = chunk else {
+                if let Some(ticket) = capture.ticket {
+                    ticket
+                        .finish(capture.entry.filter(|_| prefix.is_none()))
+                        .await;
+                }
+                return Ok::<_, PluginError>(None);
+            };
+            if let Some(entry) = capture.entry.as_mut() {
+                let length = prefix.map_or(chunk.len(), |limit| {
+                    chunk.len().min(limit - entry.body.len())
+                });
+                if length <= MAX_RESOURCE - entry.body.len() {
+                    entry.body.extend_from_slice(&chunk[..length]);
+                    if Some(entry.body.len()) == capture.length {
+                        capture
+                            .ticket
+                            .take()
+                            .unwrap()
+                            .finish(capture.entry.take())
+                            .await;
+                    }
+                } else {
+                    capture.entry = None;
+                }
+            }
+            Ok(Some((chunk, capture)))
+        }))
     } else {
         if !upstream.status().is_server_error() {
             ticket.finish(None).await;
         }
-        let stream = futures_util::stream::iter(pending_first.map(Ok))
-            .chain(upstream.bytes_stream())
-            .take_until(cancel.cancelled_owned());
-        Body::from_stream(stream)
+        super::timed_upstream_body(
+            upstream,
+            pending_first,
+            cancel,
+            super::STREAM_CHUNK_TIMEOUT,
+            None,
+            logger,
+            log_context,
+        )
     }
 }
 
@@ -940,7 +967,18 @@ pub(super) async fn progressive(
     }
     let (meta, size) = prefix.map_or((None, None), |(meta, size)| (Some(meta), Some(size)));
     let content_length = upstream.content_length().map(|len| len as usize);
-    let body = response_body(upstream, ticket, meta, size, content_length, None, session.cancel.clone()).await;
+    let body = response_body(
+        upstream,
+        ticket,
+        meta,
+        size,
+        content_length,
+        None,
+        session.cancel.clone(),
+        manager.debug_logger_clone(),
+        format!("session={id} kind={} provider={}", resource.kind, resource.provider),
+    )
+    .await;
     Ok(Some(response.body(body).unwrap()))
 }
 
@@ -957,6 +995,9 @@ struct Capture {
     entry: Option<Entry>,
     ticket: Option<Ticket>,
     pending_first: Option<axum::body::Bytes>,
+    cancel: CancellationToken,
+    logger: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    log_context: String,
 }
 
 fn cached(meta: &Metadata, bytes: Vec<u8>, converted_subtitle: bool) -> Response<Body> {

@@ -1,7 +1,7 @@
 import ProxySettings from "./ProxySettings";
 import { CacheSettingsEntry } from "./CacheSettings";
 import { playbackSources, SourcePicker, type SourcePickerOpening } from "./ImmersiveHome";
-import { IPlugin, IChevR, IGrid, IHome, IMoon, ISun, IVolMute, IPlayF, IRefresh, IHeart, IHist, IInfo, ISparkF, ITelevision, ISquare, ISource, INext, IShuffle, ILayers, ITimer, IDownload, IEye, IShield, IMore } from "../icons";
+import { IPlugin, IChevR, IGrid, IHome, IMoon, ISun, IVolMute, IPlayF, IRefresh, IHeart, IHist, IInfo, ISparkF, ITelevision, ISquare, ISource, INext, IShuffle, ILayers, ITimer, IDownload, IEye, IShield, IMore, IPhone } from "../icons";
 import type { ReactNode } from "react";
 import { Button, GlassNativeSelect, Panel, Toggle } from "../components/ui";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -21,30 +21,33 @@ import { LibrarySyncSetting } from "./LibrarySync";
 import { GlassInput } from "../components/liquid-glass/glass-input";
 import { useGlassPreferences } from "../components/liquidGlassSupport";
 import "./cinema-management.css";
-export default function ApplicationSettings({ managePlugins, setDesktopTvMode, changingTvMode, active = true }: {
+export default function ApplicationSettings({ managePlugins, setDesktopTvMode, changingTvMode, tvRemoteEnabled, openTvRemote, active = true }: {
   managePlugins: () => void;
   setDesktopTvMode: (on: boolean) => Promise<void>;
   changingTvMode: boolean;
+  tvRemoteEnabled: boolean;
+  openTvRemote: () => void;
   active?: boolean;
 }) {
   useGlassPreferences();
   const app = useStore(), host = useHost(), [error, setError] = useState("");
   const [picker, setPicker] = useState<SourcePickerOpening>(null);
   const available = playbackSources(host.discoverySources), selected = available.filter(p => host.prefs.homeIds.includes(p.meta.id));
-  const request = usePluginRequests(), [resolverPrefs, setResolverPrefs] = useState<Record<string, string>>({}), [clearing, setClearing] = useState(false);
+  const request = usePluginRequests(), [resolverPrefs, setResolverPrefs] = useState<Record<string, string>>({}), [clearingKey, setClearingKey] = useState<string | null>(null);
+  const clearing = clearingKey !== null;
   useEffect(() => { let live = true; void request<Record<string, string>>("resolver.preferences.get").then(p => { if (live) setResolverPrefs(p); }).catch(e => { if (live) setError(pluginError(e)); }); return () => { live = false; }; }, [request]);
   const updates = pendingUpdates(host.updates).length;
   const clearResolver = async (site?: string) => {
-    setClearing(true); setError("");
+    setClearingKey(site ? `site:${site}` : "all"); setError("");
     try {
       await request(site ? "resolver.preferences.set" : "resolver.preferences.clear", site ? { host: site, pluginId: null } : {});
       setResolverPrefs(await request<Record<string, string>>("resolver.preferences.get"));
-    } catch (error) { setError(pluginError(error)); } finally { setClearing(false); }
+    } catch (error) { setError(pluginError(error)); } finally { setClearingKey(null); }
   };
   const updatePolicy = async (changes: Partial<UpdatePolicy>) => {
-    setClearing(true); setError("");
+    setClearingKey("policy"); setError("");
     try { await request("updates.policy.set", { ...host.updates.policy, ...changes }); await host.refreshUpdates(); }
-    catch (e) { setError(pluginError(e)); } finally { setClearing(false); }
+    catch (e) { setError(pluginError(e)); } finally { setClearingKey(null); }
   };
   const gridRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -88,6 +91,7 @@ export default function ApplicationSettings({ managePlugins, setDesktopTvMode, c
       grid.removeEventListener("toggle", onToggle, { capture: true });
     };
   }, []);
+  const navSizeLabel = isMobile && !app.isTv ? "底部菜单大小" : "头顶菜单大小";
   return <div className={"absolute inset-0 flex flex-col legacy-settings refined-page cinema-settings cinema-management"+(isMobile&&!app.isTv?" refined-mobile":"")}>
     <div className="cinema-settings-scroll flex-1 min-h-0 scroll-y"><Notice error={error||app.error}/><div ref={gridRef} className="refined-settings-grid">
       <Section title="外观" className="settings-appearance"><Setting remoteConfirm icon={app.theme==="dark"?<IMoon size={16}/>:<ISun size={16}/>} title="深色外观" description="切换应用的深色与浅色外观"><Toggle label="深色外观" on={app.theme==="dark"} onChange={on=>app.setTheme(on?"dark":"light")}/></Setting>
@@ -99,14 +103,14 @@ export default function ApplicationSettings({ managePlugins, setDesktopTvMode, c
             {Object.entries(MOTION_PRESETS).map(([value, option]) => <option key={value} value={value}>{option.label}</option>)}
           </GlassNativeSelect>
         </Setting>
-        {(!isMobile || app.isTv) && <Setting icon={<IMore size={16}/>} title="头顶菜单大小">
-          <GlassNativeSelect className="settings-select" aria-label="头顶菜单大小" value={app.navSize} onChange={event => {
+        <Setting icon={<IMore size={16}/>} title={navSizeLabel}>
+          <GlassNativeSelect className="settings-select" aria-label={navSizeLabel} value={app.navSize} onChange={event => {
             const size = event.currentTarget.value;
             if (isNavSize(size)) app.setNavSize(size);
           }}>
             {Object.entries(NAV_SIZES).map(([value, option]) => <option key={value} value={value}>{option.label}</option>)}
           </GlassNativeSelect>
-        </Setting>}
+        </Setting>
         <Setting icon={<IGrid size={16}/>} title="每行卡片数"><GlassNativeSelect className="settings-select" aria-label="每行卡片数" value={app.cardColumns} onChange={e=>app.setCardColumns(Number(e.target.value))}><option value={0}>自动</option>{[4,5,6,7,8].map(n=><option value={n} key={n}>{n}</option>)}</GlassNativeSelect></Setting>
         <Setting icon={<IHome size={16}/>} title="启动后打开"><GlassNativeSelect className="settings-select" aria-label="启动后打开" value={app.startPage} onChange={e=>app.setStartPage(e.target.value as Tab)}><option value="home">首页</option><option value="search">搜索</option><option value="category">分类</option><option value="profile">我的</option></GlassNativeSelect></Setting>
         {!isMobile&&<Setting icon={<ISquare size={16}/>} title="记住窗口位置和大小" description="下次启动恢复上次关闭时的窗口">
@@ -183,10 +187,10 @@ export default function ApplicationSettings({ managePlugins, setDesktopTvMode, c
           <div className="flex flex-col gap-2 p-3.5 text-[13px] text-mut">
             {Object.entries(resolverPrefs).map(([site, id]) => <div className="flex items-center gap-3" key={site}>
               <span className="min-w-0 flex-1 break-all">{site} · {host.plugins.find(p=>p.meta.id===id)?.meta.name||id}</span>
-              <Button className="settings-action shrink-0" aria-label={`忘记 ${site} 的解析器`} disabled={clearing} onClick={()=>void clearResolver(site)}>忘记</Button>
+              <Button className="settings-action shrink-0" aria-label={`忘记 ${site} 的解析器`} loading={clearingKey === `site:${site}`} disabled={clearing} onClick={()=>void clearResolver(site)}>忘记</Button>
             </div>)}
             {!Object.keys(resolverPrefs).length && <p>暂无记住的站点。</p>}
-            <Button className="settings-action self-end" disabled={clearing || !Object.keys(resolverPrefs).length} onClick={()=>void clearResolver()}>清空解析器偏好</Button>
+            <Button className="settings-action self-end" loading={clearingKey === "all"} disabled={clearing || !Object.keys(resolverPrefs).length} onClick={()=>void clearResolver()}>清空解析器偏好</Button>
           </div>
         </details>
       </Section>
@@ -195,6 +199,11 @@ export default function ApplicationSettings({ managePlugins, setDesktopTvMode, c
           <Toggle label="电视模式" on={app.desktopTvMode} disabled={changingTvMode}
             onChange={on=>void setDesktopTvMode(on).catch(e=>setError(pluginError(e)))}/>
         </Setting>}
+        {(app.isTv || app.desktopTvMode) && <button type="button" className="settings-entry" data-tv-local aria-haspopup="dialog" onClick={openTvRemote}>
+          <Setting icon={<IPhone size={16}/>} title="手机遥控" description={tvRemoteEnabled ? "已开启" : "已关闭"}>
+            <IChevR size={16}/>
+          </Setting>
+        </button>}
         <ProxySettings/>
         <Setting icon={<IShield size={16}/>} title="严格安全模式" description="用于插件与媒体请求。自建服务需要访问局域网时可关闭。"><Toggle label="严格安全模式" on={app.strictSecurity} disabled={!app.strictSecurityReady||app.securityPending} onChange={on=>void app.setStrictSecurity(on).catch(e=>setError(pluginError(e)))}/></Setting>
       </Section>
@@ -243,8 +252,8 @@ function AppUpdateSetting() {
   return <div>
     <Setting icon={<IRefresh size={16}/>} title="应用更新" description={<span role="status">{message}</span>}>
       <div className="flex flex-col items-stretch gap-2">
-        {release?.available && <Button className="settings-action" variant="primary" disabled={opening || checking} onClick={() => void open()}>{opening ? "正在打开…" : "前往下载"}</Button>}
-        <Button className="settings-action" disabled={checking || opening} onClick={() => void check()}>{checking ? "检查中…" : release ? "重新检查" : "检查更新"}</Button>
+        {release?.available && <Button className="settings-action" variant="primary" loading={opening} disabled={checking} onClick={() => void open()}>{opening ? "正在打开…" : "前往下载"}</Button>}
+        <Button className="settings-action" loading={checking} disabled={opening} onClick={() => void check()}>{checking ? "检查中…" : release ? "重新检查" : "检查更新"}</Button>
       </div>
     </Setting>
     {error && <div className="px-3.5 pb-3"><Notice error={error}/></div>}

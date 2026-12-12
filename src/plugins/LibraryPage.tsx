@@ -9,12 +9,13 @@ import { syncTracking } from "./tracking";
 import { useAutoLibrarySync } from "./LibrarySync";
 import type { MediaDetail } from "./protocol";
 import { Button, GlassNativeSelect, SegmentedControl } from "../components/ui";
+import { LoadingSpinner } from "../components/LoadingStatus";
 import { Checkbox } from "../components/liquid-glass/controls/Checkbox";
 import { GlassInput } from "../components/liquid-glass/glass-input";
 import { PhoneRemotePanel } from "../remote/PhoneRemote";
 import { useStore } from "../store";
 import { isMobile } from "../environment";
-import { ICheck, IDownload, IHist, IMore, IPhone, IRefresh, ISearch, ISparkF, IStar, ITelevision, ITrash } from "../icons";
+import { ICheck, IDownload, IHist, IMore, IRefresh, ISearch, ISparkF, IStar, ITelevision, ITrash } from "../icons";
 import { FREETV_INPUT_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 import "./library-page.css";
 
@@ -24,10 +25,8 @@ function trackingRank(entry: LibraryEntry) {
   return entry.tracking ? (entry.trackingUpdate ? 2 : 1) : 0;
 }
 
-export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, active }: {
+export default function LibraryPage({ open, active }: {
   open: OpenMedia;
-  openTvRemote: () => void;
-  tvRemoteEnabled: boolean;
   active: boolean;
 }) {
   const app = useStore();
@@ -173,13 +172,10 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
   const tabs = <SegmentedControl as="nav" className="hpp-library-tabs" label="片库分栏" value={kind}
     options={libraryTabs}
     onChange={value => { if (value !== "downloads") setKind(value); }}/>;
-  const hasHeaderTools = kind === "tv" || app.isTv || app.desktopTvMode;
+  const hasHeaderTools = kind === "tv";
   return <div className={"hpp-page hpp-library-page refined-page discovery-page"+(compact?" refined-mobile":"")}>{hasHeaderTools && <header className="hpp-header library-header">
     <div className="hpp-header-tools">
-      {kind === "tv" && <Button className="library-device-button" onClick={openSmart}><ISparkF size={16}/>智能服务</Button>}
-      {(app.isTv || app.desktopTvMode) && <Button className="library-device-button" data-tv-local aria-haspopup="dialog" onClick={openTvRemote}>
-        <IPhone size={16}/>手机遥控 <span className="text-mut">{tvRemoteEnabled ? "已开启" : "已关闭"}</span>
-      </Button>}
+      <Button className="library-device-button" onClick={openSmart}><ISparkF size={16}/>智能服务</Button>
     </div>
   </header>}
   {!inlineTabs && tabs}
@@ -215,7 +211,7 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
           </GlassNativeSelect>
           <Button className="library-refresh" aria-label="检查追更" title={busy ? "检查中…" : "检查追更"}
             aria-busy={busy || undefined} disabled={busy} onClick={() => void checkUpdates()}>
-            <IRefresh size={16}/>
+            {busy ? <LoadingSpinner size={16}/> : <IRefresh size={16}/>}
           </Button>
         </div>}
         {kind === "history" && <div className="hpp-library-toolbar">

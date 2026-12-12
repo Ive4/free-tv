@@ -165,6 +165,7 @@ pub struct PluginManager {
     pub(crate) root: PathBuf,
     document_reader: Option<Arc<dyn DocumentReader>>,
     web_login: Option<Arc<dyn crate::web_login::WebLoginProvider>>,
+    debug_logger: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     plugins: tokio::sync::RwLock<BTreeMap<String, Arc<tokio::sync::Mutex<Installed>>>>,
     pub(crate) mutation: tokio::sync::Mutex<()>,
     strict: Option<bool>,
@@ -261,6 +262,7 @@ impl PluginManager {
             root,
             document_reader: None,
             web_login: None,
+            debug_logger: None,
             plugins: tokio::sync::RwLock::new(plugins),
             mutation: tokio::sync::Mutex::new(()),
             strict,
@@ -286,6 +288,18 @@ impl PluginManager {
     pub fn with_document_reader(mut self, reader: Arc<dyn DocumentReader>) -> Self {
         self.document_reader = Some(reader);
         self
+    }
+    pub fn with_debug_logger(mut self, logger: Arc<dyn Fn(&str) + Send + Sync>) -> Self {
+        self.debug_logger = Some(logger);
+        self
+    }
+    pub(crate) fn debug_log(&self, message: &str) {
+        if let Some(logger) = &self.debug_logger {
+            logger(message);
+        }
+    }
+    pub(crate) fn debug_logger_clone(&self) -> Option<Arc<dyn Fn(&str) + Send + Sync>> {
+        self.debug_logger.clone()
     }
     pub async fn configure_media(
         &self,

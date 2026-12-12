@@ -20,6 +20,19 @@ window.addEventListener("error", (e) => {
 window.addEventListener("unhandledrejection", (e) => {
   report("reject", String((e.reason && (e.reason.stack || e.reason.message)) || e.reason));
 });
+if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+  let lastTick = performance.now();
+  let lastReport = 0;
+  window.setInterval(() => {
+    const now = performance.now();
+    const blockedMs = Math.round(now - lastTick - 1000);
+    lastTick = now;
+    if (document.visibilityState === "visible" && blockedMs >= 2500 && now - lastReport >= 10_000) {
+      lastReport = now;
+      report("ui:stall", `main_thread_blocked_ms=${blockedMs}`);
+    }
+  }, 1000);
+}
 
 const view = new URLSearchParams(window.location.search);
 const cacheWindow = view.get("view") === "cache-settings";

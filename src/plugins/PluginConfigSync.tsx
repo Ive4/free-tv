@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "../components/ui";
+import { LoadingSpinner } from "../components/LoadingStatus";
 import { GlassInput } from "../components/liquid-glass/glass-input";
 import { pluginCommand, pluginError } from "./client";
 import { useHost } from "./HostContext";
@@ -237,13 +238,13 @@ export default function PluginConfigSync({ busy, setBusy }: { busy: boolean; set
           : "上传会替换远端备份。应用拉取结果会覆盖本机匹配的配置，并移除备份未包含的可同步订阅。"}</p>
       </fieldset>
       <div className="hpp-distribution-buttons">
-        <Button size="sm" type="submit" disabled={restoring || busy || !!preview || !connection.url}>测试连接</Button>
-        <Button size="sm" disabled={!canTransfer || !backupPassword} onClick={() => void startUpload()}>上传完整备份</Button>
-        <Button variant="primary" size="sm" disabled={!canTransfer} onClick={() => void download()}>拉取并同步到本机</Button>
+        <Button size="sm" type="submit" loading={operation === "test"} disabled={restoring || busy || !!preview || !connection.url}>测试连接</Button>
+        <Button size="sm" loading={operation === "prepare" || (operation === "upload" && !preview)} disabled={!canTransfer || !backupPassword} onClick={() => void startUpload()}>上传完整备份</Button>
+        <Button variant="primary" size="sm" loading={operation === "download" || operation === "apply" || operation === "install"} disabled={!canTransfer} onClick={() => void download()}>拉取并同步到本机</Button>
       </div>
     </form>
     {error && <p className="hpp-error" role="alert">{error}</p>}
-    <p role="status">{restoring ? "正在读取 WebDAV 连接…" : operation ? operationLabels[operation] : notice || (connected ? "连接成功" : error ? "" : "待测试连接")}</p>
+    <p role="status" className={restoring || operation ? "hg-inline-loading" : undefined}>{(restoring || operation) && <LoadingSpinner size={14}/>}<span>{restoring ? "正在读取 WebDAV 连接…" : operation ? operationLabels[operation] : notice || (connected ? "连接成功" : error ? "" : "待测试连接")}</span></p>
     {(failures.length > 0 || unavailable.length > 0) && <details className="plugin-sync-preview">
       <summary>未安装的插件</summary>
       <ul>
@@ -261,7 +262,7 @@ export default function PluginConfigSync({ busy, setBusy }: { busy: boolean; set
         {preview.keptGroups > 0 && <li>保留 {preview.keptGroups} 个远端独有插件组</li>}
       </ul>}
       <div className="hpp-distribution-buttons">
-        <Button variant="primary" size="sm" disabled={busy} onClick={() => {
+        <Button variant="primary" size="sm" loading={operation === "upload"} disabled={busy} onClick={() => {
           clearPreview();
           void run("upload", () => upload(preview.token));
         }}>确认上传</Button>
