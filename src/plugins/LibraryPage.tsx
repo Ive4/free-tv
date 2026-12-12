@@ -6,7 +6,7 @@ import { usePluginRequests } from "./usePluginRequests";
 import { usePreparedAssets } from "./MediaCards";
 import CoverImage from "../components/CoverImage";
 import { syncTracking } from "./tracking";
-import { LibrarySyncPanel, LibrarySyncTrigger, useLibrarySync } from "./LibrarySync";
+import { useAutoLibrarySync } from "./LibrarySync";
 import type { MediaDetail } from "./protocol";
 import { Button, GlassNativeSelect, SegmentedControl } from "../components/ui";
 import { Checkbox } from "../components/liquid-glass/controls/Checkbox";
@@ -33,7 +33,7 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
   const app = useStore();
   const { theme } = useGlassPreferences();
   const host = useHost(), request = usePluginRequests(), [kind, setKind] = useState<"favorite" | "history" | "tv">("favorite");
-  const librarySync = useLibrarySync(active);
+  useAutoLibrarySync(active);
   const openSmart = () => app.push({ kind: "remoteSmart" });
   const [favoriteSort, setFavoriteSort] = useState<FavoriteSort>("updates");
   const [filter,setFilter]=useState("");
@@ -156,26 +156,32 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
       scroller.removeEventListener("touchcancel", reset);
     };
   }, [canPullRefresh, busy, checkUpdates]);
-  const inlineTabs = !isMobile || app.isTv;
-  const libraryTabs = ([["favorite", "收藏", IStar], ["history", "历史", IHist]] as const)
-    .map(([id, label, Icon]) => ({
+  const compact = isMobile && !app.isTv;
+  const inlineTabs = !compact;
+  const libraryTabs = [
+    ...([["favorite", "收藏", IStar], ["history", "历史", IHist]] as const).map(([id, label, Icon]) => ({
       value: id,
-      label: <><Icon size={15}/><span>{label}{!isMobile ? ` (${library.filter(entry => id === "history" ? entry.lastProgress : entry.favorite || entry.tracking).length})` : ""}</span></>,
-    }));
+      label: <><Icon size={15}/><span>{label}{!compact ? ` (${library.filter(entry => id === "history" ? entry.lastProgress : entry.favorite || entry.tracking).length})` : ""}</span></>,
+    })),
+    {
+      value: "downloads" as const,
+      label: <><IDownload size={15}/><span>离线下载</span></>,
+      onSelect: () => app.push({ kind: "downloads" }),
+    },
+    ...(compact ? [{ value: "tv" as const, label: <><ITelevision size={15}/><span>电视</span></> }] : []),
+  ];
   const tabs = <SegmentedControl as="nav" className="hpp-library-tabs" label="片库分栏" value={kind}
-    options={isMobile && !app.isTv ? [...libraryTabs, { value: "tv", label: <><ITelevision size={15}/>电视</> }] : libraryTabs}
-    onChange={setKind}/>;
-  return <div className={"hpp-page hpp-library-page refined-page discovery-page"+(isMobile?" refined-mobile":"")}><header className="hpp-header library-header">
-    <h1>我的</h1>
+    options={libraryTabs}
+    onChange={value => { if (value !== "downloads") setKind(value); }}/>;
+  const hasHeaderTools = kind === "tv" || app.isTv || app.desktopTvMode;
+  return <div className={"hpp-page hpp-library-page refined-page discovery-page"+(compact?" refined-mobile":"")}>{hasHeaderTools && <header className="hpp-header library-header">
     <div className="hpp-header-tools">
-      {kind !== "tv" && <LibrarySyncTrigger sync={librarySync}/>}
-      <Button className="library-header-action" onClick={() => app.push({kind:"downloads"})}><IDownload size={15}/>离线下载</Button>
       {kind === "tv" && <Button className="library-device-button" onClick={openSmart}><ISparkF size={16}/>智能服务</Button>}
       {(app.isTv || app.desktopTvMode) && <Button className="library-device-button" data-tv-local aria-haspopup="dialog" onClick={openTvRemote}>
         <IPhone size={16}/>手机遥控 <span className="text-mut">{tvRemoteEnabled ? "已开启" : "已关闭"}</span>
       </Button>}
     </div>
-  </header>
+  </header>}
   {!inlineTabs && tabs}
   <div className="hpp-scroll" key={kind === "tv" ? "tv" : "library"} ref={scroll}>
     {canPullRefresh && <div className="library-pull-feedback" aria-hidden="true"><div className="library-pull-hint" ref={pullHint} hidden/></div>}
@@ -185,7 +191,7 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
       {inlineTabs && tabs}
       <div className="library-control-bar">
         <GlassInput
-          size={isMobile ? "lg" : "md"}
+          size={compact ? "lg" : "md"}
           data-theme={theme}
           className="library-filter-input max-w-full"
           start={<ISearch size={16}/>}
@@ -228,7 +234,6 @@ export default function LibraryPage({ open, openTvRemote, tvRemoteEnabled, activ
         </div>}
       </div>
     </div>
-    <LibrarySyncPanel sync={librarySync}/>
     <Notice error={error || host.error}/>
     {kind === "favorite" && notice && <p className="library-notice" role="status">{notice}</p>}
       {!!visible.length && <>

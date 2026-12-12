@@ -4,12 +4,8 @@
 
 .cinema-management .cinema-management-header { flex: none; display: flex; align-items: center; }
 .cinema-management > .cinema-management-header h1 { min-width: 0; }
-.cinema-settings > .cinema-management-header {
-  flex-wrap: wrap;
-  padding-inline: var(--management-gutter) !important;
-}
 .cinema-settings > .cinema-settings-scroll {
-  padding: 0 var(--management-gutter) 40px;
+  padding: 16px var(--management-gutter) 40px;
   scroll-padding-block: 12px;
 }
 .cinema-settings > .cinema-settings-scroll > .hpp-error {
@@ -20,66 +16,6 @@
   flex-direction: column;
   align-items: stretch;
   gap: 16px;
-}
-.cinema-settings .cinema-settings-plugin {
-  position: relative;
-  isolation: isolate;
-  width: auto;
-  height: auto;
-  min-height: 44px;
-  padding: 6px 14px 6px 16px;
-  border-radius: 999px;
-  text-align: start;
-}
-.cinema-settings .cinema-settings-plugin:not([data-glass-ready]) {
-  border: 1px solid var(--surface-border);
-  background: var(--hg-quiet-button-glass);
-  box-shadow: var(--hg-quiet-button-rim);
-}
-.cinema-settings .cinema-settings-plugin:hover:not([data-glass-ready]) {
-  background: var(--hg-button-glass);
-}
-.cinema-settings .cinema-settings-plugin[data-glass-ready] {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-}
-.cinema-settings .cinema-settings-plugin > :not(canvas) {
-  position: relative;
-  z-index: 1;
-}
-.cinema-settings .cinema-settings-plugin-body {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.cinema-settings .cinema-settings-plugin-icon {
-  display: inline-flex;
-  flex: none;
-  color: var(--p-on);
-  opacity: .92;
-}
-.cinema-settings .cinema-settings-plugin-copy {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  line-height: 1.2;
-}
-.cinema-settings .cinema-settings-plugin-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--p-on);
-}
-.cinema-settings .cinema-settings-plugin-meta {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--p-mut);
-  margin-top: 1px;
-}
-.cinema-settings .cinema-settings-plugin-chevron {
-  flex: none;
-  color: var(--p-mut);
-  margin-inline-start: 2px;
 }
 .cinema-settings .refined-settings-group {
   margin: 0;
@@ -93,7 +29,74 @@
 .cinema-settings .settings-entry { display: block; width: 100%; text-align: start; background: transparent; box-shadow: none; border-radius: 0; }
 .cinema-settings summary.settings-entry { cursor: pointer; list-style: none; background: transparent; box-shadow: none; border-radius: 0; }
 .cinema-settings summary.settings-entry::-webkit-details-marker { display: none; }
-.cinema-settings details[open] > summary .settings-disclosure-arrow { transform: rotate(90deg); }
+.cinema-settings details[open] > summary .settings-disclosure-arrow,
+.cinema-settings .library-sync-entry[aria-expanded="true"] .settings-disclosure-arrow { transform: rotate(90deg); }
+.cinema-settings .library-sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--p-dim);
+}
+.cinema-settings .library-sync-dot[data-state="on"] {
+  background: var(--p-toggle-on);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--p-toggle-on) 55%, transparent);
+}
+.cinema-settings .library-sync-dot[data-state="error"] {
+  background: var(--p-danger);
+}
+.cinema-settings .library-sync-panel {
+  padding: 0 14px 14px;
+}
+.cinema-settings .library-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.cinema-settings .library-sync-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--p-mut);
+  font-variant-numeric: tabular-nums;
+}
+.cinema-settings .library-sync-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+.cinema-settings .library-sync-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+.cinema-settings .library-sync-form > label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--p-mut);
+  white-space: nowrap;
+}
+.cinema-settings .library-sync-input {
+  flex: 1 1 11rem;
+  min-width: 9rem;
+}
+.cinema-settings .library-sync-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--p-mut);
+}
+.cinema-settings .library-sync-error {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--p-danger);
+}
 @media (hover: hover) and (pointer: fine) {
   .cinema-settings .settings-entry:hover { background: var(--p-hover); }
 }
@@ -366,7 +369,10 @@
   min-height: 0;
   padding: calc(var(--sat, 0px) + 8px) 16px 12px !important;
 }
-.refined-mobile.cinema-settings > .cinema-settings-scroll { padding: 0 16px 28px; }
+.refined-mobile.cinema-settings > .cinema-settings-scroll {
+  padding-inline: 16px;
+  padding-block-start: calc(var(--sat, 0px) + 10px);
+}
 .refined-mobile.cinema-settings .settings-select,
 .refined-mobile.cinema-settings .settings-action { min-height: 44px; }
 .refined-mobile.hpp-plugins-page.cinema-management .cinema-management-header > .hpp-provider-tabs { flex-basis: 100%; }

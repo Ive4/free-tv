@@ -7,14 +7,13 @@ import ResizeHandles from "./components/ResizeHandles";
 import Plugins from "./pages/Plugins";
 import { HostProvider, useHost } from "./plugins/HostContext";
 import PluginImportToast from "./plugins/PluginImportToast";
-import { BrowseFrame, PluginRecommendations, PluginCategory, PluginSearch, type OpenMedia as OpenPluginMedia } from "./plugins/BrowsePages";
+import { BrowseFrame, PluginCategory, PluginSearch } from "./plugins/BrowsePages";
 import PluginMediaDetail from "./plugins/PluginMediaDetail";
 import LibraryPage from "./plugins/LibraryPage";
 import ApplicationSettings from "./plugins/ApplicationSettings";
 import OpenMedia from "./plugins/OpenMedia";
 import DownloadsPage from "./plugins/DownloadsPage";
 import CacheSettings from "./plugins/CacheSettings";
-import SectionPage from "./plugins/SectionPage";
 import LivePage from "./plugins/LivePage";
 import ArticlePage, { ArticleList } from "./plugins/ArticlePage";
 import FeedPage from "./plugins/FeedPage";
@@ -133,24 +132,35 @@ function Application() {
     } finally { setChangingTvMode(false); }
   }
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const mediaOpener = useRef<HTMLButtonElement | null>(null);
+  const openers = useRef<(HTMLButtonElement | null)[]>([]);
   const previousRoute = useRef({ tab: app.tab, top, depth: app.stack.length });
   useLayoutEffect(() => {
     const previous = previousRoute.current;
     const depth = app.stack.length;
     previousRoute.current = { tab: app.tab, top, depth };
     if ((previous.top?.key ?? previous.tab) === (top?.key ?? app.tab)) return;
-    if (top?.kind === "media") {
-      if (previous.top?.kind !== "media") mediaOpener.current = trigger.current;
-      return;
+    if (depth === 0 && previous.depth === 0) {
+      openers.current = [];
+    } else if (depth > previous.depth) {
+      openers.current.push(trigger.current);
+      trigger.current = null;
+    } else if (depth < previous.depth) {
+      const opener = openers.current.splice(depth)[0];
+      const activeEl = document.activeElement;
+      const lostFocus = !activeEl || activeEl === document.body || !!activeEl.closest("[inert]");
+      if ((previous.top?.kind === "media" || lostFocus) && opener?.isConnected && !opener.closest("[inert]")) {
+        opener.focus({ preventScroll: true });
+        return;
+      }
     }
-    if (previous.top?.kind === "media") {
-      mediaOpener.current?.focus({ preventScroll: true });
-      mediaOpener.current = null;
-      return;
-    }
+    if (top?.kind === "media") return;
     const surface = root.current!.querySelector<HTMLElement>("[data-route-surface]");
     if (!surface) return;
+    if (isTv && depth > previous.depth && top && !document.activeElement?.closest(".hg-titlebar")) {
+      const firstControl = [...surface.querySelectorAll<HTMLElement>("button:not(:disabled), a[href], summary, [tabindex='0']")]
+        .find(el => !el.closest("[hidden], [inert], [aria-hidden=true]") && el.getClientRects().length > 0 && getComputedStyle(el).visibility === "visible");
+      firstControl?.focus({ preventScroll: true });
+    }
     const preset = pointerMotion(surface);
     if (!preset) return;
     const stacked = !!(previous.top || top);
@@ -187,14 +197,24 @@ function Application() {
     root.current!.dataset.input = "keyboard";
     if(isSelectPickerOpen(e.target))return;
     if(isTv && e.key==="Escape" && !e.defaultPrevented){e.preventDefault();backRef.current(isMobile);return;}
-    const target=e.target as HTMLElement;
-    if(e.defaultPrevented||document.querySelector("dialog[open]")||target.closest("input,textarea,select,[contenteditable=true],[role=dialog]"))return;
-    if(e.key==="Escape"){if(runBack(10)){e.preventDefault();return;}if(app.fs){e.preventDefault();app.setFs(false);return;}if(document.fullscreenElement){e.preventDefault();void document.exitFullscreen();return;}if(runBack()){e.preventDefault();return;}app.pop();}
-    else if(e.key==="/"){e.preventDefault();app.setTab("search");}
+    const target = e.target instanceof Element ? e.target : null;
+    if(e.defaultPrevented||document.querySelector("dialog[open]")||target?.closest("[role=dialog]"))return;
+    if(e.key==="Escape"){
+      if(target?.closest("input:not([type=range]),textarea,select,[contenteditable=true]"))return;
+      if(runBack(10)){e.preventDefault();return;}
+      if(app.fs){e.preventDefault();app.setFs(false);return;}
+      if(document.fullscreenElement){e.preventDefault();void document.exitFullscreen();return;}
+      if(runBack()){e.preventDefault();return;}
+      if(app.stack.length){e.preventDefault();app.pop();}
+      else if(target instanceof HTMLInputElement && target.type === "range"){e.preventDefault();target.blur();}
+      return;
+    }
+    if(target?.closest("input,textarea,select,[contenteditable=true]"))return;
+    if(e.key==="/"){e.preventDefault();app.setTab("search");}
     else if(!e.repeat&&e.key==="5")app.openSettings();
     else if(!e.repeat&&["1","2","3","4"].includes(e.key))app.setTab(tabOrder[Number(e.key)-1]);
-  };window.addEventListener("keydown",fn);return()=>window.removeEventListener("keydown",fn);},[app.pop,app.setTab,app.openSettings,app.fs,isTv]);
-  return <div ref={root} className={`absolute inset-0 flex flex-col bg-canvas win-root plat-${app.platform === "harmony" ? "android" : app.platform}`} data-shared-canvas={sharedCanvas || undefined} data-card-columns={app.cardColumns || undefined}
+  };window.addEventListener("keydown",fn);return()=>window.removeEventListener("keydown",fn);},[app.pop,app.setTab,app.openSettings,app.fs,app.stack.length,isTv]);
+  return <div ref={root} className={`absolute inset-0 flex flex-col bg-canvas win-root plat-${isTv ? "tv" : app.platform === "harmony" ? "android" : app.platform}`} data-shared-canvas={sharedCanvas || undefined} data-card-columns={app.cardColumns || undefined}
     data-tv={isTv || undefined}
     data-desktop-tv={app.desktopTvMode || undefined}
     data-mobile-dock={showMobileNav || undefined}
@@ -212,28 +232,26 @@ function Application() {
       "--hg-dialog-exit": `${motion.dialogExit}ms`,
       "--hg-dialog-opacity": motion.opacity,
       "--hg-dialog-transform": dialogTransform(motion),
-      ...(isMobile?{"--sat":"max(env(safe-area-inset-top), 12px)","--sab":nativeDock
+      ...(isMobile && !isTv?{"--sat":"max(env(safe-area-inset-top), 12px)","--sab":nativeDock
         ? "var(--mobile-dock-inset, max(env(safe-area-inset-bottom), 8px))" : "max(env(safe-area-inset-bottom), 16px)"}:{}),
       ...(app.cardColumns?{"--hg-card-cols":app.cardColumns}:{}),
     } as React.CSSProperties}>
-    {!isMobile&&!app.watching&&<DesktopTitleBar/>}
-    {isTv&&<header className="hg-tv-header" hidden={!!top || app.watching}><span className="hg-tv-brand"><img src="/logo.svg" alt=""/>FreeTV</span><MainNavigation tv onManage={()=>manage()}/></header>}
+    {(!isMobile || isTv)&&!app.watching&&(!isTv || !top || top.kind === "settings")&&<DesktopTitleBar/>}
     <div className="relative flex-1 min-h-0 flex hg-app-body"><main className={`relative flex-1 min-w-0 overflow-hidden win-main ${app.watching?"is-watching-main":app.theater?"is-theater-main":""}`}>
       <div className="absolute inset-0" data-route-surface={app.tab==="home"&&!top||undefined} inert={app.tab!=="home"||!!top} hidden={app.tab!=="home"||!!top}>
         <ImmersiveHome active={app.tab==="home"&&!top} open={open} manage={manage} settings={app.openSettings}/>
       </div>
       <div className="absolute inset-0" data-route-surface={app.tab!=="home"&&!top||undefined} inert={!!top} hidden={app.tab==="home"||smartSettingsOpen}>{app.tab!=="home"&&(!top||top.kind==="media"||smartSettingsOpen)&&(app.tab==="category"?<PluginCategory open={open} manage={manage} openContent={(kind,pluginId)=>app.push({kind,pluginId})}/>:app.tab==="search"?<PluginSearch open={open} manage={()=>manage()} active={!canvasPage}/>:<LibraryPage open={open} active={!top}
         tvRemoteEnabled={remote.enabled} openTvRemote={()=>setRemoteOpen(true)}/>)}</div>
-      {app.stack.map((page,i)=><div key={page.key} data-route-surface={page===top||undefined} data-tv-scope={isTv&&page===top||undefined} data-tv-local={remoteAvailable&&(page.kind==="settings"||page.kind==="plugins")||undefined} inert={remoteAvailable&&page!==top} className={`absolute inset-0 ${page.kind==="media"?"":"bg-bg"} ${i===app.stack.length-1?"z-30":i===app.stack.length-2&&top?.kind==="media"&&!app.watching?"pointer-events-none":"invisible pointer-events-none"}`}>
+      {app.stack.map((page,i)=><div key={page.key} data-route-surface={page===top||undefined} data-tv-scope={isTv&&page===top&&app.watching||undefined} data-tv-local={remoteAvailable&&(page.kind==="settings"||page.kind==="plugins")||undefined} inert={remoteAvailable&&page!==top} className={`absolute inset-0 ${page.kind==="media"?"":"bg-bg"} ${i===app.stack.length-1?"z-30":i===app.stack.length-2&&top?.kind==="media"&&!app.watching?"pointer-events-none":"invisible pointer-events-none"}`}>
         {page.kind==="plugins" ? <Plugins onBack={app.pop} focusId={page.focusId} importResultId={page.importResultId} remoteImport={page.remoteImport}/>
-          : page.kind==="settings" ? <ApplicationSettings onBack={app.pop} managePlugins={()=>manage()}
+          : page.kind==="settings" ? <ApplicationSettings active={page === top} managePlugins={()=>manage()}
             setDesktopTvMode={setDesktopTvMode} changingTvMode={changingTvMode}/>
           : page.kind==="cacheSettings" ? <CacheSettings onBack={app.pop}/>
           : page.kind==="openMedia" ? <OpenMedia active={page===top} onBack={app.pop}/>
           : page.kind==="downloads" ? <DownloadsPage active={page===top} onBack={app.pop}/>
           : page.kind==="remoteSmart" ? <SmartRemoteSettings onBack={app.pop}/>
           : page.kind==="remoteSearch" ? <PluginSearch open={open} manage={()=>manage()} active={page === canvasPage} initialQuery={page.query}/>
-          : page.kind==="section" ? <SectionRoute {...page} open={open} onBack={app.pop}/>
           : page.kind==="media" ? <MediaPage pluginId={page.pluginId} mediaId={page.mediaId} item={page.item} start={page.start} reportHandoff={handoff.report} onBack={app.pop} manage={manage} active={i===app.stack.length-1} onSwitch={(pluginId,mediaId,start)=>app.replace({kind:"media",pluginId,mediaId,start})}/>
           : <ContentRoute page={page} active={i===app.stack.length-1}/>}
       </div>)}
@@ -248,19 +266,15 @@ function Application() {
     {app.platform==="windows"&&<ResizeHandles/>}
   </div>;
 }
-function ContentRoute({ page, active }: { page: Extract<import("./store").Page, { kind: "live" | "articles" | "article" | "feed" | "recommendations" }>; active: boolean }) {
+function ContentRoute({ page, active }: { page: Extract<import("./store").Page, { kind: "live" | "articles" | "article" | "feed" }>; active: boolean }) {
   const host = useHost(), app = useStore(), plugin = host.sources.find(p => p.meta.id === page.pluginId);
   if (!plugin) return <BrowseFrame title="来源不可用" tools={<Button size="sm" onClick={app.pop}>返回</Button>}><p>请重新启用该来源。</p></BrowseFrame>;
   const key = plugin.meta.id + plugin.revision;
-  if (page.kind === "recommendations") return <PluginRecommendations key={key} plugin={plugin} open={(pluginId,mediaId,item)=>app.push({kind:"media",pluginId,mediaId,item})} openSection={(pluginId,sectionId,title)=>app.push({kind:"section",pluginId,sectionId,title})} onBack={app.pop}/>;
+  const manage = (id?: string) => { host.clearAuth(); app.push({ kind: "plugins", focusId: id ?? plugin.meta.id }); };
   if (page.kind === "feed") return <FeedPage key={key} plugin={plugin} active={active} onBack={app.pop} openMedia={mediaId => app.push({ kind: "media", pluginId: plugin.meta.id, mediaId })}/>;
-  if (page.kind === "live") return <LivePage key={key} plugin={plugin} active={active} onBack={app.pop}/>;
-  if (page.kind === "articles") return <ArticleList key={key} plugin={plugin} onBack={app.pop} open={articleId => app.push({ kind: "article", pluginId: plugin.meta.id, articleId })}/>;
+  if (page.kind === "live") return <LivePage key={key} plugin={plugin} active={active} onBack={app.pop} manage={manage}/>;
+  if (page.kind === "articles") return <ArticleList key={key} plugin={plugin} onBack={app.pop} open={articleId => app.push({ kind: "article", pluginId: plugin.meta.id, articleId })} manage={manage}/>;
   return <ArticlePage key={key + page.articleId} plugin={plugin} articleId={page.articleId} active={active} onBack={app.pop} openMedia={mediaId => app.push({ kind: "media", pluginId: plugin.meta.id, mediaId })}/>;
-}
-function SectionRoute({pluginId,sectionId,title,open,onBack}:{pluginId:string;sectionId:string;title?:string;open:OpenPluginMedia;onBack:()=>void}) {
-  const plugin=useHost().sources.find(p=>p.meta.id===pluginId);
-  return plugin?<SectionPage key={pluginId+sectionId+plugin.revision} plugin={plugin} sectionId={sectionId} title={title} open={open} onBack={onBack}/>:<BrowseFrame title="来源不可用" tools={<Button size="sm" onClick={onBack}>返回</Button>}><p>请启用该分区的数据源。</p></BrowseFrame>;
 }
 function MediaPage({pluginId,mediaId,item,onBack,manage,active,start,onSwitch,reportHandoff}: {pluginId:string;mediaId:string;item?:MediaItem;onBack:()=>void;manage:()=>void;active:boolean;start?:SourceStart | HandoffStart;reportHandoff: ReturnType<typeof usePlaybackHandoffReceiver>["report"];onSwitch:(pluginId:string,mediaId:string,start?:SourceStart)=>void}) {
   const host=useHost(),plugin=host.sources.find(p=>p.meta.id===pluginId);

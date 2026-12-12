@@ -1,18 +1,16 @@
-[data-tv] {
-  --tv-x: clamp(28px, 4.17vw, 80px);
-  --tv-y: clamp(20px, 5vh, 54px);
-  --tv-control: clamp(40px, 5.2vh, 58px);
-  --tv-label: clamp(15px, 1.46vw, 28px);
-}
-
 :is([data-tv], [data-desktop-tv][data-input=keyboard]) :is(button, a, input, select, textarea, summary, [tabindex="0"]):focus {
   outline: 3px solid var(--hg-control-focus, var(--tv-focus-color, var(--hg-focus))) !important;
   outline-offset: 3px;
   scroll-margin: 9px;
 }
 
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) :is(.hg-tv-header, .hg-player-ui, .cinema-home) {
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) :is(.hg-titlebar-overlay, .hg-player-ui, .cinema-home) {
   --tv-focus-color: var(--hg-media-focus);
+}
+
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-player-ui :is(button, a, input, select, textarea, summary, [tabindex="0"]):focus {
+  outline-width: 2px;
+  outline-offset: 2px;
 }
 
 :is([data-tv], [data-desktop-tv][data-input=keyboard])
@@ -34,6 +32,11 @@
   outline: none !important;
 }
 
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .desktop-seek > input:focus,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-preview-footer input:focus {
+  outline: none !important;
+}
+
 :is([data-tv], [data-desktop-tv][data-input=keyboard]) .refined-page .hg-search-bar:focus-within,
 :is([data-tv], [data-desktop-tv][data-input=keyboard]) [data-slot="input-group"][data-glass-host]:focus-within,
 :is([data-tv], [data-desktop-tv][data-input=keyboard]) .hpp-library-page :is(.library-filter-input, .library-sync-input):focus-within {
@@ -41,166 +44,34 @@
   outline-offset: 2px;
 }
 
-[data-tv] input[data-tv-adjusting]:focus {
-  outline-offset: 6px;
-  background-color: #6be8f733;
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-preview-footer input[data-tv-adjusting]:focus::-webkit-slider-runnable-track {
+  height: 7px;
+  background: linear-gradient(to right, #fff var(--progress), rgba(255, 255, 255, .44) var(--progress));
+  box-shadow: 0 0 16px rgba(255, 255, 255, .45);
 }
 
-.hg-tv-header {
-  position: absolute;
-  inset: 0 0 auto;
-  z-index: 32;
-  display: flex;
-  align-items: center;
-  gap: clamp(16px, 3vw, 52px);
-  padding: var(--tv-y) var(--tv-x) 12px;
-  color: #f6fafc;
-  background: transparent;
-  pointer-events: none;
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-preview-footer input[data-tv-adjusting]:focus::-webkit-slider-thumb {
+  width: 15px;
+  height: 15px;
+  margin-top: -4px;
+  box-shadow: 0 0 0 6px rgba(255, 255, 255, .36), 0 2px 10px rgba(0, 0, 0, .55);
 }
 
-.hg-tv-header[hidden] { display: none; }
-
-[data-tv][data-shared-canvas] .hg-tv-header:not([hidden]) + .hg-app-body {
-  padding-block-start: calc(var(--tv-y) + var(--tv-control) + 12px);
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-preview-footer input[data-tv-adjusting]:focus::-moz-range-track {
+  height: 7px;
+  background: rgba(255, 255, 255, .44);
+  box-shadow: 0 0 16px rgba(255, 255, 255, .45);
 }
 
-[data-tv][data-shared-canvas] .hg-tv-header { --tv-focus-color: var(--hg-focus); }
-[data-tv][data-shared-canvas] .hg-tv-brand { color: var(--p-on); text-shadow: none; }
-
-.hg-tv-brand,
-.hg-tv-nav {
-  display: flex;
-  align-items: center;
-  gap: clamp(8px, 1vw, 18px);
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-preview-footer input[data-tv-adjusting]:focus::-moz-range-progress {
+  height: 7px;
 }
 
-.hg-tv-brand { font-size: clamp(20px, 2vw, 38px); font-weight: 700; text-shadow: 0 1px 6px #0009; }
-.hg-tv-brand img { width: clamp(24px, 2.5vw, 48px); }
-
-.hg-tv-nav button {
-  display: grid;
-  place-items: center;
-  min-height: var(--tv-control);
-  min-width: var(--tv-control);
-  padding: 0 .8em;
-  border: 1px solid #e2f3ff35;
-  border-radius: 999px;
-  background: linear-gradient(145deg, #ffffff17, #ffffff04 58%), var(--hg-media-button-tint);
-  box-shadow: var(--hg-media-rim);
-  font-size: var(--tv-label);
-  white-space: nowrap;
-  pointer-events: auto;
-}
-
-.hg-tv-nav button[aria-current=page] {
-  background: var(--hg-media-button-glass);
-  color: var(--hg-media-on);
-  box-shadow: var(--hg-media-button-rim);
-}
-.hg-tv-nav button[aria-label=设置] { margin-left: .4em; }
-
-[data-tv] .cinema-home { --cinema-inset: var(--tv-x); }
-[data-tv] .cinema-home.has-history .cinema-home-stage { flex-basis: 100%; }
-[data-tv] .cinema-history { padding-bottom: var(--tv-y); }
-[data-tv] .cinema-hero-controls { padding: 32px var(--tv-x) var(--tv-y); gap: 12px; }
-[data-tv] .cinema-hero-copy h1 { font-size: clamp(36px, 4vw, 76px); }
-[data-tv] .cinema-hero-copy p,
-[data-tv] .cinema-hero-controls .cinema-source,
-[data-tv] .cinema-home-empty button { font-size: var(--tv-label); }
-
-[data-tv] .cinema-hero-controls .cinema-actions button,
-[data-tv] .cinema-pager button {
-  min-height: var(--tv-control);
-  min-width: var(--tv-control);
-  font-size: var(--tv-label);
-}
-
-[data-tv] .cinema-hero-controls .cinema-actions button:not(.cinema-play),
-[data-tv] .cinema-pager button {
-  background: #0d171ed1;
-}
-
-[data-tv] .cinema-hero-controls .cinema-actions .cinema-play {
-  width: auto;
-  height: var(--tv-control);
-  aspect-ratio: auto;
-  padding: 0 1em;
-}
-
-[data-tv] .mode-full .hg-watch-heading {
-  padding: var(--tv-y) var(--tv-x) 24px;
-  gap: 16px;
-}
-
-[data-tv] .hg-watch-title h1 { font-size: clamp(22px, 2vw, 38px); }
-[data-tv] .hg-watch-title p { font-size: var(--tv-label); }
-[data-tv] .mode-full .desktop-controls { padding: 18px var(--tv-x) var(--tv-y); }
-[data-tv] .hg-player-times { font-size: var(--tv-label); }
-[data-tv] .desktop-seek { margin-block-end: 8px; }
-[data-tv] .desktop-control-row { column-gap: 28px; }
-[data-tv] .desktop-control-row .player-options { margin-inline-start: 0; }
-[data-tv] .desktop-control-row :is(.player-transport, .player-options) { gap: 12px; }
-[data-tv] .desktop-control-row .player-speed { font-size: var(--tv-label); }
-[data-tv] .player-transport .player-control svg { width: 24px; height: 24px; }
-[data-tv] .desktop-control-row button,
-[data-tv] .hg-watch-heading > button {
-  min-width: var(--tv-control);
-  min-height: var(--tv-control);
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-preview-footer input[data-tv-adjusting]:focus::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  box-shadow: 0 0 0 6px rgba(255, 255, 255, .36), 0 2px 10px rgba(0, 0, 0, .55);
 }
 
 [data-tv] .player-volume-slider { display: none; }
 [data-tv] .player-speed-menu { min-width: 140px; }
-
-.hg-tv-player-panel {
-  position: absolute;
-  z-index: 60;
-  inset: var(--tv-y) var(--tv-x) var(--tv-y) auto;
-  width: min(50vw, 720px);
-  display: flex;
-  flex-direction: column;
-  padding: 16px 20px;
-  border: 1px solid #e2f3ff40;
-  border-radius: 18px;
-  background: #111d25f5;
-  color: #f6fafc;
-  box-shadow: 0 12px 48px #0009;
-}
-
-.hg-tv-player-panel .legacy-panel-body { min-height: 0; overflow: auto; padding: 8px; }
-.hg-tv-player-panel .legacy-panel-heading,
-.hg-tv-player-panel :is(button, select, summary) { font-size: var(--tv-label); }
-.hg-tv-player-panel :is(button, select) { min-height: var(--tv-control); }
-
-[data-tv] .refined-page .hpp-content { padding-inline: var(--tv-x); }
-[data-tv] .refined-page.cinema-settings > .cinema-settings-scroll { padding-inline: var(--tv-x); }
-[data-tv] .refined-page > header { padding-inline: var(--tv-x) !important; }
-[data-tv] .refined-page :is(.hpp-provider-tabs, .refined-search-scroll) { padding-inline: var(--tv-x); }
-[data-tv] .refined-page .refined-search-console { margin-inline: var(--tv-x); }
-[data-tv] .refined-page .hpp-provider-tabs button,
-[data-tv] .refined-page .legacy-search-form,
-[data-tv] .refined-page .refined-search-console > button {
-  min-height: var(--tv-control);
-  font-size: var(--tv-label);
-}
-
-[data-tv] .hpp-library-page .hpp-local-library {
-  grid-template-columns: repeat(auto-fill, minmax(clamp(168px, 24vh, 210px), 1fr));
-  gap: 24px 18px;
-}
-[data-tv] .hpp-library-page .library-sync-trigger,
-[data-tv] .hpp-library-page .library-header-action,
-[data-tv] .hpp-library-page .library-device-button,
-[data-tv] .hpp-library-page .library-sort-wrap,
-[data-tv] .hpp-library-page .library-refresh,
-[data-tv] .hpp-library-page .hpp-library-toolbar button {
-  min-height: var(--tv-control);
-}
-[data-tv] .hpp-library-page .library-refresh {
-  width: var(--tv-control);
-  height: var(--tv-control);
-}
-[data-tv] .hpp-library-page .library-card-menu > summary {
-  width: 36px;
-  height: 36px;
-}

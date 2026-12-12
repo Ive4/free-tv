@@ -67,6 +67,24 @@ fn try_main() -> Result<(), Box<dyn std::error::Error>> {
         println!("cargo:rustc-link-lib=framework=CoreML");
         println!("cargo:rustc-link-lib=framework=Accelerate");
     }
+    if std::env::var_os("CARGO_FEATURE_CUSTOM_PROTOCOL").is_some() {
+        let dist_index =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist/index.html");
+        println!("cargo:rerun-if-changed={}", dist_index.display());
+        let meta = std::fs::metadata(&dist_index).map_err(|error| {
+            format!(
+                "Missing frontend entry {} required for custom-protocol build (run `pnpm build` first): {error}",
+                dist_index.display()
+            )
+        })?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(format!(
+                "Frontend entry {} is empty or not a regular file; run `pnpm build` first.",
+                dist_index.display()
+            )
+            .into());
+        }
+    }
     tauri_build::build();
     // tauri-build links its Common Controls v6 manifest only into binary targets.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")

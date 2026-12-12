@@ -110,7 +110,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await focused(add);
   await press("Enter");
   await page.getByRole("heading", { name: "插件中心", exact: true }).waitFor();
-  await auditTvButtons(page, report, "插件中心 · 未安装", page.locator("[data-tv-scope]"));
+  await auditTvButtons(page, report, "插件中心 · 未安装");
   await press("Escape");
   await focused(add);
 
@@ -216,8 +216,9 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   assert((await dispatch({ action: "import", params: { code } })).ok);
   await page.evaluate(() => window.dispatchEvent(new Event("hpp.changed")));
   await nav.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
-  const themePath = await auditTvButtons(page, report, "设置", page.locator("[data-tv-scope]"), "深色外观");
+  await page.locator(".cinema-settings").waitFor();
+  assert.equal(await nav.getByRole("button", { name: "设置", exact: true }).getAttribute("aria-current"), "page");
+  const themePath = await auditTvButtons(page, report, "设置", undefined, "深色外观");
   const theme = page.getByRole("button", { name: "深色外观", exact: true });
   const dark = await theme.getAttribute("aria-pressed");
   const themeWalk = [];
@@ -260,15 +261,14 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await auditTvButtons(page, report, "首页片源设置", picker);
   await press("Escape");
   await page.getByRole("button", { name: "插件中心", exact: true }).click();
-  const stacked = page.locator("[data-tv-scope]");
+  const stacked = page.locator("[data-route-surface]");
   await stacked.getByRole("button", { name: /查看 本地虚构影院 的设置与日志/ }).waitFor();
-  await auditTvButtons(page, report, "插件中心 · 已安装", stacked);
+  await auditTvButtons(page, report, "插件中心 · 已安装");
   await stacked.getByRole("button", { name: /查看 本地虚构影院 的设置与日志/ }).click();
   await stacked.getByRole("combobox", { name: "站点线路", exact: true }).waitFor();
-  await auditTvButtons(page, report, "插件中心 · 插件详情", stacked);
-  await press("Escape");
-  await stacked.getByRole("button", { name: "导入与订阅", exact: true }).click();
-  await auditTvButtons(page, report, "插件中心 · 导入与订阅", stacked);
+  await auditTvButtons(page, report, "插件中心 · 插件详情");
+  await stacked.getByRole("button", { name: "导入与列表订阅", exact: true }).click();
+  await auditTvButtons(page, report, "插件中心 · 导入与订阅");
   await press("Escape");
   await press("Escape");
   await nav.getByRole("button", { name: "分类", exact: true }).click();
@@ -281,16 +281,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await press("Escape");
   await categoryCard.focus();
   await assertCoverFocus(categoryCard, ".hpp-poster");
-  await page.getByRole("button", { name: "推荐分区 · 本地虚构影院" }).click();
-  const recommendation = page.getByRole("button", { name: /合成影像/ });
-  await recommendation.focus();
-  await assertCoverFocus(recommendation, ".hpp-poster");
-  await auditTvButtons(page, report, "推荐分区", stacked);
-  await stacked.getByRole("button", { name: "查看更多", exact: true }).click();
-  await stacked.locator(".hpp-media-card").waitFor();
-  await auditTvButtons(page, report, "分区列表", stacked);
-  await press("Escape");
-  await press("Escape");
+  assert.equal(await page.getByRole("button", { name: "推荐分区 · 本地虚构影院" }).count(), 0);
   await search.focus();
   await press("Enter");
   await page.locator(".refined-source-list").getByText("本地虚构影院", { exact: true }).waitFor();
@@ -310,7 +301,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   const tvViewport = page.viewportSize();
   for (const viewport of [{ width: 2560, height: 1440 }, { width: 3840, height: 2160 }]) {
     await page.setViewportSize(viewport);
-    assert.equal(await searchColumns(), 7, `TV search poster columns at ${viewport.width}×${viewport.height}`);
+    assert.equal(await searchColumns(), 9, `TV search poster columns at ${viewport.width}×${viewport.height}`);
     await assertCoverFocus(work, "div:first-child");
   }
   await page.setViewportSize(tvViewport);
@@ -320,21 +311,73 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   const detail = page.getByRole("dialog", { name: "作品详情" });
   await detail.waitFor();
   await detail.getByRole("heading", { name: "本地虚构影院", exact: true }).waitFor();
-  await detail.getByRole("button", { name: "立即播放", exact: true }).waitFor();
+  assert.equal(await detail.getByRole("button", { name: "立即播放" }).count(), 0);
+  await detail.locator(".hpp-episodes button:not(:disabled)").first().waitFor();
   await auditTvButtons(page, report, "作品详情", detail);
   await press("Escape");
   await focused(work);
   await press("Enter");
-  await detail.getByRole("button", { name: "立即播放", exact: true }).focus();
+  await detail.locator(".hpp-episodes button:not(:disabled)").first().focus();
   await press("Enter");
 
   const player = page.locator(".mode-full");
   const pause = player.getByRole("button", { name: "暂停", exact: true });
   await page.waitForFunction(() => document.querySelector(".mode-full video")?.currentTime > 0.2);
   await focused(pause);
-  await auditTvButtons(page, report, "播放器", page.locator("[data-tv-scope]"));
+  await auditTvButtons(page, report, "播放器", player);
+  const barLayout = await player.evaluate(root => {
+    const transportButtons = [...root.querySelectorAll(".player-transport .player-control:not(.primary-play)")].map(b => Math.round(b.getBoundingClientRect().height));
+    const primaryPlay = Math.round(root.querySelector(".player-transport .primary-play").getBoundingClientRect().height);
+    const transportRect = root.querySelector(".player-transport").getBoundingClientRect();
+    const optionsRect = root.querySelector(".player-options").getBoundingClientRect();
+    return { transportButtons, primaryPlay, gapBetweenGroups: Math.round(optionsRect.left - transportRect.right) };
+  });
+  assert(barLayout.transportButtons.length > 0 && barLayout.transportButtons.every(h => h <= 40), `TV playback controls match PC height: ${barLayout.transportButtons}`);
+  assert(barLayout.primaryPlay <= 42, `TV primary play matches PC height: ${barLayout.primaryPlay}`);
+  assert(barLayout.gapBetweenGroups > 100, `TV player-options stay right-aligned away from transport: ${barLayout.gapBetweenGroups}`);
+
+  const controlsBar = player.locator(".desktop-controls");
+  const expectControlsHidden = async () => {
+    await page.clock.fastForward(3000);
+    await player.locator(".desktop-controls.is-hidden").waitFor({ state: "attached" });
+    await page.waitForFunction(() => {
+      const root = document.querySelector(".mode-full");
+      const bar = root?.querySelector(".desktop-controls");
+      const head = root?.querySelector(".hg-watch-heading");
+      return root?.classList.contains("is-idle") && bar && head
+        && getComputedStyle(bar).opacity === "0" && getComputedStyle(head).opacity === "0";
+    }, undefined, { timeout: 3000 });
+  };
+  const expectControlsShown = async () => {
+    await page.waitForFunction(() => {
+      const bar = document.querySelector(".mode-full .desktop-controls");
+      return bar && !bar.classList.contains("is-hidden") && Number(getComputedStyle(bar).opacity) > 0.95;
+    }, undefined, { timeout: 3000 });
+  };
+  await expectControlsHidden();
+  await press("Enter");
+  await expectControlsShown();
+  await pause.waitFor();
+
+  const speed = player.getByRole("button", { name: "倍速", exact: true });
+  await speed.focus();
+  await press("Enter");
+  const speedMenu = player.getByRole("menu");
+  await speedMenu.waitFor();
+  await page.clock.fastForward(3000);
+  assert.equal(await controlsBar.evaluate(el => el.classList.contains("is-hidden")), false);
+  await press("Escape");
+  await focused(speed);
+  await expectControlsHidden();
+  await press("Enter");
+  await expectControlsShown();
+
+  await pause.focus();
   await press("Enter");
   await player.getByRole("button", { name: "播放", exact: true }).waitFor();
+  await page.clock.fastForward(3000);
+  assert.equal(await controlsBar.evaluate(el => el.classList.contains("is-hidden")), false);
+  report.passed.push("TV playback controls match PC sizing, auto-hide when idle, stay visible while paused or menu-open, and wake on first key");
   const seek = player.getByRole("slider", { name: "播放进度" });
   await page.waitForFunction(() => document.querySelector(".mode-full video")?.duration > 5);
   await press("ArrowUp");
@@ -347,10 +390,8 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await focused(seek);
   assert.equal(await seek.getAttribute("data-tv-adjusting"), null);
 
-  const speed = player.getByRole("button", { name: "倍速", exact: true });
   await speed.focus();
   await press("Enter");
-  const speedMenu = player.getByRole("menu");
   await auditTvButtons(page, report, "播放器 · 倍速", speedMenu);
   await press("Escape");
   await focused(speed);
@@ -358,7 +399,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   const episodes = player.getByRole("button", { name: "选集", exact: true });
   await episodes.focus();
   await press("Enter");
-  const panel = player.getByRole("dialog", { name: "选集" });
+  const panel = player.getByRole("complementary", { name: "选集" });
   await panel.waitFor();
   await auditTvButtons(page, report, "播放器 · 选集", panel);
   for (const key of ["ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"]) {
@@ -381,7 +422,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
     const state = await page.waitForFunction(text => window.testTvPlayback?.selectable && window.testTvPlayback.episodeLabel.includes(text) && window.testTvPlayback, label, { timeout: 8000 }).catch(async cause => {
       const detail = await page.evaluate(() => ({
         playback: window.testTvPlayback && { episode: window.testTvPlayback.episodeLabel, selectable: window.testTvPlayback.selectable },
-        panel: document.querySelector('.mode-full [role="dialog"]')?.textContent?.trim().slice(0, 60),
+        panel: document.querySelector(".mode-full .desktop-dock-panel.is-open")?.textContent?.trim().slice(0, 60),
         playing: !!document.querySelector(".mode-full video")?.currentSrc,
       }));
       throw new Error(`Waiting for ${label}: ${JSON.stringify(detail)}`, { cause });
@@ -506,36 +547,37 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await category.click();
   await page.getByRole("button", { name: "信息流 · 本地虚构影院", exact: true }).click();
   await stacked.locator(".cinema-feed .hg-player-ui").waitFor();
-  await auditTvButtons(page, report, "信息流", stacked);
+  await auditTvButtons(page, report, "信息流");
   await press("Escape");
 
   const extra = (await readFile(join(root, "src-tauri/crates/hpp/tests/fixtures/extra-content.js"), "utf8")).replaceAll("__FIXTURE_BASE__", base);
   assert((await dispatch({ action: "import", params: { code: extra } })).ok);
   await page.evaluate(() => window.dispatchEvent(new Event("hpp.changed")));
-  await page.getByRole("navigation", { name: "分类片源", exact: true }).getByRole("button", { name: /虚构直播图文/ }).click();
+  await page.getByRole("button", { name: "展开全部片源", exact: true }).click();
+  await page.getByRole("dialog", { name: "全部片源", exact: true }).getByRole("button", { name: "虚构直播图文", exact: true }).click();
   await page.getByRole("button", { name: "直播 · 虚构直播图文", exact: true }).click();
   const channel = stacked.getByRole("button", { name: /虚构频道一/ });
   await channel.waitFor();
-  await auditTvButtons(page, report, "直播频道", stacked);
+  await auditTvButtons(page, report, "直播频道");
   await channel.click();
   await page.waitForFunction(() => document.querySelector(".cinema-live-stage video")?.currentTime > 0.5);
-  await auditTvButtons(page, report, "直播播放", stacked);
+  await auditTvButtons(page, report, "直播播放");
   await stacked.getByRole("button", { name: "节目单", exact: true }).click();
   await stacked.getByText("虚构节目单", { exact: true }).waitFor();
   await stacked.locator(".hpp-content-settings summary").click();
-  await auditTvButtons(page, report, "直播 · 播放设置", stacked);
+  await auditTvButtons(page, report, "直播 · 播放设置");
   await press("Escape");
   await page.getByRole("button", { name: "图文 · 虚构直播图文", exact: true }).click();
   const article = stacked.getByRole("button", { name: /虚构图文正文/ });
   await article.waitFor();
-  await auditTvButtons(page, report, "图文列表", stacked);
+  await auditTvButtons(page, report, "图文列表");
   await article.click();
   const articlePlay = stacked.getByRole("button", { name: "播放文内视频", exact: true });
   await articlePlay.waitFor();
-  await auditTvButtons(page, report, "图文详情", stacked);
+  await auditTvButtons(page, report, "图文详情");
   await articlePlay.click();
   await page.waitForFunction(() => document.querySelector("[aria-label='图文视频播放器'] video")?.currentTime > 0.5);
-  await auditTvButtons(page, report, "图文视频", stacked);
+  await auditTvButtons(page, report, "图文视频");
   await page.close();
   await testPhoneRemote({ browser, connectPage, dispatch, ui, root, report });
   assert.deepEqual(report.tvFocus.flatMap(({ surface, missing }) => missing.map(button => `${surface} / ${button}`)), []);
@@ -592,13 +634,14 @@ export async function testPhoneRemote({ browser, connectPage, dispatch, ui, root
   }, { html: remoteHtml, css: remoteCss });
   await phoneNav.getByRole("button", { name: "我的", exact: true }).click();
   const libraryTabs = phone.getByRole("navigation", { name: "片库分栏" });
-  assert.deepEqual(await libraryTabs.getByRole("button").allTextContents(), ["收藏", "历史", "电视"]);
+  assert.deepEqual(await libraryTabs.getByRole("button").allTextContents(), ["收藏", "历史", "离线下载", "电视"]);
   const tvTab = libraryTabs.getByRole("button", { name: "电视", exact: true });
   await tvTab.click();
   const tvs = phone.getByRole("region", { name: "我的电视", exact: true });
   await tvs.getByRole("button", { name: "扫描电视二维码" }).waitFor();
   assert.equal(await tvTab.getAttribute("aria-pressed"), "true");
-  assert(await phone.getByRole("heading", { name: "我的", exact: true }).isVisible());
+  assert.equal(await phoneNav.getByRole("button", { name: "我的", exact: true }).getAttribute("aria-current"), "page");
+  assert.equal(await phone.getByRole("heading", { name: "我的", exact: true }).count(), 0);
   assert(await phoneNav.isVisible());
   assert.equal(await phone.getByRole("textbox", { name: "筛选片库作品" }).count(), 0);
   await libraryTabs.getByRole("button", { name: "历史", exact: true }).click();
@@ -886,12 +929,18 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     });
     report.passed.push("Both opening plugin management locally and sending a remote import cancel the covered search and drop late results");
     await searchMode("全部").click();
+    await send({ kind: "back" });
     await nav.getByRole("button", { name: "首页", exact: true }).click();
 
     assert.equal(await send({ kind: "search", query: "虚构" }), "电视已接受搜索。");
     const searchTarget = await remoteTarget(field, "搜索所有插件");
     assert.match(await send({ kind: "fill", field: searchTarget.id, value: "测试片名", public: true }), /^已填入电视/);
     assert.equal(await field.inputValue(), "测试片名");
+    assert.equal(await nav.count(), 0);
+    await send({ kind: "back" });
+    await nav.getByRole("button", { name: "搜索", exact: true }).click();
+    const searchInput = desktop.getByRole("textbox", { name: "搜索所有插件" });
+    await searchInput.focus();
     await send({ kind: "move", direction: "up" });
     const focusedTab = nav.locator("button:focus");
     await focusedTab.waitFor({ timeout: 3000 });
@@ -903,16 +952,9 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     const destination = await focusedTab.getAttribute("aria-label");
     await send({ kind: "confirm" });
     assert.equal(await nav.getByRole("button", { name: destination, exact: true }).getAttribute("aria-current"), "page");
-    report.passed.push("Desktop phone remote reaches and activates top navigation from a search page");
+    report.passed.push("Desktop phone remote hides navigation on secondary search and reaches/activates top navigation from primary search");
 
-    const reachTopFrom = async heading => {
-      await desktop.getByRole("heading", { name: heading, exact: true }).waitFor();
-      await desktop.getByRole("button", { name: "返回", exact: true }).focus();
-      await send({ kind: "move", direction: "up" });
-      await focusedTab.waitFor({ timeout: 3000 });
-    };
     await nav.getByRole("button", { name: "设置", exact: true }).click();
-    await reachTopFrom("设置");
     const theme = desktop.getByRole("button", { name: "深色外观", exact: true });
     const dark = await theme.getAttribute("aria-pressed");
     await theme.focus();
@@ -926,8 +968,9 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     report.passed.push("Phone remote toggles appearance and leaves security settings local");
     await desktop.getByRole("button", { name: "插件中心", exact: true }).focus();
     assert.equal(await send({ kind: "confirm" }), "已确认电视焦点。");
-    await reachTopFrom("插件中心");
-    report.passed.push("Desktop phone remote reaches top navigation from Settings and Plugin Center");
+    await desktop.getByRole("heading", { name: "插件中心", exact: true }).waitFor();
+    assert.equal(await nav.count(), 0);
+    report.passed.push("Desktop phone remote enters Plugin Center cleanly without top navigation");
 
     const importTab = desktop.getByRole("button", { name: "导入与列表订阅", exact: true });
     await importTab.focus();
@@ -959,6 +1002,7 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     assert.match(await send({ kind: "fill", field: passwordTarget.id, value: fixturePassword, public: false }), /^已填入电视/);
     assert.equal(await password.inputValue(), fixturePassword);
 
+    await desktop.getByRole("button", { name: "返回", exact: true }).click();
     await nav.getByRole("button", { name: "设置", exact: true }).click();
     await desktop.getByRole("button", { name: "打开缓存设置" }).click();
     const limit = desktop.getByRole("spinbutton", { name: "图片缓存上限" });
@@ -986,13 +1030,16 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     }
     await send({ kind: "back" });
     await detail.waitFor({ state: "hidden" });
-    await field.focus();
+    await send({ kind: "back" });
+    await nav.getByRole("button", { name: "搜索", exact: true }).click();
+    await searchInput.focus();
     await send({ kind: "move", direction: "up" });
     await focusedTab.waitFor({ timeout: 3000 });
     report.passed.push("Desktop phone remote stays within an open detail dialog and can return to top navigation after closing it");
 
+    await send({ kind: "search", query: "虚构" });
     await work.click();
-    await detail.locator("footer button:enabled").focus({ timeout: 5000 });
+    await detail.locator(".hpp-episodes button:not(:disabled)").first().focus({ timeout: 5000 });
     await send({ kind: "confirm" });
     const player = desktop.locator(".mode-full");
     await desktop.waitForFunction(() => document.querySelector(".mode-full video")?.currentTime > 0.2, undefined, { timeout: 6000 });

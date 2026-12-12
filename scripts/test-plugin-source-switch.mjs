@@ -1,4 +1,4 @@
-import { openRecommendations, selectCategorySource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
+import { selectCategorySource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -23,8 +23,8 @@ export async function testPluginSourceSwitch({ page, dispatch, root, base, outpu
     await page.locator("video").click();
     await saved;
   };
-  await page.reload(); await openRecommendations(page,"原始虚构源");
-  await page.getByLabel("原始虚构源的推荐").getByRole("button", { name: /跨源合成作品/ }).click();
+  await page.reload(); await selectCategorySource(page,"原始虚构源");
+  await page.locator(".category-listing").getByRole("button", { name: /跨源合成作品/ }).click();
   await chooseEpisode(page, 'a:actual');
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
   await pauseAt(2);
@@ -145,6 +145,7 @@ async function testLinkedSourceResume({ page, dispatch, base, report }) {
       const ep=(id,episodeNumber)=>({id,index:episodeNumber,season:2,episodeNumber,label:id});
       export default hg=>({
         home:{getSections(){return {items:[{id:"resume",layout:"row",items:${JSON.stringify(cases)}.map(item)}]};}},
+        catalog:{getCategories(){return [{id:"all",label:"全部"}];},list(){return {items:${JSON.stringify(cases)}.map(item),next:null};}},
         media:{
           getDetail({id}){return {...item(id),playlists:[{id:"main",episodes:${fromOld}
             ? [ep("old:4",4),ep("old:5",5)]
@@ -174,7 +175,7 @@ async function testLinkedSourceResume({ page, dispatch, base, report }) {
   });
   const start = async id => {
     await page.reload();
-    await openRecommendations(page, title);
+    await selectCategorySource(page, title);
     await page.getByRole("button", { name:title + id, exact:false }).first().click();
     await chooseEpisode(page, "old:4");
     await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0);

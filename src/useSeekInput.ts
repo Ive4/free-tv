@@ -37,6 +37,7 @@ export function useSeekInput({ time, duration, enabled = true, resetKey, hoverEn
   const displayTime = preview ?? time;
   return {
     time: displayTime,
+    scrubbing: preview !== null,
     hoverTime: seekable && hoverEnabled && hover && hover.key === resetKey ? hover.time : null,
     inputProps: {
       disabled: !seekable, min: 0, max: seekable ? duration : 1, step: .01,
@@ -48,7 +49,8 @@ export function useSeekInput({ time, duration, enabled = true, resetKey, hoverEn
         if (!seekable || e.button !== 0 || pointer.current) return;
         setHover(null);
         e.preventDefault();
-        e.currentTarget.focus({ preventScroll: true });
+        const active = e.currentTarget.ownerDocument.activeElement;
+        if (active instanceof HTMLElement && active !== e.currentTarget.ownerDocument.body) active.blur();
         const target = targetAt(e);
         pointer.current = { id: e.pointerId, x: e.clientX, moved: false, target, el: e.currentTarget };
         e.currentTarget.setPointerCapture(e.pointerId);

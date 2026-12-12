@@ -1,4 +1,4 @@
-import { openSettings, openRecommendations, selectCategorySource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
+import { openSettings, selectCategorySource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 
@@ -7,6 +7,7 @@ export async function testResolverPreferences({ page, dispatch, base, output, re
   const source = `export const meta={id:"${sourceId}",name:"站点路由影院",version:"1.0.0",protocol:1};
     export default ()=>({
       home:{getSections(){return {items:[{id:"route",layout:"row",title:"解析器站点测试",items:[{id:"route",title:"站点路由作品"}]}]};}},
+      catalog:{getCategories(){return [{id:"all",label:"全部"}];},list(){return {items:[{id:"route",title:"站点路由作品"}],next:null};}},
       media:{getDetail(){return {id:"route",title:"站点路由作品",playlists:[{id:"main",episodes:[{id:"a",index:1,label:"站点甲"},{id:"b",index:2,label:"站点乙"},{id:"pinned",index:3,label:"指定解析器"}]}]};},
         resolvePlayback(p){return {streams:[{kind:"page",url:"https://playback-"+(p.episodeId==="b"?"b":"a")+".example/private-watch?token=secret-page-token",...(p.episodeId==="pinned"?{resolverId:"${ids[0]}"}:{})}]};}},
       live:{getGroups(){return [{id:"group",label:"路由频道组"}];},listChannels(){return {items:[{id:"channel",name:"站点甲直播"}]};},resolve(){return {streams:[{kind:"page",url:"https://playback-a.example/live-private?token=secret-page-token"}]};}}
@@ -25,7 +26,7 @@ export async function testResolverPreferences({ page, dispatch, base, output, re
   const selected = async name => { await choose(name).and(page.locator(".selected")).waitFor(); assert.match(await choose(name).getAttribute("class"), /selected/); };
   const playing = () => page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.3);
   const openDetail = async () => {
-    await openRecommendations(page,"站点路由影院");
+    await selectCategorySource(page,"站点路由影院");
     await page.getByRole("button", { name: /站点路由作品/ }).click();
     await playerPanel(page, '详情');
     await page.getByRole("heading", { name: "站点路由作品", exact: true }).last().waitFor();

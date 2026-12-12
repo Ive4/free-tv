@@ -1,13 +1,13 @@
-import { isMobile } from "../environment";
+import { isAndroidTv, isMobile } from "../environment";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+const compact = isMobile && !isAndroidTv;
 import { Button, GlassNativeSelect, IconButton, Panel, SegmentedControl } from "../components/ui";
 import { useHost } from "./HostContext";
 import { pluginCommand, pluginError, type InstalledPlugin } from "./client";
 import { peekMetadata } from "./metadataCache";
 import { usePluginRequests } from "./usePluginRequests";
-import type { Category, Filter, FilterOption, MediaItem, Section } from "./protocol";
+import type { Category, Filter, FilterOption, MediaItem } from "./protocol";
 import MediaCards from "./MediaCards";
-import type { OpenSection } from "./SectionPage";
 import { searchHitKey, type SearchHit } from "./searchModel";
 import { PageLoadMore, usePagedPlugin } from "./usePagedPlugin";
 import SearchPosters from "./SearchPosters";
@@ -15,6 +15,7 @@ import CategorySourcePicker from "./CategorySourcePicker";
 import PluginListFeedback from "./PluginListFeedback";
 import SourceStrip from "./SourceStrip";
 import { SourceTypeLabel, sourceType } from "./sourceGroups";
+import SourceDiagnosisDialog, { type SourceDiagnosisContext } from "./SourceDiagnosisDialog";
 import { useSearchResults, type SearchSourceResult } from "./useSearchResults";
 import { ICpu, IGrid, IChevR, ISearch, IClose, ISettings, IFireF, IFileText, IList, ITheater, ICheck, IChevronDown, IHist, ISource } from "../icons";
 import { GlassLayer } from "../components/liquid-glass/glass-layer";
@@ -86,54 +87,27 @@ export function useManualInvalidAction(plugin: InstalledPlugin, onSuccess?: () =
   return { marking, markError, markInvalid };
 }
 
-export function PluginRecommendations({plugin,open,openSection,onBack}:{plugin:InstalledPlugin;open:OpenMedia;openSection:OpenSection;onBack:()=>void}) {
-  const [refresh,setRefresh]=useState(0);
-  const { marking, markError, markInvalid } = useManualInvalidAction(plugin, onBack);
-  return <BrowseFrame className="cinema-content-page" title={plugin.meta.name + " · 推荐分区"} tools={<><Button size="sm" onClick={()=>setRefresh(n=>n+1)}>刷新推荐</Button><Button size="sm" onClick={onBack}>返回</Button></>}><HomeSource plugin={plugin} open={open} openSection={openSection} refreshToken={refresh} marking={marking} markError={markError} onMarkInvalid={() => void markInvalid()}/></BrowseFrame>;
-}
-function HomeSource({plugin:p,open,openSection,refreshToken,marking,markError,onMarkInvalid}:{plugin:InstalledPlugin;open:OpenMedia;openSection:OpenSection;refreshToken:number;marking:boolean;markError:string;onMarkInvalid:()=>void}) {
-  const list=usePagedPlugin<Section>({plugin:p,method:"home.getSections",limit:20}),lastRefresh=useRef(refreshToken);
-  const sections=list.page?.items.filter(s=>s.items.length>0) ?? [];
-  useEffect(()=>{if(lastRefresh.current!==refreshToken){lastRefresh.current=refreshToken;list.refresh();}},[refreshToken]);
-  return <section className="hpp-home-source" aria-label={p.meta.name+"的推荐"}><Notice error={list.error||list.warning||markError}/>
-    {list.error&&<div className="category-state-actions">
-      <Button size="sm" onClick={list.retry}>重试 {p.meta.name}</Button>
-      {!p.sourceInvalid&&<Button size="sm" className="danger" disabled={marking} onClick={onMarkInvalid}>设为无效片源</Button>}
-    </div>}
-    {list.busy&&!list.page&&<div className="hpp-skeleton" aria-label="正在加载推荐"/>}
-    {sections.map(s=><HomeSection key={s.id} plugin={p} section={s} open={open} openSection={openSection}/>)}
-    {list.page && !sections.length && list.page.next == null && !list.busy && !list.error && <div className="category-source-feedback">
-      <p className="cinema-content-state">暂无推荐作品。</p>
-      {!p.sourceInvalid&&<div className="category-state-actions">
-        <Button size="sm" className="danger" disabled={marking} onClick={onMarkInvalid}>设为无效片源</Button>
-      </div>}
-    </div>}
-    {list.page?.next != null && <PageLoadMore next={list.page.next} busy={list.busy} error={list.error} more={list.more} label={"更多推荐分区 · "+p.meta.name}/>}
-  </section>;
-}
-function HomeSection({plugin:p,section:s,open,openSection}:{plugin:InstalledPlugin;section:Section;open:OpenMedia;openSection:OpenSection}) {
-  return <section className={`hpp-section hpp-layout-${s.layout}`}><div className="hpp-section-title"><h2>{s.title||"推荐"}<small>{p.meta.name}</small></h2>{s.more&&p.methods.includes("home.listSection")&&<Button size="sm" onClick={()=>openSection(p.meta.id,s.id,s.title)}>查看更多</Button>}</div><MediaCards pluginId={p.meta.id} items={s.items} landscape={s.layout==="banner"||s.imageAspect==="landscape"} open={i=>open(p.meta.id,i.id,i)}/></section>;
-}
 export function FilterControls({filters,values,change}:{filters:Filter[];values:Record<string,string[]>;change:(v:Record<string,string[]>)=>void}) {
   return <div className="hpp-filters browse-filters">{filters.map(f=><fieldset key={f.id}><legend>{f.label}</legend>{f.options.map(o=>{const checked=(values[f.id]||[]).includes(o.id);return <label key={o.id} className={checked?"is-checked":undefined}><input type={f.multiple?"checkbox":"radio"} name={`filter-${f.id}`} checked={checked} onChange={e=>change({...values,[f.id]:f.multiple?e.target.checked?[...(values[f.id]||[]),o.id]:(values[f.id]||[]).filter(id=>id!==o.id):[o.id]})}/>{o.label}</label>;})}<Button size="sm" aria-pressed={!values[f.id]?.length} onClick={()=>change({...values,[f.id]:[]})}>不限</Button></fieldset>)}</div>;
 }
 export function PluginCategory({ open, manage, openContent }: {
   open: OpenMedia;
-  manage: () => void;
-  openContent?: (kind: "live" | "articles" | "feed" | "recommendations", pluginId: string) => void;
+  manage: (focusId?: string) => void;
+  openContent?: (kind: "live" | "articles" | "feed", pluginId: string) => void;
 }) {
   const { plugins, discoverySources, reload } = useHost();
   const [selected, setSelected] = useState("");
   const [recentInvalid, setRecentInvalid] = useState<RecentManualInvalid | null>(() => pendingCategoryUndo);
   const [marking, setMarking] = useState(false);
   const [markError, setMarkError] = useState("");
+  const [diagnosis, setDiagnosis] = useState<{ plugin: InstalledPlugin; context: SourceDiagnosisContext } | null>(null);
   const categoryChoices = useRef(new Map<string, string>());
-  const available = discoverySources.filter(p => ["catalog.getCategories", "home.getSections", "live.resolve", "articles.list", "feed.list"]
+  const available = discoverySources.filter(p => ["catalog.getCategories", "live.resolve", "articles.list", "feed.list"]
     .some(method => p.methods.includes(method)));
   const current = available.find(p => p.meta.id === selected) || available[0];
   const currentId = current?.meta.id || "";
   useEffect(() => { setSelected(currentId); }, [currentId]);
-  useEffect(() => { setMarkError(""); }, [currentId]);
+  useEffect(() => { setMarkError(""); setDiagnosis(null); }, [currentId]);
   useEffect(() => {
     if (!pendingCategoryUndo) return;
     const pending = pendingCategoryUndo;
@@ -178,110 +152,175 @@ export function PluginCategory({ open, manage, openContent }: {
     }
   }, [marking, reload]);
 
-  return <div className={"hpp-page hpp-category-page refined-page discovery-page" + (isMobile ? " refined-mobile" : "")}>
-    <header className="shrink-0 px-4 pb-2" style={{ paddingTop: "calc(var(--sat,0px) + 14px)" }}>
-      <h1 className="text-[24px] font-bold text-on leading-none">分类</h1>
-    </header>
-    {available.length > 0 && <CategorySourcePicker plugins={available} selectedId={currentId} onSelect={setSelected}/>}
-    <div className="hpp-scroll"><div className="hpp-content">
-      <Notice error={markError}/>
-      {undoEntry && <div className="category-invalid-banner" role="status">
-        <span>已将「{undoEntry.name}」设为无效</span>
-        <div className="category-invalid-banner-actions">
-          <Button size="sm" disabled={marking} onClick={() => void undoInvalid(undoEntry)}>撤销</Button>
-          <IconButton size="sm" aria-label="关闭无效提示" onClick={() => setRecentInvalid(null)}><IClose size={16}/></IconButton>
-        </div>
-      </div>}
-      {!current ? <EmptySources manage={manage}/> : <>
-          {openContent && <nav className="hpp-content-entries" aria-label="其他内容">
-            {([["recommendations", "home.getSections", "推荐分区", IGrid], ["live", "live.resolve", "直播", ITheater], ["articles", "articles.list", "图文", IFileText], ["feed", "feed.list", "信息流", IList]] as const)
-              .filter(([, method]) => current.methods.includes(method)).map(([kind, , label, Icon]) =>
-                <Button size="sm" key={kind} aria-label={label + " · " + current.meta.name} onClick={() => openContent(kind, current.meta.id)}>
+  const contentEntries = current && openContent
+    ? ([["live", "live.resolve", "直播", ITheater], ["articles", "articles.list", "图文", IFileText], ["feed", "feed.list", "信息流", IList]] as const)
+      .filter(([, method]) => current.methods.includes(method))
+    : [];
+  const hasCatalog = Boolean(current?.methods.includes("catalog.getCategories"));
+  const { tree, root, active, error: treeError, retry: retryTree, select: selectCategory } = useCategoryDirectory(
+    hasCatalog ? current : undefined,
+    id => categoryChoices.current.get(id),
+    (pluginId, categoryId) => categoryChoices.current.set(pluginId, categoryId),
+  );
+  const resultsScroll = useRef<HTMLDivElement>(null);
+  const activeCategoryKey = current ? `${current.meta.id}:${current.revision}:${active?.id ?? ""}` : "";
+
+  useLayoutEffect(() => {
+    if (resultsScroll.current) resultsScroll.current.scrollTop = 0;
+  }, [activeCategoryKey]);
+
+  const hasResultBanner = Boolean(markError || undoEntry || contentEntries.length || (treeError && tree?.length));
+
+  return <div className={"hpp-page hpp-category-page refined-page discovery-page" + (compact ? " refined-mobile" : "")}>
+    <div className="category-page-body">
+      {!current ? <>
+        {(markError || undoEntry) && <div className="category-page-preamble">
+          <Notice error={markError}/>
+          {undoEntry && <div className="category-invalid-banner" role="status">
+            <span>已将「{undoEntry.name}」设为无效</span>
+            <div className="category-invalid-banner-actions">
+              <Button size="sm" disabled={marking} onClick={() => void undoInvalid(undoEntry)}>撤销</Button>
+              <IconButton size="sm" aria-label="关闭无效提示" onClick={() => setRecentInvalid(null)}><IClose size={16}/></IconButton>
+            </div>
+          </div>}
+        </div>}
+        <div className="hpp-scroll"><div className="hpp-content"><EmptySources manage={() => manage()}/></div></div>
+      </> : <div className="refined-category-layout">
+        <aside className="refined-category-sidebar">
+          <CategorySourcePicker plugins={available} selectedId={currentId} onSelect={setSelected}/>
+          {hasCatalog && tree && tree.length > 0 && root && <div className="refined-category-directory category-directory">
+            <h2>分类目录</h2>
+            <nav aria-label="分类目录">{tree.map(category => <button key={category.id}
+              aria-pressed={root.id === category.id} onClick={() => selectCategory(category.children?.[0] || category)}>
+              {category.label}
+            </button>)}</nav>
+          </div>}
+        </aside>
+        <div className="refined-category-results">
+          {hasResultBanner && <div className="category-page-preamble">
+            <Notice error={markError}/>
+            {undoEntry && <div className="category-invalid-banner" role="status">
+              <span>已将「{undoEntry.name}」设为无效</span>
+              <div className="category-invalid-banner-actions">
+                <Button size="sm" disabled={marking} onClick={() => void undoInvalid(undoEntry)}>撤销</Button>
+                <IconButton size="sm" aria-label="关闭无效提示" onClick={() => setRecentInvalid(null)}><IClose size={16}/></IconButton>
+              </div>
+            </div>}
+            {contentEntries.length > 0 && <nav className="hpp-content-entries" aria-label="其他内容">
+              {contentEntries.map(([kind, , label, Icon]) =>
+                <Button size="sm" key={kind} aria-label={label + " · " + current.meta.name} onClick={() => openContent!(kind, current.meta.id)}>
                   <span className="category-entry-icon"><Icon size={18}/></span><strong>{label}</strong><IChevR size={16}/>
                 </Button>)}
-          </nav>}
-          {current.methods.includes("catalog.getCategories") ? <CategorySource key={currentId + current.revision}
-            plugin={current} open={open} initialCategory={categoryChoices.current.get(currentId)}
-            remember={id => categoryChoices.current.set(currentId, id)}
-            marking={marking} onMarkInvalid={() => void markInvalid(current)}/>
-            : <p className="hpp-muted">选择上方内容入口开始浏览。</p>}
-        </>}
-    </div></div>
+            </nav>}
+            {treeError && !!tree?.length && <div className="category-source-feedback">
+              <Notice error={treeError}/>
+              <div className="category-state-actions">
+                <Button size="sm" onClick={retryTree}>重试分类</Button>
+                <Button size="sm" disabled={marking} onClick={() => setDiagnosis({ plugin: current, context: { scene: "分类目录", error: treeError, onRetry: retryTree } })}>诊断</Button>
+                <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid(current)}>设为无效片源</Button>
+              </div>
+            </div>}
+          </div>}
+          {!hasCatalog ? <div className="hpp-scroll"><div className="hpp-content"><p className="hpp-muted">选择上方内容入口开始浏览。</p></div></div>
+            : treeError && !tree?.length ? <div className="hpp-scroll"><div className="hpp-content"><div className="category-source-feedback">
+              <Notice error={treeError}/>
+              <div className="category-state-actions">
+                <Button size="sm" onClick={retryTree}>重试分类</Button>
+                <Button size="sm" disabled={marking} onClick={() => setDiagnosis({ plugin: current, context: { scene: "分类目录", error: treeError, onRetry: retryTree } })}>诊断</Button>
+                <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid(current)}>设为无效片源</Button>
+              </div>
+            </div></div></div>
+              : !tree ? <div className="category-results-scroll hpp-scroll"><CategoryLoading label="正在加载分类"/></div>
+                : !tree.length || !root || !active ? <div className="hpp-scroll"><div className="hpp-content"><div className="category-source-feedback">
+                  <p className="hpp-muted">片源暂未提供分类内容。</p>
+                  <div className="category-state-actions">
+                    <Button size="sm" disabled={marking} onClick={() => setDiagnosis({ plugin: current, context: { scene: "分类目录", error: "片源暂未提供分类内容", onRetry: retryTree } })}>诊断</Button>
+                    <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid(current)}>设为无效片源</Button>
+                  </div>
+                </div></div></div>
+                  : <>
+                    {!!root.children?.length && <nav className="hpp-category-tree category-children" aria-label="子分类">
+                      {root.children.map(child => <Button size="sm" key={child.id} aria-pressed={active.id === child.id}
+                        className={active.id === child.id ? "selected" : ""} onClick={() => selectCategory(child)}>{child.label}</Button>)}
+                    </nav>}
+                    <div ref={resultsScroll} className="category-results-scroll hpp-scroll">
+                      <CategoryListing key={`${currentId}:${current.revision}:${active.id}`} category={active} plugin={current} open={open} marking={marking}
+                        onDiagnose={context => setDiagnosis({ plugin: current, context })}
+                        onMarkInvalid={() => void markInvalid(current)}/>
+                    </div>
+                  </>}
+        </div>
+      </div>}
+    </div>
+    {diagnosis && (
+      <SourceDiagnosisDialog
+        key={diagnosis.plugin.meta.id}
+        plugin={diagnosis.plugin}
+        context={diagnosis.context}
+        marking={marking}
+        onClose={() => setDiagnosis(null)}
+        onManage={id => manage(id)}
+        onMarkInvalid={() => void markInvalid(plugins.find(p => p.meta.id === diagnosis.plugin.meta.id) ?? diagnosis.plugin)}
+      />
+    )}
   </div>;
 }
 
-function CategorySource({ plugin, open, initialCategory, remember, marking, onMarkInvalid }: {
-  plugin: InstalledPlugin;
-  open: OpenMedia;
-  initialCategory?: string;
-  remember: (id: string) => void;
-  marking: boolean;
-  onMarkInvalid: () => void;
-}) {
+function useCategoryDirectory(
+  plugin: InstalledPlugin | undefined,
+  remembered: (pluginId: string) => string | undefined,
+  saveChoice: (pluginId: string, categoryId: string) => void,
+) {
   const request = usePluginRequests();
-  const [tree, setTree] = useState<Category[] | null>(() => peekMetadata<Category[]>(plugin, "catalog.getCategories", {}) ?? null);
-  const [selected, setSelected] = useState(initialCategory);
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
+  const sourceKey = plugin ? `${plugin.meta.id}:${plugin.revision}` : "";
+  const [state, setState] = useState(() => ({
+    sourceKey,
+    tree: plugin ? (peekMetadata<Category[]>(plugin, "catalog.getCategories", {}) ?? null) : null,
+    selected: plugin ? remembered(plugin.meta.id) : undefined,
+    error: "",
+    attempt: 0,
+  }));
+
+  const current = state.sourceKey === sourceKey ? state : {
+    sourceKey,
+    tree: plugin ? (peekMetadata<Category[]>(plugin, "catalog.getCategories", {}) ?? null) : null,
+    selected: plugin ? remembered(plugin.meta.id) : undefined,
+    error: "",
+    attempt: 0,
+  };
+  if (state.sourceKey !== sourceKey) setState(current);
 
   useEffect(() => {
+    if (!plugin) return;
     let live = true;
-    setError("");
-    const load = request.read<Category[]>(plugin, "catalog.getCategories", {}, attempt > 0,
-      value => { if (live) setTree(value); });
+    const activeKey = `${plugin.meta.id}:${plugin.revision}`;
+    const load = request.read<Category[]>(plugin, "catalog.getCategories", {}, current.attempt > 0,
+      value => { if (live) setState(prev => prev.sourceKey === activeKey ? { ...prev, tree: value } : prev); });
     void load.then(result => {
-      if (live) {
-        setTree(result);
-      }
-    }).catch(failure => { if (live) setError(pluginError(failure)); });
+      if (live) setState(prev => prev.sourceKey === activeKey ? { ...prev, tree: result } : prev);
+    }).catch(failure => {
+      if (live) setState(prev => prev.sourceKey === activeKey ? { ...prev, error: pluginError(failure) } : prev);
+    });
     return () => { live = false; request.cancelAll(); };
-  }, [plugin.meta.id, plugin.revision, request, attempt]);
+  }, [sourceKey, current.attempt, plugin, request]);
 
-  if (error && !tree?.length) return <div className="category-source-feedback">
-    <Notice error={error}/>
-    <div className="category-state-actions">
-      <Button size="sm" onClick={() => setAttempt(n => n + 1)}>重试分类</Button>
-      <Button size="sm" className="danger" disabled={marking} onClick={onMarkInvalid}>设为无效片源</Button>
-    </div>
-  </div>;
-  if (!tree) return <div className="refined-category-layout"><div className="refined-category-results category-tree-loading">
-    <CategoryLoading label="正在加载分类"/>
-  </div></div>;
-  if (!tree.length) return <div className="category-source-feedback">
-    <p className="hpp-muted">片源暂未提供分类内容。</p>
-    <div className="category-state-actions">
-      <Button size="sm" className="danger" disabled={marking} onClick={onMarkInvalid}>设为无效片源</Button>
-    </div>
-  </div>;
+  const tree = current.tree;
+  const root = tree?.length
+    ? tree.find(category => category.id === current.selected || category.children?.some(child => child.id === current.selected)) || tree[0]
+    : undefined;
+  const active = root ? (root.children?.find(child => child.id === current.selected) || root.children?.[0] || root) : undefined;
 
-  const root = tree.find(category => category.id === selected || category.children?.some(child => child.id === selected)) || tree[0];
-  const active = root.children?.find(child => child.id === selected) || root.children?.[0] || root;
-  const select = (category: Category) => { setSelected(category.id); remember(category.id); };
-  return <>
-    {error && <div className="category-source-feedback">
-      <Notice error={error}/>
-      <div className="category-state-actions">
-        <Button size="sm" onClick={() => setAttempt(n => n + 1)}>重试分类</Button>
-        <Button size="sm" className="danger" disabled={marking} onClick={onMarkInvalid}>设为无效片源</Button>
-      </div>
-    </div>}
-    <div className="refined-category-layout">
-      <aside className="refined-category-directory category-directory">
-        <h2>分类目录</h2>
-        <nav aria-label="分类目录">{tree.map(category => <button key={category.id}
-          aria-pressed={root.id === category.id} onClick={() => select(category.children?.[0] || category)}>
-          {category.label}
-        </button>)}</nav>
-      </aside>
-      <div className="refined-category-results">
-        {!!root.children?.length && <nav className="hpp-category-tree category-children" aria-label="子分类">
-          {root.children.map(child => <Button size="sm" key={child.id} aria-pressed={active.id === child.id}
-            className={active.id === child.id ? "selected" : ""} onClick={() => select(child)}>{child.label}</Button>)}
-        </nav>}
-        <CategoryListing key={active.id} category={active} plugin={plugin} open={open} marking={marking} onMarkInvalid={onMarkInvalid}/>
-      </div>
-    </div>
-  </>;
+  const select = useCallback((category: Category) => {
+    if (!plugin) return;
+    saveChoice(plugin.meta.id, category.id);
+    setState(prev => ({ ...prev, selected: category.id }));
+  }, [plugin, saveChoice]);
+
+  const retry = useCallback(() => {
+    setState(prev => ({ ...prev, error: "", attempt: prev.attempt + 1 }));
+  }, []);
+
+  return { tree, root, active, error: current.error, retry, select };
 }
 
 function CategoryLoading({ label }: { label: string }) {
@@ -295,8 +334,8 @@ function CategoryLoading({ label }: { label: string }) {
   </>;
 }
 
-function CategoryListing({ category, plugin, open, marking, onMarkInvalid }: {
-  category: Category; plugin: InstalledPlugin; open: OpenMedia; marking: boolean; onMarkInvalid: () => void;
+function CategoryListing({ category, plugin, open, marking, onDiagnose, onMarkInvalid }: {
+  category: Category; plugin: InstalledPlugin; open: OpenMedia; marking: boolean; onDiagnose: (context: SourceDiagnosisContext) => void; onMarkInvalid: () => void;
 }) {
   const metadata = usePluginRequests();
   const [filters, setFilters] = useState(category.filters || []);
@@ -325,6 +364,7 @@ function CategoryListing({ category, plugin, open, marking, onMarkInvalid }: {
     <Notice error={list.error || list.warning}/>
     {list.error && <div className="category-state-actions">
       <Button size="sm" onClick={list.retry}>重试分类</Button>
+      <Button size="sm" disabled={marking} onClick={() => onDiagnose({ scene: `分类 · ${category.label}`, error: list.error, onRetry: list.retry })}>诊断</Button>
       <Button size="sm" className="danger" disabled={marking} onClick={onMarkInvalid}>设为无效片源</Button>
     </div>}
     {list.busy && !list.page ? <CategoryLoading label="正在加载内容"/>
@@ -332,6 +372,7 @@ function CategoryListing({ category, plugin, open, marking, onMarkInvalid }: {
     {list.page && !list.busy && !list.error && !list.page.items.length && <div className="category-source-feedback">
       <p className="hpp-muted">暂无内容</p>
       <div className="category-state-actions">
+        <Button size="sm" disabled={marking} onClick={() => onDiagnose({ scene: `分类 · ${category.label}`, error: "暂无内容", onRetry: list.refresh })}>诊断</Button>
         <Button size="sm" className="danger" disabled={marking} onClick={onMarkInvalid}>设为无效片源</Button>
       </div>
     </div>}
@@ -349,7 +390,7 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
   const [suggest,setSuggest]=useState<string[]>([]),[trending,setTrending]=useState<Record<string,string[]>>({});
   const [filters,setFilters]=useState<Filter[]>([]),[values,setValues]=useState<Record<string,string[]>>({});
   const [viewMode,setViewMode]=useState<"grid"|"detail">("grid");
-  const [showScope,setShowScope]=useState(!isMobile),inputRef=useRef<HTMLInputElement>(null);
+  const [showScope,setShowScope]=useState(!compact),inputRef=useRef<HTMLInputElement>(null);
   const initialIntent = useRef({ value: initialQuery, pending: initialQuery });
   const scopeId = useId();
   const [history,setHistory]=useState<string[]>(()=>{try{const saved=JSON.parse(localStorage.getItem("hpp.searchHistory")||"[]");return Array.isArray(saved)?[...new Set<string>(saved.filter((v:unknown):v is string=>typeof v==="string"&&!!v.trim()))].slice(0,20):[];}catch{return [];}});
@@ -429,8 +470,7 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
   }, [active, resetSearch]);
   const clear = () => { resetSearch(); inputRef.current?.focus(); };
   const openGroup=(group:readonly SearchHit[])=>group.length>1?setChoice(group):open(group[0].pluginId,group[0].item.id,group[0].item);
-  return <div className={"refined-page refined-search discovery-page legacy-search-page absolute inset-0 bg-bg flex flex-col"+(isMobile?" refined-mobile":"")}>
-    <header className="refined-search-heading"><h1>搜索</h1></header>
+  return <div className={"refined-page refined-search discovery-page legacy-search-page absolute inset-0 bg-bg flex flex-col"+(compact?" refined-mobile":"")}>
     <div className="refined-search-console">
       <form className="hpp-search legacy-search-form hg-search-bar" data-glass-host={glassEnabled ? "" : undefined} onSubmit={e=>{e.preventDefault();if(submitting)return;search();inputRef.current?.blur();}}>
         {glassEnabled && <GlassLayer material="clear" blur={8} tint={theme === "dark" ? 0.62 : 0.82} swell={false} optics={FREETV_INPUT_OPTICS}/>}
@@ -446,7 +486,7 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
       <Button className="search-console-scope" aria-label="搜索来源与筛选" aria-expanded={showScope} aria-controls={scopeId}
         onClick={() => setShowScope(value => !value)}><ISettings size={17}/><span>搜索来源与筛选</span></Button>
     </div>
-    {isMobile && <Button size="sm" className="search-scope-trigger" aria-expanded={showScope} aria-controls={scopeId}
+    {compact && <Button size="sm" className="search-scope-trigger" aria-expanded={showScope} aria-controls={scopeId}
       onClick={() => setShowScope(value => !value)}>
       <ISettings size={16}/><span>搜索范围</span>{pluginList.kind === "ready" && <strong>{prefs.searchMode === "all" ? "全部" : "已选"} {chosen.length} 个来源</strong>}<IChevronDown size={14}/>
     </Button>}

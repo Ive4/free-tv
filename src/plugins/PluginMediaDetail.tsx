@@ -25,7 +25,7 @@ import ExternalPlayback from './ExternalPlayback';
 import { useStore } from "../store";
 import { registerBackHandler } from "../back";
 import { setMobileOrientation } from "../orientation";
-import { isMobile } from "../environment";
+import { isAndroidTv, isMobile } from "../environment";
 import MediaDetailSheet from "./MediaDetailSheet";
 import { IActivity } from "../icons";
 import { Button, GlassNativeSelect, SegmentedControl } from "../components/ui";
@@ -88,6 +88,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   const [detailRound, setDetailRound] = useState(0);
   const [needsDetail, setNeedsDetail] = useState(handoff ? false : sourceStart ? sourceStart.playlistId !== undefined : !entryEpisodeId || !previewing);
   const [episodePage, setEpisodePage] = useState(0);
+  const manualEpisodePage = useRef(false);
   const remoteAutoNext = useRef<boolean | undefined>(undefined);
   const playbackRequested = previewing || fullPlayback;
   const pendingTorrent = useRef<string | null>(null);
@@ -103,7 +104,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       reportHandoff?.(handoff.key, { kind: "cancel", reason: "cancelled" });
     }
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    if (isMobile) void setMobileOrientation(false).catch(() => {});
+    if (isMobile && !isAndroidTv) void setMobileOrientation(false).catch(() => {});
     remoteAutoNext.current = undefined;
     setDetailOpen(false); setFullPlayback(false); app.setFs(false); app.setClean(false); app.setTheater(false);
     if (!previewing) onBack?.();
@@ -632,6 +633,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     } catch (e) { setError(pluginError(e)); } finally { setBusy(false); }
   };
   const chooseList = (id: string) => {
+    manualEpisodePage.current = false;
     setEpisodePage(0); setPlaylist(id); const old = current.current?.ep, list = detail?.playlists.find(p => p.id === id);
     const aligned = old && list && alignedEpisode(old, list.episodes);
     if (aligned) { setEpisode(aligned); setError("已按季集编号定位，请选择分集播放。"); }
@@ -726,6 +728,15 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     }
   };
   const highlighted = episode?.id || resume?.episodeId;
+  useEffect(() => {
+    if (!detailOpen) {
+      manualEpisodePage.current = false;
+      return;
+    }
+    if (manualEpisodePage.current || !currentList?.episodes.length || !highlighted) return;
+    const index = currentList.episodes.findIndex(ep => ep.id === highlighted);
+    if (index >= 0) setEpisodePage(Math.floor(index / 50));
+  }, [detailOpen, currentList, highlighted]);
   const pagedEpisodes = currentList?.episodes.slice(episodePage * 50, (episodePage + 1) * 50) || [];
   const snapshotList = snapshot?.playlists.find(list => list.id === (playlist || entry?.lastProgress?.playlistId)) ?? snapshot?.playlists[0];
   const displayList = currentList ?? snapshotList;
@@ -773,7 +784,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   } : undefined;
   const episodesPanel = <div className="hg-episode-picker"><div className="hg-section-title"><h3>选集</h3><span>{episodeSummary}</span></div>
     {(detail?.playlists.length || 0) > 1 && <SegmentedControl className="hpp-playlists" label="播放列表" disabled={busy} value={playlist ?? ""} onChange={chooseList} options={(detail?.playlists ?? []).map(p => ({ value: p.id, label: p.label || p.id }))} />}
-    {displayList && displayList.episodes.length > 50 && <SegmentedControl className="hg-episode-ranges" label="分集范围" value={String(episodePage)} onChange={v => setEpisodePage(Number(v))} options={Array.from({ length: Math.ceil(displayList.episodes.length / 50) }, (_, i) => ({ value: String(i), label: `${i * 50 + 1}–${Math.min((i + 1) * 50, displayList.episodes.length)}` }))} />}
+    {displayList && displayList.episodes.length > 50 && <SegmentedControl className="hg-episode-ranges" label="分集范围" value={String(episodePage)} onChange={v => { manualEpisodePage.current = true; setEpisodePage(Number(v)); }} options={Array.from({ length: Math.ceil(displayList.episodes.length / 50) }, (_, i) => ({ value: String(i), label: `${i * 50 + 1}–${Math.min((i + 1) * 50, displayList.episodes.length)}` }))} />}
     {[...new Set(pagedEpisodes.map(e=>e.season))].map(season=><section key={season??"none"}>{season!==undefined&&<h4>{detail?.seasons?.find(s=>s.number===season)?.label||`第 ${season} 季`}</h4>}<div className="hpp-episodes">{pagedEpisodes.filter(e=>e.season===season).map(ep=><GlassButton key={ep.id} material="tinted" swell={false} pull={false} title={ep.lockReason||ep.title} className={`hg-ep${highlighted===ep.id?" selected":""}`} aria-label={ep.label||`第 ${ep.index} 集`} aria-pressed={highlighted===ep.id} disabled={busy||ep.locked||!canPlay} onClick={()=>beginEpisode(ep)}><span>{ep.episodeNumber??ep.index}</span>{highlighted===ep.id&&<i aria-hidden="true"><IActivity size={12}/></i>}{ep.locked&&<small>不可用</small>}</GlassButton>)}</div></section>)}
     {!detail && !!snapshotList?.episodes.length && <div className="hpp-episodes">{snapshotList.episodes.slice(episodePage * 50, (episodePage + 1) * 50).map(ep =>
       <GlassButton key={ep.id} material="tinted" swell={false} pull={false} className="hg-ep" disabled aria-label={ep.label || `第 ${ep.index} 集`}><span>{ep.episodeNumber ?? ep.index}</span></GlassButton>)}</div>}
@@ -911,12 +922,12 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
         }
       }} onFailure={failed}/>}
     {detailOpen && active && <MediaDetailSheet item={displayedDetail || entryItem || null} poster={poster} posterPending={posterPending} source={plugin.meta.name}
-      favorite={!!entry?.favorite} onFavorite={favoriteAction} onClose={()=>{setDetailOpen(false);if(!previewing&&!fullPlayback)onBack?.();}}
-      onPlay={beginPlayback} busy={busy || !canPlay || (!detail && !resume) || (!!detail && !media && !currentList?.episodes.some(ep=>!ep.locked) && !currentList?.next)}
-      playLabel={busy ? "正在准备…" : episode ? `继续${episode.label || `第 ${episode.index} 集`}` : resume ? "继续观看" : "立即播放"}
+      favorite={!!entry?.favorite} tracking={!!entry?.tracking} trackingBusy={trackingBusy}
+      onFavorite={favoriteAction} onTrack={()=>void setTracking(!entry?.tracking)}
+      onClose={()=>{setDetailOpen(false);if(!previewing&&!fullPlayback)onBack?.();}}
       error={error} onRetry={()=>{setError("");setDetailRound(v=>v+1);}}>
       {episodesPanel}
-      {detail && <div className="hg-detail-secondary"><Button size="sm" aria-pressed={!!entry?.tracking} disabled={trackingBusy} onClick={()=>void setTracking(!entry?.tracking)}>{entry?.tracking ? "已追更" : "追更这部作品"}</Button><GlassAccordion variant="tiles" tempo="quick" bounce={false} className="mt-4"><GlassAccordionItem value="more"><GlassAccordionTrigger>更多作品信息</GlassAccordionTrigger><GlassAccordionContent className="flex flex-col items-start gap-2 pt-1 pb-2"><MediaInteractions plugin={plugin} detail={detail}/><Button size="sm" onClick={manage}>管理此片源</Button></GlassAccordionContent></GlassAccordionItem></GlassAccordion></div>}
+      {detail && <div className="hg-detail-secondary"><GlassAccordion variant="tiles" tempo="quick" bounce={false}><GlassAccordionItem value="more"><GlassAccordionTrigger>更多作品信息</GlassAccordionTrigger><GlassAccordionContent className="flex flex-col items-start gap-2 pt-1 pb-2"><MediaInteractions plugin={plugin} detail={detail}/><Button size="sm" onClick={manage}>管理此片源</Button></GlassAccordionContent></GlassAccordionItem></GlassAccordion></div>}
     </MediaDetailSheet>}
     {switching&&detail&&active&&<SourceSwitcher plugin={plugin} detail={detail} previousEpisode={current.current?.ep}
       initialChoice={linkedChoice} getPosition={()=>position.current} beforeSwitch={save} onConfirm={onSwitch}

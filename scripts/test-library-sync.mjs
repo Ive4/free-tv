@@ -104,7 +104,7 @@ export async function testLibrarySync({ page, browser, connectPage, dispatch, ro
     await configureWebView(other, secondDispatch);
     const enable = async target => {
       await target.goto(ui + "tests/plugins.html");
-      await target.getByRole("navigation", { name:"主导航" }).getByRole("button", { name:"我的",exact:true }).click();
+      await target.getByRole("navigation", { name:"主导航" }).getByRole("button", { name:"设置",exact:true }).click();
       await target.getByText("WebDAV 片库同步", { exact:true }).click();
       await target.getByLabel("片库同步密码").fill(password);
       await target.getByRole("button", { name:"启用同步",exact:true }).click();
@@ -112,6 +112,8 @@ export async function testLibrarySync({ page, browser, connectPage, dispatch, ro
     };
     await enable(page);
     await enable(other);
+    await page.getByRole("navigation", { name:"主导航" }).getByRole("button", { name:"我的",exact:true }).click();
+    await other.getByRole("navigation", { name:"主导航" }).getByRole("button", { name:"我的",exact:true }).click();
     await other.getByText(item.title, {exact:true}).waitFor();
 
     offline = true;
@@ -122,6 +124,8 @@ export async function testLibrarySync({ page, browser, connectPage, dispatch, ro
     await op(secondDispatch, "library.tracking.sync", {
       pluginId:identity.pluginId,item,enable:true,playlistId:"main",episodes:[{id:"ep",index:1,label:"第一集"}],
     });
+    await other.getByRole("navigation", { name:"主导航" }).getByRole("button", { name:"设置",exact:true }).click();
+    await other.getByText("WebDAV 片库同步", { exact:true }).click();
     await other.getByRole("button", {name:"立即同步",exact:true}).click();
     await other.getByRole("alert").waitFor();
 

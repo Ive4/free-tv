@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { IClose, IPlayF, IStar, IStarF } from "../icons";
+import { IBell, IBellF, IClose, IStar, IStarF } from "../icons";
 import CoverImage from "../components/CoverImage";
 import { registerBackHandler } from "../back";
 import { animateEntrance, dialogTransform, pointerMotion, UI_EASE_OUT } from "../motion";
@@ -43,10 +43,10 @@ function animateDetailExit(dialog: HTMLDialogElement, duration: number, transfor
 }
 
 /** The same decision surface is used by discovery, search and the library. */
-export default function MediaDetailSheet({ item, poster, posterPending, source, favorite, onFavorite, onClose, onPlay, playLabel, busy, error, onRetry, children }: {
+export default function MediaDetailSheet({ item, poster, posterPending, source, favorite, tracking, trackingBusy, onFavorite, onTrack, onClose, error, onRetry, children }: {
   item: MediaDetail | MediaItem | null; poster?: string; posterPending?: boolean; source: string; favorite: boolean;
-  onFavorite: () => void; onClose: () => void; onPlay: () => void; playLabel: string;
-  busy: boolean; error: string; onRetry: () => void; children: ReactNode;
+  tracking: boolean; trackingBusy?: boolean; onFavorite: () => void; onTrack: () => void; onClose: () => void;
+  error: string; onRetry: () => void; children: ReactNode;
 }) {
   const { theme } = useGlassPreferences();
   const ref = useRef<HTMLDialogElement>(null), close = useRef(onClose);
@@ -81,8 +81,11 @@ export default function MediaDetailSheet({ item, poster, posterPending, source, 
     <GlassCard as="div" blur={12} tint={theme === "dark" ? 0.78 : 0.88} optics={FREETV_DIALOG_OPTICS} className="hg-detail-frame">
       <div className="hg-sheet-handle"/>
       <header className="hg-detail-heading"><h2 id="hg-detail-title">作品详情</h2><div>
-        <IconButton size="sm" aria-label={favorite ? "取消本地收藏" : "本地收藏"} aria-pressed={favorite} onClick={onFavorite} disabled={!item}>
+        <IconButton size="sm" aria-label={favorite ? "取消本地收藏" : "本地收藏"} title={favorite ? "取消本地收藏" : "本地收藏"} aria-pressed={favorite} onClick={onFavorite} disabled={!item}>
           {favorite ? <IStarF size={20}/> : <IStar size={20}/>}
+        </IconButton>
+        <IconButton size="sm" aria-label={tracking ? "取消追更" : "追更这部作品"} title={tracking ? "已追更" : "追更这部作品"} aria-pressed={tracking} onClick={onTrack} disabled={!item || trackingBusy}>
+          {tracking ? <IBellF size={20}/> : <IBell size={20}/>}
         </IconButton>
         <IconButton size="sm" aria-label="关闭详情" onClick={e => dismiss(e.detail > 0)} autoFocus>
           <IClose size={20}/>
@@ -102,9 +105,6 @@ export default function MediaDetailSheet({ item, poster, posterPending, source, 
         {error && <div role="alert" className="hg-detail-error"><p>{error}</p><Button size="sm" onClick={onRetry}>重新加载</Button></div>}
         {children}
       </div>
-      <footer><Button variant="primary" size="lg" className="hg-watch-action" onClick={onPlay} disabled={busy}>
-        <IPlayF size={19}/>{playLabel}
-      </Button></footer>
     </GlassCard>
   </dialog>;
 }

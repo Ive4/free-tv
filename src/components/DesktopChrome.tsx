@@ -40,11 +40,14 @@ export function DesktopTitleBar() {
   const { tab, stack, theater, platform, desktopTvMode } = useStore();
   const isTv = isAndroidTv;
   const overVideo = tab === "home" && !stack.length;
+  const top = stack[stack.length - 1];
+  const showNavigation = !theater && (!top || top.kind === "settings");
   const [maxed, setMaxed] = useState(false);
   /* macOS 原生全屏：红绿灯被系统隐藏，标题栏左侧 84px 让位要收回（见 index.css） */
   const [nativeFs, setNativeFs] = useState(false);
 
   useEffect(() => {
+    if (isTv) return;
     let un: (() => void) | undefined;
     const sync = () => {
       appWindow().isMaximized().then(setMaxed).catch(() => {});
@@ -54,14 +57,15 @@ export function DesktopTitleBar() {
     appWindow().onResized(sync)
       .then((f: () => void) => { un = f; }).catch(() => {});
     return () => { un?.(); };
-  }, []);
+  }, [isTv]);
 
   return (
-    <header className={`win-titlebar hg-titlebar ${overVideo ? "hg-titlebar-overlay" : ""} ${nativeFs ? "is-native-fs" : ""}`} data-tauri-drag-region
-      onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest("button")) appWindow().toggleMaximize().catch(() => {}); }}>
-      {!theater && <MainNavigation/>}
+    <header className={`win-titlebar hg-titlebar ${overVideo ? "hg-titlebar-overlay" : ""} ${showNavigation ? "" : "is-secondary-chrome"} ${nativeFs ? "is-native-fs" : ""}`}
+      data-tauri-drag-region={!isTv || undefined}
+      onDoubleClick={isTv ? undefined : (e) => { if (!(e.target as HTMLElement).closest("button")) appWindow().toggleMaximize().catch(() => {}); }}>
+      {showNavigation && <MainNavigation/>}
       {/* macOS 用系统自带的红绿灯（titleBarStyle: Overlay），不画自绘按钮 */}
-      {platform !== "macos" && (isTv || desktopTvMode ? (
+      {!isTv && platform !== "macos" && (desktopTvMode ? (
         <div className="win-caption-buttons" data-tv-local={desktopTvMode || undefined}>
           <button aria-label="最小化" onClick={() => appWindow().minimize().catch(() => {})}><IMinus size={15} strokeWidth={1.5} /></button>
           <button aria-label={maxed ? "还原" : "最大化"} onClick={() => appWindow().toggleMaximize().catch(() => {})}>
@@ -90,16 +94,16 @@ const destinations: { key: Tab | "settings"; label: string; Icon: typeof IHome }
   { key: "settings", label: "设置", Icon: ISettings },
 ];
 
-export function MainNavigation({ mobile = false, tv = false, onManage }: {
-  mobile?: boolean; tv?: boolean; onManage?: () => void;
+export function MainNavigation({ mobile = false }: {
+  mobile?: boolean;
 }) {
   const { tab, stack, setTab, openSettings } = useStore();
   const { glassEnabled, theme } = useGlassPreferences();
   const overVideo = tab === "home" && !stack.length;
   const active = stack.some(page => page.kind === "settings") ? "settings" : tab;
 
-  return <nav aria-label="主导航" className={tv ? "hg-tv-nav" : mobile ? "hg-main-nav hg-tabbar" : "hg-main-nav hg-desktop-nav"}>
-    {!tv && glassEnabled && (
+  return <nav aria-label="主导航" className={mobile ? "hg-main-nav hg-tabbar" : "hg-main-nav hg-desktop-nav"}>
+    {glassEnabled && (
       <span className="hg-nav-backdrop" data-glass-host="" data-glass-skip="" aria-hidden="true">
         <GlassLayer
           material="clear"
@@ -111,19 +115,18 @@ export function MainNavigation({ mobile = false, tv = false, onManage }: {
         />
       </span>
     )}
-    {!tv && glassEnabled && <GlassLens value={active} itemSelector="button" />}
-    {destinations.filter(({ key }) => !tv || key !== "settings").map(({ key, label, Icon }) => {
+    {glassEnabled && <GlassLens value={active} itemSelector="button" />}
+    {destinations.map(({ key, label, Icon }) => {
       const selected = active === key;
       return (
         <button key={key} aria-label={label} title={label}
-          data-glass-lens-item={!tv ? "" : undefined}
+          data-glass-lens-item=""
           aria-current={selected ? "page" : undefined}
           onClick={() => key === "settings" ? openSettings() : setTab(key)}>
-          {!tv && selected && <span data-glass-highlight="" aria-hidden="true" className="hg-nav-highlight" />}
-          {tv ? label : <Icon size={21} aria-hidden="true"/>}
+          {selected && <span data-glass-highlight="" aria-hidden="true" className="hg-nav-highlight" />}
+          <Icon size={21} aria-hidden="true"/>
         </button>
       );
     })}
-    {tv && <><button onClick={onManage}>插件中心</button><button aria-label="设置" onClick={openSettings}><ISettings size={20}/></button></>}
   </nav>;
 }

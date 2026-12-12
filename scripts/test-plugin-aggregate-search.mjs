@@ -255,7 +255,8 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
   });
   await cancelQuery("即将离开", async () => {
     await rail.getByRole("button", { name: "分类", exact: true }).click();
-    await page.getByRole("heading", { name: "分类", exact: true }).waitFor();
+    await page.locator(".hpp-category-page").waitFor();
+    assert.equal(await rail.getByRole("button", { name: "分类", exact: true }).getAttribute("aria-current"), "page");
   });
   await rail.getByRole("button", { name: "搜索", exact: true }).click();
   await page.getByRole("heading", { name: "搜索历史", exact: true }).waitFor();

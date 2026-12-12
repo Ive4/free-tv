@@ -66,7 +66,7 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
       const list = await dispatch({ action: "list", params: {} });
       assert.equal(list.value.find(plugin => plugin.meta.id === "fixture.preferences").proxyMode, mode);
     }
-    await settings();
+    await page.getByRole("button", { name: "返回", exact: true }).click();
     report.passed.push("Proxy settings import Base64 node links, preserve the saved profile on failed import, and remove it only on save. Fixed nodes, automatic routing, and plugin overrides persist.");
   }
   const tvModeOff = page.getByRole('button', { name: '电视模式', exact: true, pressed: false });

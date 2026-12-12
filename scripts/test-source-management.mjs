@@ -151,6 +151,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
     await phone.close();
   }
 
+  await page.getByRole("button", { name: "返回", exact: true }).click();
   await selectCategorySource(page, "虚构好片库");
   const initialViewport = page.viewportSize();
   await page.getByRole("button", { name: "展开全部片源", exact: true }).click();
@@ -164,26 +165,29 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
     assert(tileBounds.width >= 120 && tileBounds.height >= 50, "Source tiles have room for reading and tapping");
   }
   await page.setViewportSize(initialViewport);
-  await page.keyboard.press("Escape");
-  await overview.waitFor({ state: "hidden" });
-  const picker = page.getByRole("button", { name: "找片源" });
-  const options = page.getByRole("navigation", { name: "分类片源" });
-  const boxSource = options.getByRole("button", { name: "虚构盒子片库", exact: true });
-  assert.equal(await options.getByRole("button", { name: /虚构旧片库/ }).count(), 0);
-  await boxSource.click();
-  await boxSource.and(page.locator('[aria-pressed="true"]')).waitFor();
-  await picker.click();
-  const filter = page.getByRole("searchbox", { name: "搜索片源名称", exact: true });
+  const findInOverview = overview.getByRole("button", { name: "搜索片源", exact: true });
+  assert.equal(await overview.getByRole("searchbox", { name: "搜索片源名称", exact: true }).count(), 0, "Source search input stays hidden until toggled");
+  assert.equal(await page.getByRole("button", { name: "找片源" }).count(), 0);
+  await findInOverview.click();
+  const filter = overview.getByRole("searchbox", { name: "搜索片源名称", exact: true });
   await filter.fill("虚构好片库");
-  await boxSource.waitFor({ state: "hidden" });
+  await overview.getByRole("button", { name: "虚构盒子片库", exact: true }).waitFor({ state: "hidden" });
   await page.keyboard.press("Escape");
   await filter.waitFor({ state: "hidden" });
-  assert(await picker.evaluate(button => button === document.activeElement));
-  await boxSource.and(page.locator('[aria-pressed="true"]')).waitFor();
-  await picker.click();
-  assert.equal(await options.getByRole("button", { name: /虚构旧片库/ }).count(), 0);
+  assert(await findInOverview.evaluate(button => button === document.activeElement));
+  await findInOverview.click();
+  assert.equal(await overview.getByRole("button", { name: /虚构旧片库/ }).count(), 0);
   await filter.fill("虚构旧片库");
-  await options.getByText("虚构旧片库", { exact: true }).waitFor({ state: "hidden" });
+  await overview.getByText("没有符合条件的片源。", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await overview.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "展开全部片源", exact: true }).click();
+  assert.equal(await overview.getByRole("button", { name: /虚构旧片库/ }).count(), 0);
+  await overview.getByRole("button", { name: "虚构盒子片库", exact: true }).click();
+  await overview.waitFor({ state: "hidden" });
+  const currentCategorySource = page.locator(".category-source-name");
+  await currentCategorySource.getByText("虚构盒子片库", { exact: true }).waitFor();
   assert.equal(await page.getByRole("checkbox", { name: /显示失效源/ }).count(), 0);
 
   await main.getByRole("button", { name: "搜索", exact: true }).click();
@@ -216,6 +220,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   assert.equal((await host("list", {})).find(p => p.meta.id === invalid.meta.id).sourceInvalid, true);
   await restore.click();
   await restore.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "返回", exact: true }).click();
   await selectCategorySource(page, "虚构旧片库");
   await main.getByRole("button", { name: "搜索", exact: true }).click();
   await page.locator(".refined-search-sources").getByText("虚构旧片库", { exact: true }).waitFor();
@@ -225,8 +230,12 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   }, invalid.meta.id);
   await page.locator(".refined-search-sources").getByText("虚构旧片库", { exact: true }).waitFor({ state: "hidden" });
   await main.getByRole("button", { name: "分类", exact: true }).click();
-  await options.getByRole("button", { name: "虚构盒子片库", exact: true }).waitFor();
-  assert.equal(await options.getByRole("button", { name: "虚构旧片库", exact: true }).count(), 0);
+  await page.locator(".category-source-name").getByText("虚构旧片库", { exact: true }).waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "展开全部片源", exact: true }).click();
+  await overview.getByRole("button", { name: "虚构盒子片库", exact: true }).waitFor();
+  assert.equal(await overview.getByRole("button", { name: "虚构旧片库", exact: true }).count(), 0);
+  await page.keyboard.press("Escape");
+  await overview.waitFor({ state: "hidden" });
   await openSettings(page);
   await page.getByRole("button", { name: "打开媒体", exact: true }).click();
   await page.getByRole("textbox", { name: "媒体地址" }).fill(base + "/distribution/health-clip.mp4");
@@ -295,7 +304,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
     assert.equal(probes.length, 9, "Stopping leaves the tenth source queued");
     const saved = (await host("list", {})).filter(plugin => plugin.sourceCheck?.state === "available");
     assert.equal(saved.length, 1, "The completed check is retained in the real host after stopping");
-    await openSettings(page);
+    await page.getByRole("button", { name: "返回", exact: true }).click();
     const concurrency = page.getByRole("combobox", { name: "检测并发数", exact: true });
     assert.equal(await concurrency.inputValue(), "8");
     await concurrency.selectOption("2");
@@ -327,19 +336,54 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   for (const plugin of await host("list", {})) await host("remove", { id: plugin.meta.id });
   await host("import", { code: makePlugin("healthy", "正常分类源", good) });
   await host("import", {
-    code: makePlugin("cat-error", "分类报错源", good).replace(
-      'getCategories(){return [{id:"1",label:"电影"},{id:"2",label:"剧集"}]}',
-      'getCategories(){throw new hg.PluginError("UPSTREAM_CHANGED","分类接口异常");}',
-    ),
+    code: makePlugin("cat-error", "分类报错源", good)
+      .replace(
+        'getCategories(){return [{id:"1",label:"电影"},{id:"2",label:"剧集"}]}',
+        'getCategories(){throw new hg.PluginError("UPSTREAM_CHANGED","分类接口异常");}',
+      )
+      .replace(
+        'search(){return {items:[{id:"letter",title:"山间来信",year:2026,type:"movie"}]}}',
+        'search(){return {items:[]}}',
+      ),
   });
   await host("import", { code: makePlugin("cat-empty", "空内容分类源", "return {items:[]};") });
   await page.reload();
 
   await selectCategorySource(page, "分类报错源");
   await page.getByRole("alert").filter({ hasText: "分类接口异常" }).waitFor();
+  const diagnoseButton = page.getByRole("button", { name: "诊断", exact: true });
   const markInvalidButton = page.getByRole("button", { name: "设为无效片源", exact: true });
+  await diagnoseButton.waitFor();
+  await markInvalidButton.waitFor();
+
+  await diagnoseButton.click();
+  const sourceDiagnosisDialog = page.getByRole("dialog", { name: "片源诊断" });
+  await sourceDiagnosisDialog.waitFor();
+  await sourceDiagnosisDialog.locator(".source-diagnosis-logs").waitFor();
+  await sourceDiagnosisDialog.locator('.source-check-label[data-state="unavailable"]', { hasText: "无效" }).waitFor();
+  const evidenceList = sourceDiagnosisDialog.getByRole("list", { name: "诊断证据", exact: true });
+  await evidenceList.getByText("分类目录", { exact: true }).waitFor();
+  await evidenceList.getByText("分类接口异常", { exact: true }).waitFor();
+  await sourceDiagnosisDialog.getByRole("button", { name: "查看诊断", exact: true }).click();
+  const diagSteps = sourceDiagnosisDialog.getByRole("list", { name: "播放诊断", exact: true });
+  await diagSteps.getByText("插件 · 失败", { exact: true }).waitFor();
+  await sourceDiagnosisDialog.locator("summary").filter({ hasText: /^运行日志（\d+）$/ }).waitFor();
+
+  await sourceDiagnosisDialog.getByRole("combobox", { name: "单插件代理访问", exact: true }).selectOption("direct");
+  await sourceDiagnosisDialog.getByText("代理设置已保存", { exact: true }).waitFor();
+  await sourceDiagnosisDialog.locator(".source-diagnosis-logs").waitFor();
+  await sourceDiagnosisDialog.locator('.source-check-label[data-state="unavailable"]', { hasText: "无效" }).waitFor();
+  assert.equal((await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-cat-error").proxyMode, "direct");
+
+  await sourceDiagnosisDialog.getByRole("button", { name: "插件详情", exact: true }).click();
+  await sourceDiagnosisDialog.waitFor({ state: "hidden" });
+  await pluginDetail.getByRole("heading", { name: /^分类报错源/ }).waitFor();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
+  await selectCategorySource(page, "分类报错源");
+  await page.getByRole("alert").filter({ hasText: "分类接口异常" }).waitFor();
+
   await markInvalidButton.click();
-  await options.getByRole("button", { name: "分类报错源", exact: true }).waitFor({ state: "hidden" });
+  await page.locator(".category-source-name").getByText("分类报错源", { exact: true }).waitFor({ state: "hidden" });
   const undoBanner = page.getByRole("status").filter({ hasText: "已将「分类报错源」设为无效" });
   await undoBanner.waitFor();
   let manualErrorPlugin = (await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-cat-error");
@@ -348,19 +392,25 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
 
   await undoBanner.getByRole("button", { name: "撤销", exact: true }).click();
   await undoBanner.waitFor({ state: "hidden" });
-  await options.getByRole("button", { name: "分类报错源", exact: true }).and(page.locator('[aria-pressed="true"]')).waitFor();
+  await page.locator(".category-source-name").getByText("分类报错源", { exact: true }).waitFor();
   manualErrorPlugin = (await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-cat-error");
   assert.equal(manualErrorPlugin.sourceInvalid, false);
 
   await markInvalidButton.click();
   await undoBanner.waitFor();
-  await options.getByRole("button", { name: "分类报错源", exact: true }).waitFor({ state: "hidden" });
+  await page.locator(".category-source-name").getByText("分类报错源", { exact: true }).waitFor({ state: "hidden" });
 
   await selectCategorySource(page, "空内容分类源");
   await page.getByText("暂无内容", { exact: true }).waitFor();
-  await markInvalidButton.click();
-  await options.getByRole("button", { name: "空内容分类源", exact: true }).waitFor({ state: "hidden" });
-  await options.getByRole("button", { name: "正常分类源", exact: true }).and(page.locator('[aria-pressed="true"]')).waitFor();
+  await diagnoseButton.waitFor();
+  await diagnoseButton.click();
+  await sourceDiagnosisDialog.waitFor();
+  await sourceDiagnosisDialog.locator(".source-diagnosis-logs").waitFor();
+  await sourceDiagnosisDialog.locator('.source-check-label[data-state="available"]', { hasText: /可用/ }).waitFor();
+  await sourceDiagnosisDialog.getByRole("button", { name: "设为无效片源", exact: true }).click();
+  await sourceDiagnosisDialog.waitFor({ state: "hidden" });
+  await page.locator(".category-source-name").getByText("空内容分类源", { exact: true }).waitFor({ state: "hidden" });
+  await page.locator(".category-source-name").getByText("正常分类源", { exact: true }).waitFor();
 
   await main.getByRole("button", { name: "搜索", exact: true }).click();
   await page.locator(".refined-search-sources").getByText("正常分类源", { exact: true }).waitFor();

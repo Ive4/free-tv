@@ -4,13 +4,15 @@ import type { Channel, Page, Programme } from "./protocol";
 import { type InstalledPlugin, pluginError } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import { BrowseFrame, Notice, useManualInvalidAction } from "./BrowsePages";
+import SourceDiagnosisDialog, { type SourceDiagnosisContext } from "./SourceDiagnosisDialog";
 import { useAssetUrls } from "./MediaCards";
 import ContentPlayer from "./ContentPlayer";
 import "./cinema-content.css";
 
-export default function LivePage({ plugin, onBack, active }: { plugin: InstalledPlugin; onBack: () => void; active: boolean }) {
+export default function LivePage({ plugin, onBack, active, manage }: { plugin: InstalledPlugin; onBack: () => void; active: boolean; manage?: (focusId?: string) => void }) {
   const request = usePluginRequests(), epoch = useRef(0);
   const { marking, markError, markInvalid } = useManualInvalidAction(plugin, onBack);
+  const [diagnosis, setDiagnosis] = useState<SourceDiagnosisContext | null>(null);
   const [groups, setGroups] = useState<{ id: string; label: string }[]>([]), [group, setGroup] = useState("");
   const [page, setPage] = useState<Page<Channel> | null>(null), [channel, setChannel] = useState<Channel | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -41,11 +43,25 @@ export default function LivePage({ plugin, onBack, active }: { plugin: Installed
         {!busy && page && !page.items.length && <p className="cinema-content-state">暂无频道</p>}
         <div className="cinema-content-actions">
           {error && <Button size="sm" onClick={() => void load()}>重试频道</Button>}
-          {!plugin.sourceInvalid && (error || (!busy && page && !page.items.length)) && <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>}
+          {!plugin.sourceInvalid && (error || (!busy && page && !page.items.length)) && <>
+            <Button size="sm" disabled={marking} onClick={() => setDiagnosis({ scene: "直播", error: error || "暂无频道", onRetry: () => void load() })}>诊断</Button>
+            <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>
+          </>}
           {page?.next && <Button size="sm" disabled={busy} onClick={() => void load(page.next || undefined)}>更多频道</Button>}
         </div>
       </section>
     </div>
+    {diagnosis && (
+      <SourceDiagnosisDialog
+        key={plugin.meta.id}
+        plugin={plugin}
+        context={diagnosis}
+        marking={marking}
+        onClose={() => setDiagnosis(null)}
+        onManage={manage}
+        onMarkInvalid={() => void markInvalid()}
+      />
+    )}
   </BrowseFrame>;
 }
 function ChannelCard({ logo, channel, selected, select }: { logo?: string; channel: Channel; selected: boolean; select: () => void }) {

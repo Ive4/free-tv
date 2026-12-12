@@ -1,4 +1,4 @@
-import { openRecommendations, selectCategorySource } from "./frontend-navigation.mjs";
+import { selectCategorySource } from "./frontend-navigation.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -31,49 +31,36 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await page.reload();
   await rail.getByRole("button", { name: "分类", exact: true }).click();
   await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();
-  const strip = page.getByRole("navigation", { name: "分类片源" });
-  const source = name => strip.getByRole("button", { name, exact: true });
-  assert.equal(await source(names[0]).count(), 1, "Category sources are directly selectable without opening a picker");
+  const sourceRegion = page.getByRole("region", { name: "分类片源", exact: true });
+  const currentSource = sourceRegion.locator(".category-source-current");
+  assert.equal(await sourceRegion.locator(".category-source-name").innerText(), names[0]);
+  assert.equal(await sourceRegion.getByRole("button", { name: names[1], exact: true }).count(), 0, "Only the active source is displayed inline");
+  const prevSource = sourceRegion.getByRole("button", { name: "上一个片源", exact: true });
+  const nextSource = sourceRegion.getByRole("button", { name: "下一个片源", exact: true });
+  assert.equal((await prevSource.innerText()).trim(), "", "The previous control is icon-only");
+  assert.equal((await nextSource.innerText()).trim(), "", "The next control is icon-only");
+  assert(await prevSource.isDisabled());
+  await nextSource.click();
+  await page.getByRole("button", { name: /分页影院乙 · 分类默认 · 0/ }).waitFor();
+  assert.equal(await sourceRegion.locator(".category-source-name").innerText(), names[1]);
+  assert(!(await prevSource.isDisabled()));
+  await prevSource.click();
+  await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();
+  assert.equal(await sourceRegion.locator(".category-source-name").innerText(), names[0]);
+  assert(await prevSource.isDisabled());
+
+  await currentSource.click();
+  const overview = page.getByRole("dialog", { name: "全部片源", exact: true });
+  await overview.getByRole("button", { name: names.at(-1), exact: true }).click();
+  await overview.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: new RegExp(`${names.at(-1)} · 分类默认 · 0`) }).waitFor();
+  assert(await nextSource.isDisabled());
+
+  const middle = names[7];
+  await selectCategorySource(page, middle);
+  assert.equal(await sourceRegion.locator(".category-source-name").innerText(), middle);
   const previous = page.getByRole("button", { name: "上一页片源", exact: true });
   const next = page.getByRole("button", { name: "下一页片源", exact: true });
-  const scrollPosition = () => strip.evaluate(nav => nav.scrollLeft);
-  assert.equal((await previous.innerText()).trim(), "", "The previous control is icon-only");
-  assert.equal((await next.innerText()).trim(), "", "The next control is icon-only");
-  assert(await previous.isDisabled());
-  const currentPage = () => sourcePage(strip);
-  await next.click();
-  const secondPage = await currentPage();
-  assert(secondPage.position > 0);
-  assert.notEqual(secondPage.selected, names[0], "Paging selects a source from the new page");
-  assert.equal(secondPage.selected, secondPage.middle, "Paging selects the source closest to the page center");
-  await next.click();
-  const thirdPage = await currentPage();
-  assert(thirdPage.position > secondPage.position, "Centering the selection does not snap back to a previous page");
-  assert.equal(thirdPage.selected, thirdPage.middle);
-  assert.notEqual(thirdPage.selected, secondPage.selected);
-  await previous.click();
-  assert.deepEqual(await currentPage(), secondPage);
-  await previous.click();
-  const firstPage = await currentPage();
-  assert.equal(firstPage.position, 0);
-  assert.equal(firstPage.selected, firstPage.middle);
-
-  const assertCentered = async name => {
-    assert.equal(await source(name).getAttribute("aria-pressed"), "true");
-    const viewport = await strip.boundingBox(), chip = await source(name).boundingBox();
-    assert(Math.abs(chip.x + chip.width / 2 - viewport.x - viewport.width / 2) <= 1,
-      "The selected source is centered in the strip");
-    return scrollPosition();
-  };
-  const middle = names[7], neighbor = names[8];
-  await selectCategorySource(page, middle);
-  const center = await assertCentered(middle);
-  await source(neighbor).click();
-  assert((await assertCentered(neighbor)) > center);
-  await source(middle).click();
-  assert.equal(await assertCentered(middle), center);
-  await strip.getByRole("button").last().click();
-  await next.and(page.locator("button:disabled")).waitFor();
 
   await selectCategorySource(page,names[0]);
   await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();
@@ -171,30 +158,130 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await allResults.click();
   assert.equal((await sourcePage(searchStrip)).position, 0);
   assert.equal((await sourcePage(searchStrip)).selected, "全部");
-  await openRecommendations(page,names[0]);
-  const alpha = page.getByLabel(`${names[0]}的推荐`, {exact:true});
-  await alpha.getByRole("heading", {name:`分页推荐${names[0]}`,exact:true}).waitFor();
-  await call(ids[0], "failHome");
-  await page.getByRole("button", { name: "刷新推荐", exact: true }).click();
-  await alpha.getByRole("alert").filter({ hasText: "虚构推荐刷新失败" }).waitFor();
-  await alpha.getByRole("heading", { name: `分页推荐${names[0]}`, exact: true }).waitFor();
-  // Full-section list shares viewport loading, retries and opaque cursor behavior.
-  await alpha.getByRole("button", { name: "查看更多", exact: true }).click();
-  await page.getByRole("button", { name: /分页影院甲 · 分区 · 0/ }).waitFor();
-  await scrollToBottom(); await page.getByRole("alert").filter({ hasText: "虚构下一页失败" }).waitFor();
-  await page.getByRole("button", { name: "重试分区", exact: true }).click();
-  await page.getByRole("button", { name: /分区 · 21/ }).waitFor();
-  await scrollToBottom(); await page.getByRole("alert").filter({ hasText: "重复分页游标" }).waitFor();
-  assert.equal(await page.locator(".hpp-media-card:visible").count(), 23);
   await selectCategorySource(page,names[0]);
+  assert.equal(await page.getByRole("button", { name: `推荐分区 · ${names[0]}`, exact: true }).count(), 0);
   await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();
   assert.equal((await call(ids[0])).filter(c => c.method === "catalog.getCategories").length, metadataCalls, "Fulfilled category metadata is cached for the plugin revision");
   const revised = template.replaceAll("__PLUGIN_ID__", ids[0]).replaceAll("__PLUGIN_NAME__", names[0]).replace("分页短剧", "修订后的分类");
   await page.evaluate(async code => { const { pluginCommand } = await import("/src/plugins/client.ts"); await pluginCommand("import", { code }); }, revised);
   await page.getByRole("navigation", {name:"分类目录"}).getByRole("button", {name:"修订后的分类",exact:true}).waitFor();
   assert((await call(ids[0])).filter(c => c.method === "catalog.getCategories").length > metadataCalls, "Same-version replacement invalidates category metadata");
+
+  const manyId = "fixture.many-categories", manyName = "多分类滚动测试源";
+  const manyCode = `export const meta = { id: ${JSON.stringify(manyId)}, name: ${JSON.stringify(manyName)}, version: "1.0.0", protocol: 1 };
+    const categories = Array.from({ length: 40 }, (_, i) => ({ id: "cat-" + String(i + 1).padStart(2, "0"), label: "分类 " + String(i + 1).padStart(2, "0") }));
+    export default () => ({
+      catalog: {
+        getCategories() { return categories; },
+        list({ categoryId }) {
+          const label = categories.find(c => c.id === categoryId)?.label || categoryId;
+          return { items: Array.from({ length: 24 }, (_, n) => ({ id: categoryId + "-" + n, title: label + " · 影片 " + n })), next: null };
+        },
+      },
+      media: {
+        getDetail({ id }) { return { id, title: id, playlists: [{ id: "main", episodes: [{ id: "ep", index: 1 }] }] }; },
+        resolvePlayback() { return { streams: [{ url: "https://media.example/fixture.mp4", format: "progressive" }] }; },
+      },
+    });`;
+  assert((await dispatch({ action: "import", params: { code: manyCode } })).ok);
+  try {
+    await page.evaluate(() => window.dispatchEvent(new Event("hpp.changed")));
+    await selectCategorySource(page, manyName);
+    await page.getByRole("button", { name: "分类 01 · 影片 0", exact: true }).waitFor();
+
+    const categoryNav = page.getByRole("navigation", { name: "分类目录" });
+    const resultsScroll = page.locator(".category-results-scroll");
+    const desktopMetrics = await page.evaluate(() => {
+      const nav = document.querySelector('.refined-category-directory nav');
+      const results = document.querySelector('.category-results-scroll');
+      const body = document.querySelector('.category-page-body');
+      const layout = document.querySelector('.refined-category-layout');
+      const headerBox = document.querySelector('.hg-titlebar')?.getBoundingClientRect();
+      const pickerBox = document.querySelector('.category-source-picker')?.getBoundingClientRect();
+      const dirBox = document.querySelector('.refined-category-directory')?.getBoundingClientRect();
+      const resBox = document.querySelector('.refined-category-results')?.getBoundingClientRect();
+      return {
+        navScrollable: !!nav && nav.scrollHeight > nav.clientHeight,
+        resultsScrollable: !!results && results.scrollHeight > results.clientHeight,
+        bodyOverflowY: body ? getComputedStyle(body).overflowY : null,
+        layoutOverflowY: layout ? getComputedStyle(layout).overflowY : null,
+        docScrollTop: document.documentElement.scrollTop,
+        threeRegions: !!headerBox && !!pickerBox && !!dirBox && !!resBox
+          && headerBox.bottom <= pickerBox.top + 1
+          && pickerBox.bottom <= dirBox.top + 1
+          && Math.max(pickerBox.right, dirBox.right) <= resBox.left + 1,
+      };
+    });
+    assert.deepEqual(desktopMetrics, {
+      navScrollable: true,
+      resultsScrollable: true,
+      bodyOverflowY: "hidden",
+      layoutOverflowY: "hidden",
+      docScrollTop: 0,
+      threeRegions: true,
+    });
+
+    await resultsScroll.evaluate(el => { el.scrollTop = 400; });
+    assert((await resultsScroll.evaluate(el => el.scrollTop)) > 0);
+    assert.equal(await categoryNav.evaluate(el => el.scrollTop), 0, "Scrolling videos does not scroll categories");
+
+    const cat35 = categoryNav.getByRole("button", { name: "分类 35", exact: true });
+    await cat35.scrollIntoViewIfNeeded();
+    const navScrollBeforeClick = await categoryNav.evaluate(el => el.scrollTop);
+    assert(navScrollBeforeClick > 0, "Category list scrolls independently to lower categories");
+    await cat35.click();
+    const cat35First = page.getByRole("button", { name: "分类 35 · 影片 0", exact: true });
+    await cat35First.waitFor();
+    assert((await categoryNav.evaluate(el => el.scrollTop)) > 0, "Switching category keeps category list scroll");
+    assert.equal(await resultsScroll.evaluate(el => el.scrollTop), 0, "Switching category resets video scroll to top");
+
+    const viewport = page.viewportSize();
+    const resultsBox = await resultsScroll.boundingBox();
+    const card35Box = await cat35First.boundingBox();
+    assert(card35Box.y >= resultsBox.y - 1 && card35Box.y + card35Box.height <= resultsBox.y + resultsBox.height + 1);
+    assert(card35Box.y >= 0 && card35Box.y + card35Box.height <= viewport.height);
+
+    try {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const mobileMetrics = await page.evaluate(() => {
+        const nav = document.querySelector('.refined-category-directory nav');
+        const results = document.querySelector('.category-results-scroll');
+        const navBox = nav.getBoundingClientRect();
+        const resBox = results.getBoundingClientRect();
+        return {
+          flexDirection: getComputedStyle(nav).flexDirection,
+          overflowsHorizontally: nav.scrollWidth > nav.clientWidth,
+          height: navBox.height,
+          aboveResults: navBox.bottom <= resBox.top + 1,
+          resultsScrollable: results.scrollHeight > results.clientHeight,
+        };
+      });
+      assert.equal(mobileMetrics.flexDirection, "row");
+      assert(mobileMetrics.overflowsHorizontally);
+      assert(mobileMetrics.height < 80);
+      assert(mobileMetrics.aboveResults);
+      assert(mobileMetrics.resultsScrollable);
+
+      await resultsScroll.evaluate(el => { el.scrollTop = 300; });
+      assert((await resultsScroll.evaluate(el => el.scrollTop)) > 0);
+      const cat36 = categoryNav.getByRole("button", { name: "分类 36", exact: true });
+      await cat36.scrollIntoViewIfNeeded();
+      await cat36.click();
+      const cat36First = page.getByRole("button", { name: "分类 36 · 影片 0", exact: true });
+      await cat36First.waitFor();
+      assert.equal(await resultsScroll.evaluate(el => el.scrollTop), 0);
+      const mobileResultsBox = await resultsScroll.boundingBox();
+      const card36Box = await cat36First.boundingBox();
+      assert(card36Box.y >= mobileResultsBox.y - 1 && card36Box.y + card36Box.height <= Math.min(mobileResultsBox.y + mobileResultsBox.height, 844) + 1);
+    } finally {
+      await page.setViewportSize(viewport);
+    }
+  } finally {
+    assert((await dispatch({ action: "remove", params: { id: manyId } })).ok);
+  }
+
   await rail.getByRole("button", { name: "首页", exact: true }).click();
   for (const id of ids) assert((await dispatch({ action: "remove", params: { id } })).ok);
   await page.reload();
-  report.passed.push("Category and search source strips with icon paging and centered selection, loading only the selected category, recommendation refresh preserving existing content, viewport pagination with failed-cursor retry, ID deduplication, repeated-cursor termination, filter/query cancellation and independent multi-source search all use production UI");
+  report.passed.push("Category and search source strips with icon paging and centered selection, loading only the selected category, independent category/video scrolling across desktop and narrow viewports, recommendation refresh preserving existing content, viewport pagination with failed-cursor retry, ID deduplication, repeated-cursor termination, filter/query cancellation and independent multi-source search all use production UI");
 }

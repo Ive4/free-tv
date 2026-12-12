@@ -26,12 +26,24 @@ function focusable(element: Element | null): element is HTMLElement {
     !element.matches(":disabled, [aria-disabled=true]") && visible(element);
 }
 
-function nextControl(scope: HTMLElement, from: HTMLElement, [horizontal, sign]: readonly [boolean, number]) {
-  const origin = from.getBoundingClientRect();
+function verticalScrollContainer(element: HTMLElement, boundary: HTMLElement) {
+  for (let current = element.parentElement; current && current !== boundary; current = current.parentElement) {
+    const overflowY = getComputedStyle(current).overflowY;
+    if ((overflowY === "auto" || overflowY === "scroll") && current.scrollHeight > current.clientHeight + 1) return current;
+  }
+  return null;
+}
+
+function pickCandidate(
+  origin: DOMRect,
+  from: HTMLElement,
+  candidates: Iterable<Element>,
+  [horizontal, sign]: readonly [boolean, number],
+) {
   const primary = horizontal ? "left" : "top", end = horizontal ? "right" : "bottom";
   const cross = horizontal ? "top" : "left", crossEnd = horizontal ? "bottom" : "right";
   let best: HTMLElement | undefined, bestScore = Infinity;
-  for (const candidate of scope.querySelectorAll(controls)) {
+  for (const candidate of candidates) {
     if (candidate === from || !focusable(candidate)) continue;
     const box = candidate.getBoundingClientRect();
     if ((box[primary] + box[end] - origin[primary] - origin[end]) * sign <= 1) continue;
@@ -42,6 +54,25 @@ function nextControl(scope: HTMLElement, from: HTMLElement, [horizontal, sign]: 
     if (score < bestScore) { best = candidate; bestScore = score; }
   }
   return best;
+}
+
+function nextControl(scope: HTMLElement, from: HTMLElement, direction: readonly [boolean, number]) {
+  const [horizontal, sign] = direction;
+  const origin = from.getBoundingClientRect();
+  const fromScroller = verticalScrollContainer(from, scope);
+  if (!horizontal && fromScroller) {
+    const inside = pickCandidate(origin, from, fromScroller.querySelectorAll(controls), direction);
+    if (inside) return inside;
+  }
+  const visibleOutside = [...scope.querySelectorAll(controls)].filter(candidate => {
+    if (horizontal) return true;
+    const candidateScroller = verticalScrollContainer(candidate as HTMLElement, scope);
+    if (!candidateScroller || candidateScroller === fromScroller) return true;
+    const scrollerRect = candidateScroller.getBoundingClientRect();
+    const box = candidate.getBoundingClientRect();
+    return sign < 0 ? box.top < scrollerRect.bottom - 1 : box.bottom > scrollerRect.top + 1;
+  });
+  return pickCandidate(origin, from, visibleOutside, direction);
 }
 
 export function useTvNavigation(root: RefObject<HTMLDivElement | null>, enabled: boolean, keyboardNavigation: boolean) {

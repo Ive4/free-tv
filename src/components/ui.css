@@ -1,5 +1,5 @@
 :where(.win-root) :where(button, summary):not(:where(
-  .hpp-media-card, .hpp-library-cover, .legacy-search-poster, .legacy-row-card, .cinema-resume, [data-tv-focus-cover], [role="switch"], .hg-toggle, [data-glass-host], [data-glass-host] button, [data-glass-lens-item], [data-slot="toolbar-button"], [data-glass-drop], [data-glass-pick], [role="checkbox"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [data-slot="accordion-trigger"], .hg-glass-switch, .settings-entry, .win-caption-buttons button, .refined-category-directory nav button, .category-overview-group, .category-overview-choice, .hg-watch-heading > button
+  .hpp-media-card, .hpp-library-cover, .legacy-search-poster, .legacy-row-card, .cinema-resume, [data-tv-focus-cover], [role="switch"], .hg-toggle, [data-glass-host], [data-glass-host] button, [data-glass-lens-item], [data-slot="toolbar-button"], [data-glass-drop], [data-glass-pick], [role="checkbox"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [data-slot="accordion-trigger"], .hg-glass-switch, .settings-entry, .win-caption-buttons button, .refined-category-directory nav button, .category-source-current, .category-overview-group, .category-overview-choice, .hg-watch-heading > button
 )) {
   background: var(--hg-quiet-button-glass);
   box-shadow: var(--hg-quiet-button-rim);
@@ -40,7 +40,6 @@
 .hg-button[data-variant="primary"],
 .hpp-page button.primary,
 .hpp-plugins-page .hpp-distribution-location button,
-.hg-watch-action,
 .tv-remote-scan > button {
   -webkit-backdrop-filter: var(--hg-button-blur);
   backdrop-filter: var(--hg-button-blur);
@@ -287,8 +286,9 @@ dialog > .category-overview-frame[data-glass-host]:not([data-glass-ready]) {
 
 @media (hover: hover) and (pointer: fine) {
   .hg-button[data-variant="secondary"]:not([data-glass-ready]):hover:not(:disabled),
-  .hg-segmented > .hg-segment[aria-pressed="false"]:hover:not(:disabled) {
-    background: var(--hg-button-glass);
+  .hg-segmented > .hg-segment[aria-pressed="false"]:hover:not(:disabled),
+  .hg-glass-native-select:has(> select:enabled):hover {
+    background: var(--hg-hover-glass);
     color: var(--p-on);
   }
 }
@@ -405,13 +405,13 @@ dialog > .category-overview-frame[data-glass-host]:not([data-glass-ready]) {
 
   .win-root select option:checked,
   .win-root select option:not(:disabled):is(:hover, :focus-visible) {
-    background: var(--hg-button-glass);
+    background: var(--p-hover);
     box-shadow: var(--hg-quiet-button-rim);
   }
 
   .win-root select option:disabled { opacity: .55; }
   .win-root select option:focus-visible { outline: 2px solid var(--hg-input-focus); outline-offset: -2px; }
-  .refined-mobile select option, [data-tv] select option { min-block-size: 44px; }
+  .refined-mobile select option { min-block-size: 44px; }
 }
 
 /* GlassInput container and inner native control protection */

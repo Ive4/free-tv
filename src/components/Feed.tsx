@@ -83,8 +83,9 @@ export default function Feed({media, position, initialHandoff, handoffEpisode, a
   const { glassEnabled: _, motionOff } = useGlassPreferences();
   const store=useStore(), {muted,setMuted,volume,setVolume,isTv,desktopTvMode}=store;
   const activeRef = useRef(active); activeRef.current = active;
-  const isDesktop=!isMobile, preview=mode!=="full";
-const isTouch = isMobile && !isTv;
+  const isDesktop=!isMobile, usesDesktopUi=isDesktop || isTv, preview=mode!=="full";
+  const isTouch = isMobile && !isTv;
+  const playerRootRef = useRef<HTMLDivElement>(null);
   const boxRef=useRef<HTMLDivElement>(null), videoRef=useRef<VideoHandle>(null);
   const handoff = usePlaybackHandoffControl(handoffEpisode ? {
     playbackId: handoffEpisode.playbackId,
@@ -308,22 +309,55 @@ const isTouch = isMobile && !isTv;
     }
   };
 
-  /* 桌面：鼠标闲置 2.8s 自动隐藏播放器 UI（沉浸） */
+  /* 桌面与 TV：闲置 2.8s 自动隐藏播放器 UI（沉浸） */
   const [idle, setIdle] = useState(false);
+  const idleRef = useRef(false);
+  const pausedRef = useRef(paused); pausedRef.current = paused;
+  const panelRef = useRef(panel); panelRef.current = panel;
   const idleTimer = useRef<number | undefined>(undefined);
-  const wake = useCallback(() => {
-    setIdle(false);
+  const hasActiveOverlay = () => !!playerRootRef.current?.querySelector("[data-tv-adjusting], .is-scrubbing, [role='menu']");
+  const scheduleIdle = useCallback(() => {
     window.clearTimeout(idleTimer.current);
-    idleTimer.current = window.setTimeout(() => setIdle(true), 2800);
-  }, []);
+    if (!usesDesktopUi || !activeRef.current || preview || pausedRef.current || panelRef.current) return;
+    idleTimer.current = window.setTimeout(() => {
+      if (pausedRef.current || panelRef.current || hasActiveOverlay()) {
+        scheduleIdle();
+        return;
+      }
+      idleRef.current = true;
+      setIdle(true);
+    }, 2800);
+  }, [usesDesktopUi, preview]);
+  const wake = useCallback(() => {
+    idleRef.current = false;
+    setIdle(false);
+    scheduleIdle();
+  }, [scheduleIdle]);
   useEffect(() => {
-    if (!isDesktop) return undefined;
+    if (!usesDesktopUi || !active || preview || paused || panel) {
+      window.clearTimeout(idleTimer.current);
+      idleRef.current = false;
+      setIdle(false);
+      return undefined;
+    }
     wake();
     return () => window.clearTimeout(idleTimer.current);
-  }, [isDesktop, wake]);
+  }, [usesDesktopUi, active, preview, paused, panel, wake]);
   useEffect(() => {
-    if (paused) { setIdle(false); window.clearTimeout(idleTimer.current); }
-  }, [paused]);
+    if (!isTv || !active || preview || controlsLocked || panel) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter"].includes(e.key)) return;
+      const wasHidden = idleRef.current && !pausedRef.current && !hasActiveOverlay();
+      wake();
+      if (wasHidden && !e.repeat) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [isTv, active, preview, controlsLocked, panel, wake]);
   const [fullscreen, setFullscreen] = useState(false);
 
   /* —— 移动端手势 & 竖屏横片缩放 —— */
@@ -335,7 +369,7 @@ const isTouch = isMobile && !isTv;
   /* 竖屏下横屏视频适应模式 + 双指无级缩放/平移 */
   const [portraitFit, setPortraitFit] = useState<"contain" | "cover">("contain");
   const [zoom, setZoom] = useState({ scale: 1, x: 0, y: 0, gesturing: false });
-  const swipe = useVerticalSwipe(!isDesktop && active && !controlsLocked && !panel && zoom.scale <= 1.05, preview ? onPrevious : onPreviousEpisode, preview ? onNext : onNextEpisode);
+  const swipe = useVerticalSwipe(isTouch && active && !controlsLocked && !panel && zoom.scale <= 1.05, preview ? onPrevious : onPreviousEpisode, preview ? onNext : onNextEpisode);
   const pinchRef = useRef<{
     dist0: number; midX0: number; midY0: number; scale0: number; x0: number; y0: number;
   } | null>(null);
@@ -381,7 +415,7 @@ const isTouch = isMobile && !isTv;
 
   /* 监听手机屏幕横竖屏变化：物理横置手机时自动进入全屏，竖回时自动退出全屏 */
   useEffect(() => {
-    if (isDesktop) return undefined;
+    if (!isTouch) return undefined;
     const onViewportChange = () => {
       const isLand = window.innerWidth > window.innerHeight;
       setVpLandscape((prev) => {
@@ -398,7 +432,7 @@ const isTouch = isMobile && !isTv;
       window.removeEventListener("resize", onViewportChange);
       window.removeEventListener("orientationchange", onViewportChange);
     };
-  }, [isDesktop, active, preview, setFs, keepPlayingThroughTransition]);
+  }, [isTouch, active, preview, setFs, keepPlayingThroughTransition]);
 
   /* 进入 / 退出全屏：对横屏视频直接调用原生屏幕方向切换，让手机系统界面真正横过来 */
   const enterFs = useCallback(() => {
@@ -415,11 +449,11 @@ const isTouch = isMobile && !isTv;
 
   /* Keep Activity orientation and immersive system bars in step with playback. */
   useEffect(() => {
-    if (isDesktop || preview || !active || !fs || !isLandscapeVideo) return;
+    if (!isTouch || preview || !active || !fs || !isLandscapeVideo) return;
     let live = true;
     void setMobileOrientation(true).catch(() => { if (live) setHint("无法切换屏幕方向，请重试"); });
     return () => { live = false; void setMobileOrientation(false).catch(() => {}); };
-  }, [isDesktop, preview, active, fs, isLandscapeVideo]);
+  }, [isTouch, preview, active, fs, isLandscapeVideo]);
 
 
   const go=(delta:number)=>{ if(!active || controlsLocked || panel) return; if(preview) delta>0 ? onNext?.() : onPrevious?.(); else delta>0 ? onNextEpisode?.() : onPreviousEpisode?.(); };
@@ -447,7 +481,7 @@ const isTouch = isMobile && !isTv;
       wake();
     };window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key);
   },[active,controlsLocked,panel,time,onNext,onPrevious,fs,preview,onNextEpisode,onPreviousEpisode]);
-  const showDetails = () => { if (!isDesktop && fs) { setPanel('detail'); return; } setPanel(null); if (onOpenDetail) onOpenDetail(); else setPanel("detail"); };
+  const showDetails = () => { if (isTouch && fs) { setPanel('detail'); return; } setPanel(null); if (onOpenDetail) onOpenDetail(); else setPanel("detail"); };
   const panelContent=panel && <><header className="legacy-panel-heading"><h2 id={panelTitle}>{{detail:"作品详情",episodes:"选集",comments:"评论",playback:"画质与线路",more:"更多播放选项"}[panel]}</h2><IconButton size="sm" aria-label="关闭面板" onClick={()=>setPanel(null)}><IClose size={18}/></IconButton></header><div className="legacy-panel-body">
     {panel === "more" ? <div className="hg-more-menu">
       <div className="hg-more-shortcuts">
@@ -541,7 +575,7 @@ const isTouch = isMobile && !isTv;
   };
 
   const onTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (isDesktop) return;
+    if (!isTouch) return;
     if (pinchRef.current && e.touches.length < 2) {
       pinchRef.current = null;
       setZoom((prev) =>
@@ -585,7 +619,7 @@ const isTouch = isMobile && !isTv;
       return;
     }
     const g = gesture.current;
-    if (!g || isDesktop || !e.isPrimary) return;
+    if (!g || !isTouch || !e.isPrimary) return;
     const rawDx = e.clientX - g.x;
     const rawDy = e.clientY - g.y;
     const dx = rawDx;
@@ -698,7 +732,7 @@ const isTouch = isMobile && !isTv;
 
   /* 长按倍速 / 双指缩放 / 全屏期间禁止外层列表原生滚动 */
   useEffect(() => {
-    if (isDesktop) return undefined;
+    if (!isTouch) return undefined;
     const el = boxRef.current;
     if (!el) return undefined;
     const fn = (e: TouchEvent) => {
@@ -710,7 +744,7 @@ const isTouch = isMobile && !isTv;
     el.addEventListener("touchmove", fn, { passive: false });
     return () => el.removeEventListener("touchmove", fn);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDesktop, fs]);
+  }, [isTouch, fs]);
 
   /* —— 进度条拖动：系统旋转后的视口仍直接使用 X 轴坐标 —— */
   const barPctAt = (barEl: HTMLElement | null, clientX: number, _clientY: number) => {
@@ -762,7 +796,7 @@ const isTouch = isMobile && !isTv;
     } catch { toast("画中画开启失败", "info"); }
   };
 
-  const effectiveFit: "contain" | "cover" = isDesktop
+  const effectiveFit: "contain" | "cover" = usesDesktopUi
     ? "contain"
     : isLandscapeVideo
       ? (fs || vpLandscape ? "contain" : portraitFit)
@@ -780,14 +814,17 @@ const isTouch = isMobile && !isTv;
 
   return (
     <div className="hg-swipe-viewport absolute inset-0 overflow-hidden bg-black">
-      {!isDesktop && swipe.offset !== 0 && [previousPreview, nextPreview].map((item, i) => <div key={i} aria-hidden="true" className="hg-swipe-neighbor" style={{transform:'translate3d(0,' + (swipe.offset + (i ? swipe.height : -swipe.height)) + 'px,0)',transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}>
+      {isTouch && swipe.offset !== 0 && [previousPreview, nextPreview].map((item, i) => <div key={i} aria-hidden="true" className="hg-swipe-neighbor" style={{transform:'translate3d(0,' + (swipe.offset + (i ? swipe.height : -swipe.height)) + 'px,0)',transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}>
         <CoverImage src={item?.poster} pending={item?.posterPending}/><strong>{item?.title || (i ? '加载下一条…' : '上一条')}</strong>
       </div>)}
     <div
+      ref={playerRootRef}
       style={{touchAction:isTouch&&!panel?'none':undefined,transform:swipe.offset ? 'translate3d(0,' + swipe.offset + 'px,0)' : undefined,transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}
-      className={`hg-player-ui mode-${preview ? "preview" : "full"} absolute inset-0 overflow-hidden bg-black player-root ${controlsLocked ? "is-locked" : ""} ${isDesktop ? "player-surface" : ""} ${theater ? "is-theater" : ""} ${!preview && isDesktop && idle && !paused && !panel ? "is-idle" : ""}`}
+      className={`hg-player-ui mode-${preview ? "preview" : "full"} absolute inset-0 overflow-hidden bg-black player-root ${controlsLocked ? "is-locked" : ""} ${usesDesktopUi ? "player-surface" : ""} ${theater ? "is-theater" : ""} ${!preview && usesDesktopUi && idle && !paused && !panel ? "is-idle" : ""}`}
       onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}
-      onPointerDown={onDown} onPointerMove={e => { if (isDesktop) wake(); else onMove(e); }}
+      onPointerDownCapture={usesDesktopUi && active && !preview ? wake : undefined}
+      onFocusCapture={isTv && active && !preview ? wake : undefined}
+      onPointerDown={onDown} onPointerMove={e => { if (usesDesktopUi) wake(); else onMove(e); }}
       onPointerUp={e=>onUp(e,false)} onPointerCancel={e=>onUp(e,true)} onLostPointerCapture={e=>onUp(e,true)}>
       <div className="absolute inset-0" inert={controlsLocked}>
       <div ref={boxRef} onWheel={e=>{
@@ -795,7 +832,7 @@ const isTouch = isMobile && !isTv;
         lastWheel.current=Date.now();go(e.deltaY>0?1:-1);
       }}
         className="absolute inset-y-0 left-0 overflow-hidden"
-        style={{ right: isDesktop && panel ? 372 : 0, transition: "right .3s cubic-bezier(.2,0,0,1)" }}>
+        style={{ right: usesDesktopUi && panel ? 372 : 0, transition: "right .3s cubic-bezier(.2,0,0,1)" }}>
         {[playKey].map((vid) => {
           const isActive = true;
           return (
@@ -804,7 +841,7 @@ const isTouch = isMobile && !isTv;
               style={!isActive && fs ? { display: "none" } : undefined}
               className={`relative w-full h-full snap-start snap-always ${fs && isActive ? "" : "overflow-hidden"}`}>
               {isActive && playUrl ? (
-                <div className={!isDesktop && fs ? "fs-immersive" : "absolute inset-0"}>
+                <div className={isTouch && fs ? "fs-immersive" : "absolute inset-0"}>
                   <div
                     className="absolute inset-0 overflow-hidden"
                     style={{ touchAction: "none" }}>
@@ -829,7 +866,7 @@ const isTouch = isMobile && !isTv;
                       panX={zoom.x}
                       panY={zoom.y}
                       isGesturing={zoom.gesturing}
-                      onClick={() => { if (isDesktop) videoRef.current?.toggle(); }}
+                      onClick={() => { if (usesDesktopUi) { wake(); videoRef.current?.toggle(); } }}
                       onTime={onTimeTick}
                       onDuration={onDurationTick}
                       onSize={(w, h) => setVsize({ w, h })}
@@ -843,7 +880,7 @@ const isTouch = isMobile && !isTv;
                   </div>
 
                   {/* 横拖定位浮层 */}
-                  {!isDesktop && scrub && (
+                  {isTouch && scrub && (
                     <div className="absolute inset-0 z-30 flex flex-col items-center justify-center pointer-events-none" style={{ background: "rgba(0,0,0,.25)" }}>
                       <span className="text-[26px] font-bold hg-ink tabular-nums hg-ov-shadow">{fmtTime(scrub.target)}</span>
                       <span className="text-[11px] hg-ink-4 mt-1 tabular-nums">/ {fmtTime(duration)}</span>
@@ -889,7 +926,7 @@ const isTouch = isMobile && !isTv;
                       {effRate}x {speedLock ? "已锁定 · 点按解除" : holdSpeed ? "倍速中 · 松开恢复" : "倍速"}
                     </button>
                   )}
-                  {!isDesktop && holdSpeed && (
+                  {isTouch && holdSpeed && (
                     <div
                       className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-4 h-10 rounded-xl elev-2 transition-all duration-200 ${lockArmed ? "hg-media-glass-action scale-110" : "hg-chip-strong hg-ink-2"}`}
                       style={{ top: "38%" }}>
@@ -899,7 +936,7 @@ const isTouch = isMobile && !isTv;
                   )}
 
                   {/* 移动端：沉浸全屏控制栏（清屏 clean 模式下隐藏，单击屏幕可呼出/隐藏） */}
-                  {!isDesktop && fs && !clean && !controlsLocked && (
+                  {isTouch && fs && !clean && !controlsLocked && (
                     <>
                       <div className="absolute right-4 z-40 flex items-center gap-2"
                         style={{ top: vpLandscape ? 14 : "calc(var(--sat, 0px) + 8px)" }}>
@@ -1035,7 +1072,7 @@ const isTouch = isMobile && !isTv;
                   <h1><button title="作品详情" aria-label="作品详情" onClick={showDetails}>{title}</button></h1>
                   <p>{[episodeLabel && (/^\d+$/.test(episodeLabel) ? `第 ${episodeLabel} 集` : episodeLabel), episodeCount>0 && `共 ${episodeCount} 集`].filter(Boolean).join(" · ")}</p>
                   <div className="hg-preview-actions cinema-actions">
-                    {mode==="feed" ? onBack && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} onClick={onBack} aria-label="返回" title="返回" className="!px-3.5 !text-white"><IBack size={20}/></GlassButton> : <GlassButton material="clear" size="md" blur={8} tint={0.44} pull={!motionOff} swell={!motionOff} optics={FREETV_MEDIA_OPTICS} className="cinema-play !text-white" onClick={onBeginPlayback} aria-label="播放正片" title="播放正片"><IPlayF size={22}/>{isTv && "播放正片"}</GlassButton>}
+                    {mode==="feed" ? onBack && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} onClick={onBack} aria-label="返回" title="返回" className="!px-3.5 !text-white"><IBack size={20}/></GlassButton> : <GlassButton material="clear" size="md" blur={8} tint={0.44} pull={!motionOff} swell={!motionOff} optics={FREETV_MEDIA_OPTICS} className="cinema-play !text-white" onClick={onBeginPlayback} aria-label="播放正片" title="播放正片"><IPlayF size={22}/></GlassButton>}
                     {panels.episodes && (mode==="feed" || episodeCount!==1) && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!text-white" onClick={()=>setPanel("episodes")}>选集</GlassButton>}
                     <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!px-3 !text-white" onClick={()=>setMuted(v=>!v)} aria-label={muted?"取消静音":"静音"} title={muted?"取消静音":"静音"}>{muted?<IVolMute size={19}/>:<IVol size={19}/>}</GlassButton>
                     {onFavorite && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!px-3 !text-white" onClick={onFavorite} aria-label={favorite?"取消本地收藏":"本地收藏"} aria-pressed={favorite} title={favorite?"取消本地收藏":"本地收藏"}>{favorite?<IHeartF size={19}/>:<IHeart size={19}/>}</GlassButton>}
@@ -1046,7 +1083,7 @@ const isTouch = isMobile && !isTv;
                   {(mode==="feed"||onPrevious) && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!text-white" disabled={!onPrevious} aria-label="上一个" title={mode==="feed"?"上一条":"上一部"} onClick={()=>go(-1)}><IBack size={18}/></GlassButton>}
                   {(mode==="feed"||onNext) && <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!text-white" disabled={!onNext} aria-label="下一个" title={mode==="feed"?"下一条":"下一部"} onClick={()=>go(1)}>{mode==="feed"?"下一条":"下一部"}<IChevR size={18}/></GlassButton>}
                 </div>}
-                <div className="hg-preview-footer cinema-seek"><input aria-label="预览进度" type="range" min={0} max={duration||1} step=".1" data-tv-step={isTv ? 5 : undefined} disabled={!duration} value={Math.min(time,duration||1)} onChange={e=>{videoRef.current?.seek(Number(e.target.value));setTime(Number(e.target.value));}} style={{"--progress":`${barProgress*100}%`} as React.CSSProperties}/></div>
+                <div className="hg-preview-footer cinema-seek"><input aria-label="预览进度" type="range" min={0} max={duration||1} step=".1" data-tv-step={isTv ? 5 : undefined} disabled={!duration} value={Math.min(time,duration||1)} onPointerUp={e=>e.currentTarget.blur()} onPointerCancel={e=>e.currentTarget.blur()} onChange={e=>{videoRef.current?.seek(Number(e.target.value));setTime(Number(e.target.value));}} style={{"--progress":`${barProgress*100}%`} as React.CSSProperties}/></div>
               </div>}
               {!preview && !clean && !fs && !controlsLocked && (title || onBack) && <header className="hg-watch-heading"
                 onMouseDown={e=>{if(isDesktop&&e.button===0&&!(e.target as HTMLElement).closest("button,input,select,a")){e.preventDefault();const win=getCurrentWindow();void (e.detail===2?win.toggleMaximize():win.startDragging()).catch(()=>{});}}}>
@@ -1061,17 +1098,18 @@ const isTouch = isMobile && !isTv;
       </div>
 
       {/* 桌面控制条 */}
-      {!preview && (isDesktop || (!fs && !clean)) && (
+      {!preview && (usesDesktopUi || (!fs && !clean)) && (
         <PlayerControls
           {...playbackButtons}
           time={time} duration={duration} buffered={buffered} rate={rate}
           muted={muted} volume={volume} fullscreen={fullscreen}
-          visible={active && (!isDesktop || !idle || paused || !!panel)}
+          visible={active && (!usesDesktopUi || !idle || paused || !!panel)}
           seekEnabled={active && !controlsLocked}
           seekKey={playKey}
           seekPreviewMedia={media && isDesktop && !isTv && !live ? media : undefined}
           seekPreviewReady={!waiting}
-          onSeek={(t, source) => { videoRef.current?.seek(t, source); setTime(t); }}
+          onSeek={(t, source) => { if (usesDesktopUi) wake(); videoRef.current?.seek(t, source); setTime(t); }}
+          onSeekInteraction={() => { if (usesDesktopUi) wake(); }}
           onRate={changeRate}
           onMute={() => setMuted((m) => !m)}
           onVolume={(v) => setVolume(v)}
@@ -1083,7 +1121,7 @@ const isTouch = isMobile && !isTv;
         />
       )}
 
-      {isTv ? panel && active && <aside className="hg-tv-player-panel" role="dialog" aria-modal="true" aria-labelledby={panelTitle}>{panelContent}</aside> : isDesktop ? <aside data-theme="dark" aria-labelledby={panel ? panelTitle : undefined} aria-hidden={!panel} data-tv-modal={desktopTvMode && panel ? true : undefined} className={`desktop-dock-panel ${panel ? "is-open" : ""}`}><div className="desktop-dock-inner">{panelContent}</div></aside> : <Sheet open={!!panel && active} theme="dark" z="z-[60]" onClose={() => setPanel(null)}><div role="dialog" aria-modal="true" aria-labelledby={panelTitle} aria-hidden={!panel} className="hg-player-sheet flex flex-col">{panelContent}</div></Sheet>}
+      {usesDesktopUi ? <aside data-theme="dark" aria-labelledby={panel ? panelTitle : undefined} aria-hidden={!panel} data-tv-modal={(isTv || desktopTvMode) && panel ? true : undefined} className={`desktop-dock-panel ${panel ? "is-open" : ""}`}><div className="desktop-dock-inner">{panelContent}</div></aside> : <Sheet open={!!panel && active} theme="dark" z="z-[60]" onClose={() => setPanel(null)}><div role="dialog" aria-modal="true" aria-labelledby={panelTitle} aria-hidden={!panel} className="hg-player-sheet flex flex-col">{panelContent}</div></Sheet>}
       </div>
       {handoff.overlay}
       {hint&&<div role="status" className="absolute top-1/3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-black/70 text-white text-xs pointer-events-none">{hint}</div>}

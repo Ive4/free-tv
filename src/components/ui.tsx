@@ -73,11 +73,17 @@ export function Panel({ as: Element = "div", className, children, ...props }: Re
   );
 }
 
+type SegmentedControlOption<Value extends string> = {
+  value: Value;
+  label: React.ReactNode;
+  onSelect?: () => void;
+};
+
 type SegmentedControlProps<Value extends string> = {
   as?: "div" | "nav";
   className?: string;
   label: string;
-  options: readonly { value: Value; label: React.ReactNode }[];
+  options: readonly SegmentedControlOption<Value>[];
   value: NoInfer<Value>;
   onChange: (value: NoInfer<Value>) => void;
   disabled?: boolean;
@@ -98,7 +104,7 @@ export function SegmentedControl<Value extends string>({
     >
       {lensActive && <GlassLens value={value} itemSelector="button.hg-segment" />}
       {options.map(option => {
-        const selected = value === option.value;
+        const selected = !option.onSelect && value === option.value;
         return (
           <button
             key={option.value}
@@ -106,8 +112,8 @@ export function SegmentedControl<Value extends string>({
             disabled={disabled}
             data-glass-lens-item=""
             className="hg-segment"
-            aria-pressed={selected}
-            onClick={() => onChange(option.value)}
+            aria-pressed={option.onSelect ? undefined : selected}
+            onClick={() => option.onSelect ? option.onSelect() : onChange(option.value)}
           >
             {selected && <span data-glass-highlight="" aria-hidden="true" className="hg-segment-highlight" />}
             <span className="hg-segment-label">{option.label}</span>

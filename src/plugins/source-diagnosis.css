@@ -1,0 +1,311 @@
+.source-diagnosis-dialog {
+  width: min(580px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: hidden;
+  background: var(--p-s1);
+  color: var(--p-on);
+}
+
+.source-diagnosis-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.source-diagnosis-frame {
+  flex: 1;
+  min-height: 0;
+}
+
+.source-diagnosis-dialog :is(button, select, summary):focus-visible {
+  outline: 2px solid var(--hg-focus);
+  outline-offset: 2px;
+}
+
+.source-diagnosis-header {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--surface-border);
+}
+
+.source-diagnosis-title {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.source-diagnosis-title h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.source-diagnosis-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--p-mut);
+  overflow-wrap: anywhere;
+}
+
+.source-diagnosis-body {
+  display: grid;
+  gap: 12px;
+  padding: 14px 20px 16px;
+  font-size: 13px;
+}
+
+.source-diagnosis-context {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-md);
+  background: var(--p-s2);
+  color: var(--p-mut);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.source-diagnosis-summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-lg);
+  background: var(--p-s2);
+}
+
+.source-diagnosis-summary > div:first-child {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.source-diagnosis-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.source-diagnosis-summary p {
+  margin: 0;
+  color: var(--p-mut);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.source-diagnosis-network {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-lg);
+  background: var(--p-s2);
+}
+
+.source-diagnosis-site {
+  display: grid;
+  gap: 4px;
+}
+
+.source-diagnosis-site-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.source-diagnosis-site-row strong {
+  font-size: 13px;
+}
+
+.source-diagnosis-site-row code {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--p-mut);
+  overflow-wrap: anywhere;
+}
+
+.source-diagnosis-site-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--p-mut);
+  overflow-wrap: anywhere;
+}
+
+.source-diagnosis-redirect {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--surface-border);
+  font-size: 12px;
+}
+
+.source-diagnosis-redirect span {
+  min-width: 0;
+  color: var(--p-on);
+  overflow-wrap: anywhere;
+}
+
+.source-diagnosis-proxy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 13px;
+}
+
+.source-diagnosis-proxy > span {
+  color: var(--p-on);
+}
+
+.source-diagnosis-images {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-md);
+  background: var(--p-s2);
+  color: var(--p-mut);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.source-diagnosis-dialog .source-check-evidence {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.source-diagnosis-dialog .source-check-evidence li {
+  display: grid;
+  gap: 2px;
+  padding: 8px 0;
+  border-top: 1px solid var(--surface-border);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.source-diagnosis-dialog .source-check-evidence li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.source-diagnosis-dialog .source-check-evidence .source-check-label {
+  white-space: normal;
+}
+
+.source-diagnosis-dialog .hpp-diagnosis {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.source-diagnosis-logs {
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-md);
+  padding: 8px 12px;
+  background: var(--p-s2);
+}
+
+.source-diagnosis-logs summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--p-mut);
+  user-select: none;
+}
+
+.source-diagnosis-dialog .hpp-logs {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--p-s1);
+  border: 1px solid var(--surface-border);
+  padding: 10px;
+  margin: 8px 0 0;
+  font-size: 11px;
+  border-radius: var(--r-sm);
+}
+
+.source-diagnosis-logs .hpp-muted {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.source-diagnosis-dialog .hpp-error {
+  margin: 0;
+  padding: 10px 12px;
+  background: #df626214;
+  color: var(--p-danger);
+  border: 1px solid #d8848429;
+  border-radius: var(--r-md);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.source-diagnosis-notice {
+  margin: 0;
+  font-size: 12px;
+  color: var(--p-mut);
+  overflow-wrap: anywhere;
+}
+
+.source-diagnosis-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--surface-border);
+}
+
+.source-diagnosis-footer-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.source-diagnosis-dialog button.danger {
+  color: var(--p-danger);
+}
+
+@media (max-width: 599px), (pointer: coarse) {
+  .source-diagnosis-dialog {
+    width: calc(100vw - 20px);
+    border-radius: var(--r-lg);
+  }
+  .source-diagnosis-header,
+  .source-diagnosis-body,
+  .source-diagnosis-footer {
+    padding-inline: 14px;
+  }
+  .source-diagnosis-dialog :is(button:not([data-glass-drop]):not([role="switch"]), select) {
+    min-height: 44px;
+  }
+}

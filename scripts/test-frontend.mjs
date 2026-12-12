@@ -69,7 +69,8 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await settingsIcon.hover({ position: hoverPosition });
   assert.equal(await iconFrames(), 1, "System reduced motion keeps icons still on hover");
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.getByRole("button", { name: "返回", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: "返回", exact: true }).count(), 0);
+  await navigation.getByRole("button", { name: "首页", exact: true }).click();
   report.passed.push("Huge icons render in navigation, animate from the whole button and respect keyboard focus, motion off and reduced motion");
 
   const catalogId = "fixture.startup-catalog";
@@ -134,7 +135,8 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   const enterPlayback = async (p) => {
     const dialog = p.getByRole("dialog", {name:"作品详情"});
     await dialog.waitFor();
-    await dialog.locator(".hg-watch-action").click();
+    assert.equal(await dialog.getByRole("button", { name: "立即播放" }).count(), 0);
+    await dialog.locator(".hpp-episodes button:not(:disabled)").first().click();
     await p.locator(".mode-full").waitFor();
     await p.waitForFunction(()=>document.querySelector(".mode-full video")?.paused === false);
   };
@@ -166,7 +168,9 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
     }
     await openPluginCenter(page);
     await pluginLoading.waitFor();
+    assert.equal(await rail.count(), 0);
     assert.equal(await page.getByRole("heading", { name: "还没有安装插件", exact: true }).isVisible(), false);
+    await page.getByRole("button", { name: "返回", exact: true }).click();
     await rail.getByRole("button", { name: "首页", exact: true }).click();
 
     releaseList();
@@ -441,6 +445,16 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await mobile.getByRole("button",{name:"关闭详情",exact:true}).click();
   await nav.getByRole("button",{name:"分类",exact:true}).click();await mobile.locator(".category-listing").first().waitFor();
   await mobile.waitForFunction(()=>document.querySelector(".category-listing .hpp-media-card img")?.naturalWidth>0);
+  const mobileCategoryLayout = await mobile.locator(".hpp-category-page").evaluate(pageEl => {
+    const dirNav = pageEl.querySelector(".refined-category-directory > nav");
+    const style = dirNav ? getComputedStyle(dirNav) : null;
+    return {
+      visible: !!dirNav && dirNav.getBoundingClientRect().height > 0,
+      flexDirection: style?.flexDirection,
+      overflowX: pageEl.scrollWidth <= innerWidth,
+    };
+  });
+  assert.deepEqual(mobileCategoryLayout, { visible: true, flexDirection: "row", overflowX: true });
   await mobile.screenshot({animations:"disabled",path:join(output,"restored-mobile-category.png")});
   await nav.getByRole("button",{name:"搜索",exact:true}).click();
   await mobile.getByRole("textbox",{name:"搜索所有插件"}).fill("旅行");
@@ -475,7 +489,8 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   const dock = await nav.boundingBox();
   assert(dock.x >= 0 && dock.x + dock.width <= 320);
   assert((await settingsTab.boundingBox()).width >= 44);
-  await mobile.getByRole("button",{name:"返回",exact:true}).click();
+  assert.equal(await mobile.getByRole("button",{name:"返回",exact:true}).count(),0);
+  await mobile.keyboard.press("Escape");
   assert.equal(await nav.getByRole("button",{name:"搜索",exact:true}).getAttribute("aria-current"),"page");
   await nav.getByRole("button",{name:"我的",exact:true}).click();
   const libraryFilter=mobile.getByRole("textbox",{name:"筛选片库作品"});

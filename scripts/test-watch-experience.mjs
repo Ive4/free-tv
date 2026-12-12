@@ -58,7 +58,13 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   const shot = (p, name) => p.screenshot({ animations: "disabled", path: join(output, name + ".png") });
   const button = (p, name) => p.getByRole("button", { name, exact: true });
   const details = p => p.getByRole("dialog", { name: "作品详情" });
-  const start = async p => { await details(p).locator(".hg-watch-action").click(); await p.locator(".mode-full").waitFor(); await p.waitForFunction(() => document.querySelector(".mode-full video") && !document.querySelector(".mode-full video").paused); };
+  const start = async p => {
+    assert.equal(await details(p).getByRole("button", { name: "立即播放" }).count(), 0);
+    assert.equal(await details(p).locator("footer").count(), 0);
+    await details(p).locator(".hpp-episodes button:not(:disabled)").first().click();
+    await p.locator(".mode-full").waitFor();
+    await p.waitForFunction(() => document.querySelector(".mode-full video") && !document.querySelector(".mode-full video").paused);
+  };
   assert.equal(await page.locator(".desktop-controls").count(), 0, "preview has no full controller");
   const canvas = await page.locator(".win-main").boundingBox();
   for (const selector of [".hg-preview-footer", ".hg-preview-actions", ".hg-preview-heading"]) {
@@ -144,6 +150,7 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
     return v?.dataset.seekCount !== "0" && !v?.seeking && v?.currentTime >= 2.9;
   });
   assert.equal(await mainVideo.getAttribute("data-seek-count"), "1", "click commits one seek");
+  assert.equal(await seek.evaluate(el => document.activeElement === el), false, "pointer seek must not focus the progress bar");
   await button(page, "更多").click();
   await button(page, "画质与线路").click();
   await button(page.getByRole("complementary", { name: "画质与线路", exact: true }), "刷新播放").waitFor();
@@ -168,9 +175,17 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await button(page, "全屏").click();
   await page.waitForFunction(() => !!document.fullscreenElement);
   await button(page, "退出全屏").click();
-  await button(page, "返回").click();
+  await page.waitForFunction(() => !document.fullscreenElement);
+  await seek.click({ position: { x: Math.round(seekBounds.width * .5), y: 10 } });
+  assert.equal(await seek.evaluate(el => document.activeElement === el), false, "pointer seek leaves no focus on seek bar");
+  await page.keyboard.press("Escape");
   await page.locator(".mode-preview").waitFor();
   assert.equal(await details(page).count(), 0, "exit returns directly to home");
+  const previewSeek = page.getByRole("slider", { name: "预览进度", exact: true });
+  await previewSeek.focus();
+  assert.equal(await previewSeek.evaluate(el => el.matches(":focus-visible") && getComputedStyle(el).outlineStyle === "none"), true, "preview seek bar never uses an outline");
+  await page.keyboard.press("Escape");
+  assert.equal(await previewSeek.evaluate(el => document.activeElement === el), false, "Escape blurs top-level preview seek bar");
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "分类", exact: true }).click();
   await page.locator(".category-listing .hpp-media-card").first().click();
   await details(page).waitFor();
@@ -178,7 +193,31 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   assert(await page.locator(".mode-preview video").evaluate(v => v.paused), "retained homepage video pauses while browsing");
   assert(await page.locator(".category-listing").count() > 0, "origin remains mounted behind detail");
   await start(page);
-  await button(page, "返回").click();
+  await button(page, "暂停").focus();
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await seek.evaluate(el => document.activeElement === el && el.matches(":focus-visible")), true, "Shift+Tab moves keyboard focus onto the seek bar");
+  await page.waitForFunction(() => {
+    const box = document.querySelector(".mode-full .desktop-seek");
+    const track = box?.querySelector(".desktop-seek-track");
+    const thumb = box?.querySelector(".desktop-seek-thumb");
+    return !!track && !!thumb && parseFloat(getComputedStyle(track).height) >= 6 && Number(getComputedStyle(thumb).opacity) > 0.9;
+  }, undefined, { timeout: 2000 });
+  const seekFocusStyle = await page.locator(".mode-full .desktop-seek").evaluate(box => {
+    const input = box.querySelector("input");
+    const track = box.querySelector(".desktop-seek-track");
+    const thumb = box.querySelector(".desktop-seek-thumb");
+    return {
+      inputOutline: getComputedStyle(input).outlineStyle,
+      trackOutline: getComputedStyle(track).outlineStyle,
+      trackHeight: parseFloat(getComputedStyle(track).height),
+      thumbOpacity: Number(getComputedStyle(thumb).opacity),
+    };
+  });
+  assert.equal(seekFocusStyle.inputOutline, "none", "seek input never renders a focus outline");
+  assert.equal(seekFocusStyle.trackOutline, "none", "seek track never renders a blue focus outline");
+  assert(seekFocusStyle.trackHeight >= 6, `focused seek track expands (${seekFocusStyle.trackHeight})`);
+  assert(seekFocusStyle.thumbOpacity > 0.9, `focused seek thumb becomes visible (${seekFocusStyle.thumbOpacity})`);
+  await page.keyboard.press("Escape");
   await page.locator(".category-listing").first().waitFor();
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "搜索", exact: true }).click();
   await page.getByRole("textbox", { name: "搜索所有插件" }).fill("城市");
@@ -188,6 +227,11 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   assert.equal(await page.locator("video:visible").count(), 0, "search opens details without autoplay");
   await button(details(page), "本地收藏").click();
   await button(details(page), "取消本地收藏").waitFor();
+  assert.equal(await details(page).locator(".hg-detail-heading button").count(), 3);
+  await button(details(page), "追更这部作品").click();
+  await button(details(page), "取消追更").waitFor();
+  await button(details(page), "取消追更").click();
+  await button(details(page), "追更这部作品").waitFor();
   await button(details(page), "关闭详情").click();
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "我的", exact: true }).click();
   await button(page, "查看作品").first().click();

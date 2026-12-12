@@ -15,8 +15,9 @@ import PluginListFeedback from "../plugins/PluginListFeedback";
 import PluginConfigSync from "../plugins/PluginConfigSync";
 import PluginRepairPanel from "../plugins/PluginRepairPanel";
 import { useHost } from "../plugins/HostContext";
-import { isMobile } from "../environment";
+import { isAndroidTv, isMobile } from "../environment";
 import { registerBackHandler } from "../back";
+const compact = isMobile && !isAndroidTv;
 import "../plugins/cinema-management.css";
 import { movedBefore } from "../plugins/HomeArrangement";
 import { filterGroup, groupPlugins, SourceCheckLabel, sourceCheckLabels, SourceTypeLabel, sourceType, type SourceGroup } from "../plugins/sourceGroups";
@@ -148,7 +149,7 @@ function SourceGroupDetail({ group, onSelectPlugin, onClose, onMark, busy }: {
         <SourceCheckAction scope={{ kind: "group", key: group.key }} plugins={group.plugins} label="检测此组"
           disabled={busy || !eligible.length} ownProgress={ownProgress}/>
         {candidates.length > 0 && <Button size="sm" disabled={busy || progress?.running} onClick={() => onMark(candidates)}>标记本组无效片源</Button>}
-        {!isMobile && <Button size="sm" onClick={onClose}>收起</Button>}
+        {!compact && <Button size="sm" onClick={onClose}>收起</Button>}
       </div>
     </header>
     {group.address && <SourceAddress key={group.address} address={group.address}/>}
@@ -223,7 +224,7 @@ function MarkInvalidDialog({ plugins, busy, error, onClose, onConfirm }: {
 export default function Plugins({onBack,focusId,importResultId,remoteImport}: {onBack:()=>void;focusId?:string;importResultId?:string;remoteImport?:RemoteImport}) {
   const host=useHost();
   const plugins=host.plugins.filter(p=>host.prefs.mature||!p.meta.mature);
-  return <div className={`hpp-page hpp-plugins-page refined-page cinema-management${isMobile ? " refined-mobile" : ""}`}><ErrorMessage error={host.error}/><PluginManagement plugins={plugins} reload={host.reload} focusId={focusId} importResultId={importResultId} remoteImport={remoteImport} onBack={onBack}/></div>;
+  return <div className={`hpp-page hpp-plugins-page refined-page cinema-management${compact ? " refined-mobile" : ""}`}><ErrorMessage error={host.error}/><PluginManagement plugins={plugins} reload={host.reload} focusId={focusId} importResultId={importResultId} remoteImport={remoteImport} onBack={onBack}/></div>;
 }
 function PluginManagement({ plugins, reload, focusId = "", importResultId, remoteImport, onBack }: { plugins: InstalledPlugin[]; reload: () => Promise<void>; focusId?: string; importResultId?: string; remoteImport?: RemoteImport; onBack: () => void }) {
   const { theme } = useGlassPreferences();
@@ -342,7 +343,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
   const selectedGroup = !syncOpen && selection?.kind === "group" ? groups.find(g => g.key === selection.key) : undefined;
   const parentGroup = selectedPlugin && groups.find(g => g.address && g.plugins.includes(selectedPlugin));
   const detailOpen = !!(selectedPlugin || selectedGroup || syncOpen);
-  const showMobileDetail = isMobile && tab === "installed" && detailOpen;
+  const showMobileDetail = compact && tab === "installed" && detailOpen;
   const closeDetail = () => syncOpen ? setSyncOpen(false) : setSelection(null);
   useEffect(() => {
     if (showMobileDetail) return registerBackHandler(() => { closeDetail(); return true; }, 20);
@@ -414,9 +415,9 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
       </Button>}
     <nav className="hpp-provider-tabs" aria-label="插件中心分栏" hidden={showMobileDetail} data-tv-remote-confirm>
       <SegmentedControl className="plugin-management-segments" label="插件视图" value={tab} onChange={setTab} options={[
-        { value: "installed", label: <><IList size={16}/>{isMobile ? "已安装" : "已安装插件"}
-          {pluginList.kind === "ready" && (isMobile ? ` ${plugins.length}` : ` (${plugins.length})`)}</> },
-        { value: "import", label: <><IPlus size={16}/>{isMobile ? "导入与订阅" : "导入与列表订阅"}</> },
+        { value: "installed", label: <><IList size={16}/>{compact ? "已安装" : "已安装插件"}
+          {pluginList.kind === "ready" && (compact ? ` ${plugins.length}` : ` (${plugins.length})`)}</> },
+        { value: "import", label: <><IPlus size={16}/>{compact ? "导入与订阅" : "导入与列表订阅"}</> },
       ]}/>
     </nav>
   </header><div className="hpp-scroll"><div className="hpp-content">

@@ -7,6 +7,7 @@ import { pluginCommand, pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import { useHost, libraryKey, type LocalProgress } from "./HostContext";
 import { Notice, useManualInvalidAction } from "./BrowsePages";
+import SourceDiagnosisDialog, { type SourceDiagnosisContext } from "./SourceDiagnosisDialog";
 import ContentPlayer from "./ContentPlayer";
 import CommentsPanel from "./CommentsPanel";
 import MediaInteractions from "./MediaInteractions";
@@ -19,6 +20,7 @@ export default function FeedPage({ plugin, onBack, active, openMedia }: {
 }) {
   const request = usePluginRequests(), host = useHost(), epoch = useRef(0), lock = useRef(false);
   const { marking, markError, markInvalid } = useManualInvalidAction(plugin, onBack);
+  const [diagnosis, setDiagnosis] = useState<SourceDiagnosisContext | null>(null);
   const [page, setPage] = useState<Page<MediaItem> | null>(null), [index, setIndex] = useState(0);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const failedCursor = useRef<string | undefined>(undefined), advanceAfterRetry = useRef(false);
@@ -66,7 +68,10 @@ export default function FeedPage({ plugin, onBack, active, openMedia }: {
         {!busy && !error && <p>暂无信息流</p>}
         {!busy && <div className="cinema-content-actions">
           <Button size="sm" onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</Button>
-          {!plugin.sourceInvalid && <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>}
+          {!plugin.sourceInvalid && <>
+            <Button size="sm" disabled={marking} onClick={() => setDiagnosis({ scene: "信息流", error: error || "暂无信息流", onRetry: () => void load(failedCursor.current, advanceAfterRetry.current) })}>诊断</Button>
+            <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>
+          </>}
         </div>}
       </div>
     </div>}
@@ -74,6 +79,20 @@ export default function FeedPage({ plugin, onBack, active, openMedia }: {
       <Notice error={error}/>
       <Button size="sm" disabled={busy} onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</Button>
     </div>}
+    {diagnosis && (
+      <SourceDiagnosisDialog
+        key={plugin.meta.id}
+        plugin={plugin}
+        context={diagnosis}
+        marking={marking}
+        onClose={() => setDiagnosis(null)}
+        onManage={id => {
+          host.clearAuth();
+          app.push({ kind: "plugins", focusId: id });
+        }}
+        onMarkInvalid={() => void markInvalid()}
+      />
+    )}
   </div>;
 }
 

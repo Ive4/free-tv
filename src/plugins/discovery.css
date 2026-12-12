@@ -1,23 +1,29 @@
-.discovery-page.refined-page.hpp-category-page > header {
-  min-height: 0;
-  padding-block: calc(var(--sat, 0px) + 14px) 8px !important;
+.discovery-page.refined-page.hpp-category-page:not(.refined-mobile) {
+  padding-top: 14px;
 }
-.discovery-page.hpp-category-page .category-source-picker { padding-bottom: 4px; }
-.discovery-page.hpp-category-page > .hpp-scroll > .hpp-content { padding-top: 8px; }
-.discovery-page.hpp-category-page .category-source-picker :where(.source-strip-tabs > button:not([data-glass-host]), .source-strip-arrow:not([data-glass-host]), .category-source-expand:not([data-glass-host]), .category-source-find:not([data-glass-host])) {
+.discovery-page.refined-page.hpp-category-page.refined-mobile {
+  padding-top: calc(var(--sat, 0px) + 8px);
+}
+.discovery-page.hpp-category-page :is(.category-page-body, .refined-category-results) > .hpp-scroll > .hpp-content { padding-top: 8px; }
+.discovery-page.hpp-category-page .category-source-picker :where(.category-source-prev:not([data-glass-host]), .category-source-next:not([data-glass-host]), .category-source-expand:not([data-glass-host])) {
   background: var(--hg-quiet-button-glass);
 }
-.discovery-page.hpp-category-page .category-source-picker .source-strip-tabs > button[aria-pressed="false"]:hover {
-  background: var(--hg-button-glass);
-}
-.discovery-page.hpp-category-page .category-source-picker .source-strip-tabs > button[data-glass-host][aria-pressed="true"] {
-  background-color: var(--p-tint);
-  background-image: none;
-  color: var(--p-on);
+.discovery-page.hpp-category-page .category-source-switcher .category-source-prev,
+.discovery-page.hpp-category-page .category-source-switcher .category-source-next {
+  border-color: transparent;
+  box-shadow: none;
+  background: transparent;
 }
 .discovery-page.hpp-category-page .category-source-picker .source-strip-glyph {
   background: var(--p-s4);
   color: var(--p-on);
+}
+@media (hover: hover) and (pointer: fine) {
+  .discovery-page.hpp-category-page .category-source-current:not(:disabled):hover,
+  .discovery-page.hpp-category-page .category-source-switcher :is(.category-source-prev, .category-source-next):not(:disabled):hover {
+    background: var(--p-hover);
+    color: var(--p-on);
+  }
 }
 
 .discovery-page.refined-search .refined-source-list:not(:empty),
@@ -41,42 +47,75 @@
   border: 1px solid var(--surface-border);
 }
 
-.discovery-page.refined-page .source-strip-tabs > button:not([data-glass-host])[aria-pressed="true"],
-.discovery-page .browse-filters button:not([data-glass-host])[aria-pressed="true"],
-.discovery-page .browse-filters label.is-checked,
-.discovery-page.hpp-category-page .hpp-category-tree button:not([data-glass-host])[aria-pressed="true"] {
-  background: var(--hg-button-glass);
-  color: var(--p-on);
-  box-shadow: var(--hg-button-rim);
+.discovery-page.refined-page .source-strip-tabs > button:not([data-glass-ready])[aria-pressed="false"] {
+  background: var(--hg-quiet-button-glass);
+  border-color: var(--surface-border);
+  box-shadow: var(--hg-quiet-button-rim);
+  color: var(--p-mut);
+  font-weight: 500;
 }
-.discovery-page .browse-filters button[data-glass-host][aria-pressed="true"],
-.discovery-page.hpp-category-page .hpp-category-tree button[data-glass-host][aria-pressed="true"] {
-  background-color: var(--p-tint);
+.discovery-page.hpp-category-page .hpp-category-tree button:not([data-glass-ready])[aria-pressed="false"],
+.discovery-page .browse-filters button:not([data-glass-ready])[aria-pressed="false"],
+.discovery-page .browse-filters label:not(.is-checked) {
+  color: var(--p-mut);
+  font-weight: 500;
+}
+@media (hover: hover) and (pointer: fine) {
+  .discovery-page.refined-page .source-strip-tabs > button:not([data-glass-ready])[aria-pressed="false"]:hover,
+  .discovery-page.hpp-category-page .hpp-category-tree button:not([data-glass-ready])[aria-pressed="false"]:hover,
+  .discovery-page .browse-filters button:not([data-glass-ready])[aria-pressed="false"]:hover,
+  .discovery-page .browse-filters label:not(.is-checked):hover {
+    background: var(--hg-button-glass);
+    color: var(--p-on);
+  }
+}
+.discovery-page.refined-page .source-strip-tabs > button:not([data-glass-ready])[aria-pressed="true"],
+.discovery-page .browse-filters button:not([data-glass-ready])[aria-pressed="true"],
+.discovery-page .browse-filters label.is-checked,
+.discovery-page.hpp-category-page .hpp-category-tree button:not([data-glass-ready])[aria-pressed="true"] {
+  background: var(--p-primary);
   background-image: none;
-  color: var(--p-on);
+  border-color: var(--p-primary);
+  color: var(--p-on-primary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .18);
+  font-weight: 650;
 }
 .discovery-page.hpp-category-page .refined-category-directory nav {
   padding: 6px;
-  display: flex;
-  flex-direction: column;
   gap: 2px;
 }
 .discovery-page.hpp-category-page .refined-category-directory nav button {
   background: transparent;
   box-shadow: none;
   border-radius: 12px;
+  color: var(--p-mut);
+  font-weight: 500;
+}
+@media (hover: hover) and (pointer: fine) {
+  .discovery-page.hpp-category-page .refined-category-directory nav button[aria-pressed="false"]:hover {
+    background: var(--p-hover);
+    color: var(--p-on);
+  }
 }
 .discovery-page.hpp-category-page .refined-category-directory nav button[aria-pressed="true"] {
-  background: var(--p-tint);
-  color: var(--p-on);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14);
+  background: var(--p-primary);
+  color: var(--p-on-primary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .18);
+  font-weight: 650;
 }
+html.theme-light .discovery-page.refined-page .source-strip-tabs > button:not([data-glass-ready])[aria-pressed="true"],
+html.theme-light .discovery-page .browse-filters button:not([data-glass-ready])[aria-pressed="true"],
+html.theme-light .discovery-page .browse-filters label.is-checked,
+html.theme-light .discovery-page.hpp-category-page .hpp-category-tree button:not([data-glass-ready])[aria-pressed="true"],
 html.theme-light .discovery-page.hpp-category-page .refined-category-directory nav button[aria-pressed="true"] {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .85);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .12);
 }
 
 .discovery-page .source-strip-tabs button[aria-pressed="true"] .source-strip-detail,
-.discovery-page .refined-category-directory button[aria-pressed="true"] small { color: inherit; }
+.discovery-page .refined-category-directory button[aria-pressed="true"] small {
+  color: inherit;
+  opacity: .78;
+}
 
 .discovery-page.refined-search .refined-view-toggle button { min-height: 32px; white-space: nowrap; }
 
@@ -195,12 +234,6 @@ html.theme-light .discovery-page.hpp-category-page .refined-category-directory n
   .discovery-page.refined-mobile.refined-search .refined-results-grid {
     grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
   }
-  [data-tv] .discovery-page.refined-mobile.refined-search .refined-results-grid {
-    grid-template-columns: repeat(auto-fill, minmax(clamp(160px, 26vh, 220px), 1fr));
-  }
-  [data-tv] .discovery-page.refined-mobile.refined-search .legacy-search-poster > div:last-child > div:first-child {
-    font-size: var(--tv-label);
-  }
   .discovery-page.refined-mobile.refined-search .refined-results-detail {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
@@ -217,14 +250,8 @@ html.theme-light .discovery-page.hpp-category-page .refined-category-directory n
   .discovery-page.refined-search .legacy-search-grid.refined-results-grid {
     grid-template-columns: repeat(9, minmax(0, 1fr));
   }
-  [data-tv] .discovery-page.refined-mobile.refined-search .refined-results-grid {
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-  }
   .discovery-page.refined-search .legacy-search-grid .legacy-search-poster > div:last-child > div:first-child {
     font-size: clamp(17px, 1.4vmin, 26px);
-  }
-  [data-tv] .discovery-page.refined-mobile.refined-search .legacy-search-poster > div:last-child > div:first-child {
-    font-size: clamp(28px, 2.6vmin, 56px);
   }
   .discovery-page.refined-search .legacy-search-grid.refined-results-detail .legacy-search-poster > div:first-child {
     width: clamp(76px, 7vmin, 152px);

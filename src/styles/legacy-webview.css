@@ -15,7 +15,7 @@ body { margin: 0; }
   .hg-proxy-dialog { width: calc(100vw - 32px); max-width: 460px; max-height: 85vh; }
   @media (max-width: 600px) {
     .hg-detail-sheet { width: 100%; max-width: none; height: 86vh; max-height: 850px; }
-    .hg-detail-sheet footer { padding: 12px 20px 20px; }
+    .hg-detail-scroll { padding: 0 20px 20px; }
   }
 }
 
@@ -91,3 +91,7 @@ html[data-legacy-flex-gap] .browse-filters fieldset > label,
 html[data-legacy-flex-gap] .browse-filters fieldset > button { margin-right: 6px; margin-bottom: 6px; }
 html[data-legacy-flex-gap] .hpp-source-picker footer > * + *,
 html[data-legacy-flex-gap] .hg-proxy-dialog footer > * + * { margin-left: 12px; }
+html[data-legacy-flex-gap] .refined-category-directory > nav > button + button { margin-top: 2px; }
+@media (max-width: 600px) {
+  html[data-legacy-flex-gap] .refined-category-directory > nav > button + button { margin-top: 0; margin-left: 4px; }
+}

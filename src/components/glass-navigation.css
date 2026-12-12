@@ -21,6 +21,9 @@
 
 .win-root[data-shared-canvas] { --hg-page-canvas: var(--p-canvas); }
 .hg-titlebar:not(.hg-titlebar-overlay) + .hg-app-body { padding-block-start: var(--hg-titlebar-height); }
+.win-root .hg-titlebar.is-secondary-chrome { height: 38px; }
+.hg-titlebar.is-secondary-chrome:not(.hg-titlebar-overlay) + .hg-app-body { padding-block-start: 38px; }
+.hg-titlebar.is-secondary-chrome > .win-caption-buttons { top: 4px; }
 
 .hg-titlebar > .win-caption-buttons {
   position: absolute;
@@ -61,7 +64,7 @@
 .hg-main-nav {
   --nav-ink: var(--p-on);
   --nav-tint: var(--hg-media-glass);
-  --nav-hover: rgba(255, 255, 255, .12);
+  --nav-hover: rgba(255, 255, 255, .07);
   --nav-selected: var(--p-primary);
   --nav-selected-ink: var(--p-on-primary);
   position: relative;
@@ -93,7 +96,7 @@
 
 .theme-light .hg-main-nav {
   --nav-tint: rgba(245, 245, 245, .72);
-  --nav-hover: rgba(0, 0, 0, .07);
+  --nav-hover: rgba(0, 0, 0, .05);
 }
 .theme-light .hg-main-nav .hg-nav-highlight {
   box-shadow: 0 2px 8px rgba(0, 0, 0, .14);
@@ -102,7 +105,7 @@
 .win-root:not([data-shared-canvas]) .hg-main-nav {
   --nav-ink: var(--hg-media-on);
   --nav-tint: var(--hg-media-glass);
-  --nav-hover: rgba(255, 255, 255, .14);
+  --nav-hover: rgba(255, 255, 255, .08);
   --nav-selected: var(--hg-media-on);
   --nav-selected-ink: #151515;
 }
@@ -163,7 +166,7 @@
 }
 
 .hg-main-nav button:focus-visible,
-[data-desktop-tv][data-input=keyboard] .hg-desktop-nav button:focus {
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-desktop-nav button:focus {
   outline: 2px solid var(--hg-focus);
   outline-offset: 1px;
 }
@@ -197,11 +200,18 @@
 .hg-tabbar button { width: 56px; min-width: 44px; height: 44px; padding: 0; }
 .hg-tabbar svg { width: 22px; height: 22px; }
 
-.win-root[data-mobile-dock] :is(.cinema-home, .refined-search-scroll, .hpp-scroll) {
+.win-root[data-mobile-dock] :is(.cinema-home, .refined-search-scroll, .hpp-scroll),
+.win-root[data-mobile-dock] .refined-category-directory > nav {
   scroll-padding-block-end: var(--hg-mobile-dock-space);
 }
 
-.win-root[data-mobile-dock] :is(.hpp-category-page, .hpp-library-page) > .hpp-scroll {
+.win-root[data-mobile-dock] .hpp-category-page {
+  --category-bottom-inset: var(--hg-mobile-dock-space);
+}
+
+.win-root[data-mobile-dock] .hpp-category-page .category-page-body > .hpp-scroll,
+.win-root[data-mobile-dock] .hpp-category-page .refined-category-results > .hpp-scroll,
+.win-root[data-mobile-dock] .hpp-library-page > .hpp-scroll {
   padding-block-end: var(--hg-mobile-dock-space);
 }
 

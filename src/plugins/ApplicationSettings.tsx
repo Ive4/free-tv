@@ -1,9 +1,9 @@
 import ProxySettings from "./ProxySettings";
 import { CacheSettingsEntry } from "./CacheSettings";
 import { playbackSources, SourcePicker, type SourcePickerOpening } from "./ImmersiveHome";
-import { IPlugin, IBack, IChevR, IGrid, IHome, IMoon, ISun, IVolMute, IPlayF, IRefresh, IHeart, IHist, IInfo, ISparkF, ITelevision, ISquare, ISource, INext, IShuffle, ILayers, ITimer, IDownload, IEye, IShield } from "../icons";
+import { IPlugin, IChevR, IGrid, IHome, IMoon, ISun, IVolMute, IPlayF, IRefresh, IHeart, IHist, IInfo, ISparkF, ITelevision, ISquare, ISource, INext, IShuffle, ILayers, ITimer, IDownload, IEye, IShield } from "../icons";
 import type { ReactNode } from "react";
-import { Button, GlassNativeSelect, IconButton, Panel, Toggle } from "../components/ui";
+import { Button, GlassNativeSelect, Panel, Toggle } from "../components/ui";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { checkAppUpdate, type AppRelease } from "../appUpdates";
@@ -11,23 +11,23 @@ import { useStore, type Tab } from "../store";
 import { isMotionLevel, MOTION_PRESETS } from "../motion";
 import { APP_VERSION, isAndroidTv, isMobile, platform } from "../environment";
 import { useHost } from "./HostContext";
-import { BrowseFrame, Notice } from "./BrowsePages";
+import { Notice } from "./BrowsePages";
 import { pluginError } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import { pendingUpdates, type UpdatePolicy } from "./updateClient";
 import { DEFAULT_SOURCE_CHECK_QUERY, MAX_SOURCE_CHECK_CONCURRENCY, MAX_SOURCE_CHECK_TIMEOUT, SOURCE_CHECK_AUTO_DAYS_OPTIONS } from "./useSourceChecks";
 import { Setting } from "./Setting";
-import { GlassButton } from "../components/liquid-glass/glass-button";
+import { LibrarySyncSetting } from "./LibrarySync";
 import { GlassInput } from "../components/liquid-glass/glass-input";
-import { FREETV_BUTTON_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
+import { useGlassPreferences } from "../components/liquidGlassSupport";
 import "./cinema-management.css";
-export default function ApplicationSettings({ onBack, managePlugins, setDesktopTvMode, changingTvMode }: {
-  onBack: () => void;
+export default function ApplicationSettings({ managePlugins, setDesktopTvMode, changingTvMode, active = true }: {
   managePlugins: () => void;
   setDesktopTvMode: (on: boolean) => Promise<void>;
   changingTvMode: boolean;
+  active?: boolean;
 }) {
-  const { motionOff, theme } = useGlassPreferences();
+  useGlassPreferences();
   const app = useStore(), host = useHost(), [error, setError] = useState("");
   const [picker, setPicker] = useState<SourcePickerOpening>(null);
   const available = playbackSources(host.discoverySources), selected = available.filter(p => host.prefs.homeIds.includes(p.meta.id));
@@ -88,21 +88,7 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
       grid.removeEventListener("toggle", onToggle, { capture: true });
     };
   }, []);
-  return <div className={"absolute inset-0 flex flex-col legacy-settings refined-page cinema-settings cinema-management"+(isMobile?" refined-mobile":"")}>
-    <header className="cinema-management-header">
-      <IconButton onClick={onBack} aria-label="返回" className="pressable"><IBack size={20}/></IconButton>
-      <h1>设置</h1>
-      <GlassButton material="clear" blur={6} tint={theme === "dark" ? 0.16 : 0.56} swell={!motionOff} optics={FREETV_BUTTON_OPTICS} className="cinema-settings-plugin" onClick={managePlugins} aria-label="插件中心" data-tv-remote-confirm>
-        <span className="cinema-settings-plugin-body" data-icon-trigger>
-          <IPlugin size={18} className="cinema-settings-plugin-icon" />
-          <span className="cinema-settings-plugin-copy">
-            <span className="cinema-settings-plugin-title">插件中心</span>
-            {updates > 0 && <span className="cinema-settings-plugin-meta">{updates} 个插件有更新</span>}
-          </span>
-          <IChevR size={16} className="cinema-settings-plugin-chevron" />
-        </span>
-      </GlassButton>
-    </header>
+  return <div className={"absolute inset-0 flex flex-col legacy-settings refined-page cinema-settings cinema-management"+(isMobile&&!app.isTv?" refined-mobile":"")}>
     <div className="cinema-settings-scroll flex-1 min-h-0 scroll-y"><Notice error={error||app.error}/><div ref={gridRef} className="refined-settings-grid">
       <Section title="外观" className="settings-appearance"><Setting remoteConfirm icon={app.theme==="dark"?<IMoon size={16}/>:<ISun size={16}/>} title="深色外观" description="切换应用的深色与浅色外观"><Toggle label="深色外观" on={app.theme==="dark"} onChange={on=>app.setTheme(on?"dark":"light")}/></Setting>
         <Setting icon={<ISparkF size={16}/>} title="界面动效">
@@ -119,6 +105,17 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
           <Toggle label="记住窗口位置和大小" on={app.rememberWindow === true} disabled={app.rememberWindow === null || app.windowPreferencePending}
             onChange={on=>void app.setRememberWindow(on).catch(e=>setError(pluginError(e)))}/>
         </Setting>}
+      </Section>
+      <Section title="插件">
+        <button type="button" className="settings-entry" data-tv-remote-confirm="" onClick={managePlugins} aria-label="插件中心">
+          <Setting
+            icon={<IPlugin size={16}/>}
+            title="插件中心"
+            description={updates > 0 ? `${updates} 个插件有更新` : host.pluginList.kind === "ready" ? `已安装 ${host.plugins.length} 个插件 · 导入与管理` : "导入、管理来源与解析器"}
+          >
+            <IChevR size={16}/>
+          </Setting>
+        </button>
       </Section>
       <Section title="播放">
         <Setting icon={<IPlayF size={16}/>} title="首页自动播放"><Toggle label="首页自动播放" on={host.prefs.homeAutoPlay} onChange={homeAutoPlay=>host.setPrefs({homeAutoPlay})}/></Setting>
@@ -170,6 +167,7 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
         <Setting icon={<IEye size={16}/>} title="显示成人内容" description="控制来源中的成人内容展示"><Toggle label="显示成人内容" on={host.prefs.mature} onChange={mature=>host.setPrefs({mature})}/></Setting>
       </Section>
       <Section title="本地数据"><Setting icon={<IHeart size={16}/>} title="本地片库" description={`${host.library.filter(e=>e.favorite).length} 部收藏 · ${host.library.filter(e=>e.lastProgress).length} 条观看记录`}/>
+        <LibrarySyncSetting active={active}/>
         <details className="hpp-resolver-preferences" aria-label="解析器站点偏好">
           <summary className="settings-entry">
             <Setting icon={<IHist size={16}/>} title="解析器站点偏好"><IChevR size={16} className="settings-disclosure-arrow"/></Setting>

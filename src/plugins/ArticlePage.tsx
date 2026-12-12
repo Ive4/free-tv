@@ -4,6 +4,7 @@ import type { ArticleDetail, ArticleItem, Page } from "./protocol";
 import { openPluginLink, pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import { BrowseFrame, Notice, useManualInvalidAction } from "./BrowsePages";
+import SourceDiagnosisDialog, { type SourceDiagnosisContext } from "./SourceDiagnosisDialog";
 import { useAssetUrls, usePreparedAssets } from "./MediaCards";
 import CoverImage from "../components/CoverImage";
 import ContentPlayer from "./ContentPlayer";
@@ -11,9 +12,10 @@ import CommentsPanel from "./CommentsPanel";
 import MediaInteractions from "./MediaInteractions";
 import "./cinema-content.css";
 
-export function ArticleList({ plugin, onBack, open }: { plugin: InstalledPlugin; onBack: () => void; open: (articleId: string) => void }) {
+export function ArticleList({ plugin, onBack, open, manage }: { plugin: InstalledPlugin; onBack: () => void; open: (articleId: string) => void; manage?: (focusId?: string) => void }) {
   const request = usePluginRequests(), [page, setPage] = useState<Page<ArticleItem> | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const { marking, markError, markInvalid } = useManualInvalidAction(plugin, onBack);
+  const [diagnosis, setDiagnosis] = useState<SourceDiagnosisContext | null>(null);
   const covers = usePreparedAssets(plugin.meta.id, page?.items.flatMap(i => i.cover ? [i.cover] : []) || []); let coverIndex = 0;
   const load = async (cursor?: string) => {
     setBusy(true); setError("");
@@ -31,10 +33,24 @@ export function ArticleList({ plugin, onBack, open }: { plugin: InstalledPlugin;
       {!busy && page && !page.items.length && <p className="cinema-content-state">暂无图文</p>}
       <div className="cinema-content-actions">
         {error && <Button size="sm" onClick={() => void load()}>重试图文</Button>}
-        {!plugin.sourceInvalid && (error || (!busy && page && !page.items.length)) && <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>}
+        {!plugin.sourceInvalid && (error || (!busy && page && !page.items.length)) && <>
+          <Button size="sm" disabled={marking} onClick={() => setDiagnosis({ scene: "图文", error: error || "暂无图文", onRetry: () => void load() })}>诊断</Button>
+          <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>
+        </>}
         {page?.next && <Button size="sm" disabled={busy} onClick={() => void load(page.next || undefined)}>更多图文</Button>}
       </div>
     </div>
+    {diagnosis && (
+      <SourceDiagnosisDialog
+        key={plugin.meta.id}
+        plugin={plugin}
+        context={diagnosis}
+        marking={marking}
+        onClose={() => setDiagnosis(null)}
+        onManage={manage}
+        onMarkInvalid={() => void markInvalid()}
+      />
+    )}
   </BrowseFrame>;
 }
 function ArticleCard({ cover, coverPending, item, open }: { cover?: string; coverPending?: boolean; item: ArticleItem; open: () => void }) {

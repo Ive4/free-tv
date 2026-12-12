@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { testPhonePlaybackHandoff, testTvPlaybackHandoff } from "./test-playback-handoff.mjs";
-import { openSettings, openPluginCenter, openRecommendations, installedTab, importTab, pasteSource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
+import { openSettings, openPluginCenter, selectCategorySource, installedTab, importTab, pasteSource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
 // Windows integration: real Rust/QuickJS + real React + Edge media decoding.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -215,7 +215,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
       await search.fill("离线下载测试影片");
       await search.press("Enter");
       await page.getByRole("button", { name:/离线下载测试影片/ }).click();
-      await page.getByRole("button", { name:"立即播放",exact:true }).click();
+      await page.getByRole("dialog", { name:"作品详情" }).locator(".hpp-episodes button:not(:disabled)").first().click();
       await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.1);
       await playerPanel(page, "播放设置");
       const save = page.getByRole("button", {name:"保存离线",exact:true});
@@ -244,11 +244,12 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
       await page.getByText("还没有离线下载。", {exact:true}).waitFor();
       report.passed.push("离线下载任务去重、暂停、继续、上游失效后实际解码和删除");
       downloadOffline = false;
+      await page.getByRole("button",{name:"返回",exact:true}).click();
       await navigation.getByRole("button",{name:"搜索",exact:true}).click();
       await search.fill("HLS 轨道离线样本");
       await search.press("Enter");
       await page.getByRole("button", {name:/HLS 轨道离线样本/}).click();
-      await page.getByRole("button", {name:"立即播放",exact:true}).click();
+      await page.getByRole("dialog", { name:"作品详情" }).locator(".hpp-episodes button:not(:disabled)").first().click();
       await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.1);
       await playerPanel(page, "播放设置");
       await page.getByRole("combobox", {name:"字幕",exact:true}).selectOption({label:"所选字幕"});
@@ -350,7 +351,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     await search.fill("独立音轨测试影片");
     await search.press("Enter");
     await page.getByRole("button", { name:/独立音轨测试影片/ }).click();
-    await page.getByRole("button", { name:"立即播放",exact:true }).click();
+    await page.getByRole("dialog", { name:"作品详情" }).locator(".hpp-episodes button:not(:disabled)").first().click();
     await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.1);
     await playerPanel(page, "播放设置");
     const choice = page.getByRole("combobox",{name:"音轨",exact:true});
@@ -421,7 +422,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     await search.fill("ASS 测试影片");
     await search.press("Enter");
     await page.getByRole("button", { name:/ASS 测试影片/ }).click();
-    await page.getByRole("button", { name:"立即播放",exact:true }).click();
+    await page.getByRole("dialog", { name:"作品详情" }).locator(".hpp-episodes button:not(:disabled)").first().click();
     const canvas = page.locator(".libassjs-canvas");
     const draw = async (time, channel) => {
       await page.waitForFunction(() => document.querySelector("video")?.readyState >= 1);
@@ -480,7 +481,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     await search.fill("外部播放夹具");
     await search.press("Enter");
     await page.getByRole("button", { name:/外部播放夹具/ }).click();
-    await page.getByRole("button", { name:"立即播放",exact:true }).click();
+    await page.getByRole("dialog", { name:"作品详情" }).locator(".hpp-episodes button:not(:disabled)").first().click();
     await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
     await playerPanel(page,"播放设置");
     const streams = page.getByRole("combobox", {name:"源播放流"});
@@ -555,7 +556,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     await page.getByRole("textbox", { name: "搜索所有插件" }).fill("BT 合成影片");
     await page.getByRole("textbox", { name: "搜索所有插件" }).press("Enter");
     await page.getByRole("button", { name: /BT 合成影片/ }).click();
-    await page.getByRole("button", { name: "立即播放", exact: true }).click();
+    await page.getByRole("dialog", { name: "作品详情" }).locator(".hpp-episodes button:not(:disabled)").first().click();
     const bt = page.getByRole("button", { name: "播放 BT", exact: true });
     await bt.click();
     const files = page.getByRole("region", { name: "选择种子文件", exact: true });
@@ -595,6 +596,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     await page.getByRole("button", { name: "刷新订阅 · M3U 直播列表", exact: true }).waitFor();
     await preview.getByRole("button", { name: "导入所选（1）", exact: true }).click();
     await page.getByRole("region", { name: "插件导入结果" }).getByText("M3U 直播列表 · 已安装并启用", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "返回", exact: true }).click();
     await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "分类", exact: true }).click();
     await page.getByRole("button", { name: "直播 · M3U 直播列表", exact: true }).click();
     const groups = page.getByRole("group", { name: "频道分组" });
@@ -795,7 +797,7 @@ export default class extends Extension {
     await page.getByRole("textbox", { name: "搜索所有插件" }).fill("Miru");
     await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click();
     await page.getByRole("button", { name: /Miru 合成影像/ }).click();
-    await page.getByRole("dialog", { name: "作品详情" }).getByRole("button", { name: "立即播放", exact: true }).click();
+    await page.getByRole("dialog", { name: "作品详情" }).locator(".hpp-episodes button:not(:disabled)").first().click();
     await page.waitForFunction(() => document.querySelector(".mode-full video")?.currentTime > 0.2);
     assert(upstream.some(request => request.url === "/search?query=Miru"));
     assert(upstream.some(request => request.url === "/clip.mp4"));
@@ -829,6 +831,7 @@ export default class extends Extension {
   await page.getByRole("button", { name: "刷新站点线路", exact: true }).click();
   await page.getByLabel("展示名称", { exact: true }).fill("重命名虚构影院"); await page.getByRole("button", { name: "保存", exact: true }).click();
   await page.getByLabel("展示名称", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
   await page.getByRole("button", { name: "搜索", exact: true }).first().click();
   await page.getByRole("textbox", { name: "搜索所有插件" }).fill("虚构"); await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click();
   await page.getByText("合成影像 · FreeTV", { exact: true }).waitFor();
@@ -836,7 +839,7 @@ export default class extends Extension {
   await page.screenshot({ path: join(output, "library-dark.png") });
   await page.evaluate(() => document.documentElement.classList.add("theme-light")); await page.screenshot({ path: join(output, "library-light.png") }); await page.evaluate(() => document.documentElement.classList.remove("theme-light"));
   await page.getByRole("button", { name: /合成影像/ }).click();
-  await page.getByRole("dialog",{name:"作品详情"}).getByRole("button",{name:"立即播放",exact:true}).click();
+  await page.getByRole("dialog",{name:"作品详情"}).locator(".hpp-episodes button:not(:disabled)").first().click();
   await page.waitForFunction(() => document.querySelector('.mode-full video')?.currentTime > 0.2);
   await chooseEpisode(page, '普通视频'); await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
   await page.evaluate(() => { document.querySelector("video").currentTime = 3; }); await page.waitForFunction(() => document.querySelector("video")?.currentTime > 3.2);
@@ -925,16 +928,9 @@ export default class extends Extension {
   const rail = page.getByRole("navigation", { name: "主导航" });
   assert.equal(await rail.getByRole("button", { name: "排行榜", exact: true }).count(), 0);
   assert.equal(await rail.getByRole("button", { name: "登录 FreeTV", exact: true }).count(), 0);
-  await openRecommendations(page,"本地虚构影院");
-  await page.getByRole("heading", { name: "虚构推荐本地虚构影院" }).waitFor();
-  await page.getByRole("button", { name: "查看更多", exact: true }).click();
-  await page.getByRole("heading", { name: "虚构推荐", exact: true }).waitFor();
-  await page.getByRole("button", { name: "没有更多内容", exact: true }).waitFor();
-  await page.screenshot({path:join(output,"plugin-section.png")});
-  await page.getByRole("button", { name: "返回", exact: true }).click();
-  await page.getByRole("heading", { name: "虚构推荐本地虚构影院" }).waitFor();
-  report.passed.push("Home more opens a separate section list, returns to home, and endpoint probe/refresh are user-triggered");
-  await page.getByRole("button", { name: /合成影像/ }).click();
+  await selectCategorySource(page,"本地虚构影院");
+  assert.equal(await page.getByRole("button", { name: "推荐分区 · 本地虚构影院", exact: true }).count(), 0);
+  await page.getByRole("button", { name: /分类中的虚构短剧/ }).click();
   await chooseEpisode(page, '普通视频');
   await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.5);
   await page.getByRole("button",{name:"关闭面板"}).click();

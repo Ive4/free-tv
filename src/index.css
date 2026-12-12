@@ -51,6 +51,8 @@
   --hg-quiet-button-tint: rgba(255, 255, 255, .045);
   --hg-quiet-button-glass: var(--hg-quiet-button-sheen), var(--hg-quiet-button-tint);
   --hg-quiet-button-rim: inset 0 1px 0 rgba(255, 255, 255, .15), inset 0 0 0 1px rgba(255, 255, 255, .09);
+  --hg-hover-tint: rgba(255, 255, 255, .07);
+  --hg-hover-glass: linear-gradient(152deg, rgba(255, 255, 255, .11), rgba(255, 255, 255, .03) 58%, rgba(0, 0, 0, .06)), var(--hg-hover-tint);
   --hg-primary-solid: #262a34;
   --hg-primary-solid-on: #ffffff;
   --hg-picker-tint: rgba(36, 36, 40, .94);
@@ -98,6 +100,8 @@ html.theme-light {
   --hg-quiet-button-tint: rgba(0, 0, 0, .035);
   --hg-quiet-button-glass: var(--hg-quiet-button-sheen), var(--hg-quiet-button-tint);
   --hg-quiet-button-rim: inset 0 1px 0 rgba(255, 255, 255, .8), inset 0 0 0 1px rgba(0, 0, 0, .09);
+  --hg-hover-tint: rgba(0, 0, 0, .055);
+  --hg-hover-glass: linear-gradient(152deg, rgba(255, 255, 255, .65), rgba(255, 255, 255, .18) 58%, rgba(0, 0, 0, .03)), var(--hg-hover-tint);
   --hg-primary-solid: #181a20;
   --hg-primary-solid-on: #ffffff;
   --hg-picker-tint: rgba(245, 245, 247, .94);
@@ -122,6 +126,8 @@ html.theme-light [data-theme="dark"] {
   --hg-quiet-button-rim: inset 0 1px 0 rgba(255, 255, 255, .14), inset 0 0 0 1px rgba(255, 255, 255, .1);
   --hg-button-glass: #383b45;
   --hg-button-rim: inset 0 1px 0 rgba(255, 255, 255, .24), inset 0 0 0 1px rgba(255, 255, 255, .18);
+  --hg-hover-tint: rgba(255, 255, 255, .08);
+  --hg-hover-glass: var(--hg-hover-tint);
   --hg-picker-tint: rgba(28, 29, 36, .95);
   --hg-primary-solid: #262a34;
   --hg-primary-solid-on: #ffffff;
@@ -285,15 +291,15 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
   width: 44px; height: 30px; border: 0; background: transparent; box-shadow: none; color: var(--p-mut);
   display: inline-flex; align-items: center; justify-content: center; border-radius: 0;
 }
-.win-caption-buttons:not([data-glass-host]) button:hover { background: var(--hg-button-glass); color: var(--p-on); }
+.win-caption-buttons:not([data-glass-host]) button:hover { background: var(--hg-hover-glass); color: var(--p-on); }
 .win-caption-buttons:not([data-glass-host]) .win-close:hover { background: #c42b1c; color: #fff; }
 .win-caption-buttons[data-glass-host] button {
   width: 34px; height: 28px; border: 0; background: transparent; box-shadow: none; color: var(--p-mut);
   display: inline-flex; align-items: center; justify-content: center; border-radius: 999px;
   transition: background-color 150ms ease, color 150ms ease;
 }
-.win-caption-buttons[data-glass-host] button:not(.win-close):hover { background: rgba(255, 255, 255, .14); color: var(--p-on); }
-.theme-light .win-caption-buttons[data-glass-host] button:not(.win-close):hover { background: rgba(0, 0, 0, .08); color: var(--p-on); }
+.win-caption-buttons[data-glass-host] button:not(.win-close):hover { background: var(--p-hover); color: var(--p-on); }
+.theme-light .win-caption-buttons[data-glass-host] button:not(.win-close):hover { background: var(--p-hover); color: var(--p-on); }
 .win-caption-buttons[data-glass-host] button.win-close:hover { background: rgba(229, 57, 53, .88); color: #fff; }
 .win-caption-buttons[data-glass-host] button.win-close:active { background: #c42b1c; color: #fff; }
 
@@ -304,7 +310,7 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
   display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; border: 0;
   background: var(--p-s2); color: var(--p-mut); border-radius: var(--r-md); font-size: 13px;
 }
-.win-search-launch:hover { background: var(--p-s3); color: var(--p-on); }
+.win-search-launch:hover { background: var(--p-hover); color: var(--p-on); }
 .win-search-launch.is-selected { background: var(--p-s3); color: var(--p-on); }
 .win-nav-items { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
 .win-nav-item {
@@ -353,6 +359,7 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
    原生全屏时红绿灯被系统隐藏（is-native-fs），让位收回，避免留一条空白。 */
 .plat-macos .win-titlebar { padding-left: 84px; }
 .plat-macos .win-titlebar.is-native-fs { padding-left: 14px; }
+.plat-tv .win-main,
 .plat-android .win-main,
 .plat-ios .win-main { background: var(--p-bg); overflow: hidden; }
 .win-page-in { animation: kf-page-in .26s cubic-bezier(.2,0,0,1) both; }
@@ -638,15 +645,25 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 .desktop-seek { position: relative; height: 19px; display: flex; align-items: center; cursor: pointer; }
 .desktop-seek-track {
   pointer-events: none; position: absolute; height: 2px; inset: auto 0;
-  background: rgba(255,255,255,.16); border-radius: 2px; overflow: hidden; transition: height .16s;
+  background: rgba(255,255,255,.16); border-radius: 999px; overflow: hidden;
+  transition: height .16s, background-color .16s, box-shadow .16s;
 }
 .desktop-seek-buffer { position: absolute; height: 100%; background: rgba(255,255,255,.22); }
-.desktop-seek-played { position: absolute; height: 100%; background: var(--hg-media-on); border-radius: inherit; box-shadow: 0 0 8px rgba(255, 255, 255, .35); }
+.desktop-seek-played { position: absolute; height: 100%; background: var(--hg-media-on); border-radius: inherit; box-shadow: 0 0 8px rgba(255, 255, 255, .35); transition: background-color .16s, box-shadow .16s; }
+.desktop-seek-thumb {
+  pointer-events: none; position: absolute; top: 50%; width: 12px; height: 12px; border-radius: 50%;
+  background: #fff; opacity: 0; transform: translate(-50%, -50%) scale(.5);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, .42);
+  transition: opacity .16s, transform .16s, box-shadow .16s;
+}
 .desktop-seek:hover .desktop-seek-track, .desktop-seek:focus-within .desktop-seek-track { height: 4px; }
+.desktop-seek:is(:hover, .is-scrubbing) .desktop-seek-thumb { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 .desktop-seek > input {
   -webkit-appearance: none; appearance: none; position: absolute; inset: 0;
-  width: 100%; height: 100%; background: transparent; margin: 0; cursor: pointer; opacity: 0;
+  width: 100%; height: 100%; background: transparent; margin: 0; cursor: pointer; opacity: 0; outline: none;
 }
+.desktop-seek > input:focus,
+.desktop-seek > input:focus-visible { outline: none; }
 .player-root.is-idle .desktop-controls:has(.desktop-seek-preview) { opacity: 1; pointer-events: auto; }
 .desktop-seek-preview {
   position: absolute; bottom: calc(100% + 4px); width: min(176px, 100%);
@@ -663,9 +680,35 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 }
 .desktop-seek-preview canvas:not([hidden]) + span { position: absolute; bottom: 5px; }
 .desktop-seek:has(:focus-visible) .desktop-seek-track,
-[data-desktop-tv][data-input=keyboard] .desktop-seek:focus-within .desktop-seek-track { outline: 2px solid var(--hg-media-focus); outline-offset: 3px; }
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .desktop-seek:focus-within .desktop-seek-track {
+  height: 6px;
+  outline: none;
+  background: rgba(255, 255, 255, .36);
+  box-shadow: 0 0 12px rgba(255, 255, 255, .32);
+}
+.desktop-seek:has(:focus-visible) .desktop-seek-played,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .desktop-seek:focus-within .desktop-seek-played {
+  background: #fff;
+  box-shadow: 0 0 12px rgba(255, 255, 255, .68);
+}
+.desktop-seek:has(:focus-visible) .desktop-seek-thumb,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .desktop-seek:focus-within .desktop-seek-thumb {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1.15);
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, .28), 0 2px 8px rgba(0, 0, 0, .48);
+}
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .desktop-seek:has(input[data-tv-adjusting]:focus) .desktop-seek-track {
+  height: 8px;
+  background: rgba(255, 255, 255, .44);
+  box-shadow: 0 0 16px rgba(255, 255, 255, .42);
+}
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .desktop-seek:has(input[data-tv-adjusting]:focus) .desktop-seek-thumb {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1.35);
+  box-shadow: 0 0 0 6px rgba(255, 255, 255, .36), 0 2px 10px rgba(0, 0, 0, .55);
+}
 @media (prefers-reduced-motion: reduce) {
-  .desktop-seek-track { transition: none; }
+  .desktop-seek-track, .desktop-seek-played, .desktop-seek-thumb { transition: none; }
 }
 
 /* —— 右侧停靠面板 —— */

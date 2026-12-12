@@ -61,24 +61,24 @@ export function PlaybackButtons({ isTv, paused, onToggle, onPrevious, onNext, on
     <div className="player-transport" data-glass-host={glassEnabled ? "" : undefined} role="group" aria-label="播放控制">
       {glassEnabled && <GlassLayer material="clear" blur={10} tint={0.56} swell={false} optics={FREETV_MEDIA_OPTICS} />}
       {showEpisodeNavigation && (
-        <button type="button" className="player-control" aria-label="上一集"
+        <button type="button" className="player-control w-10 !px-0" aria-label="上一集"
           title="上一集" aria-keyshortcuts={undefined} disabled={!onPrevious} onClick={onPrevious}>
           <ISkipBack size={18} strokeWidth={1.7}/>
         </button>
       )}
-      <button type="button" className="player-control primary-play" data-tv-initial
+      <button type="button" className="player-control primary-play w-10 !px-0" data-tv-initial
         aria-label={playLabel} title={playLabel} aria-keyshortcuts={undefined} onClick={onToggle}>
         {paused ? <IPlayF size={20}/> : <IPauseF size={20}/>}
       </button>
       {showEpisodeNavigation && (
-        <button type="button" className="player-control" aria-label="下一集"
+        <button type="button" className="player-control w-10 !px-0" aria-label="下一集"
           title="下一集" aria-keyshortcuts={undefined} disabled={!onNext} onClick={onNext}>
           <ISkipForward size={18} strokeWidth={1.7}/>
         </button>
       )}
       {handoff}
       {onEpisodes && (
-        <button type="button" className="player-control player-episode-list" aria-label="选集"
+        <button type="button" className="player-control player-episode-list w-10 !px-0" aria-label="选集"
           title="选集" aria-keyshortcuts={undefined} onClick={onEpisodes}>
           <IList size={19}/>
         </button>
@@ -138,11 +138,12 @@ export default function PlayerControls({
     <div ref={boxRef} className={`desktop-controls ${mobile?"hg-mobile-controls":""} ${fullscreen ? "is-fullscreen" : ""} ${visible ? "" : "is-hidden"}`}
       onPointerDown={(e) => e.stopPropagation()}>
       <div className="hg-player-times"><span>{clock(seek.time)}</span><span>{clock(duration)}</span></div>
-      <div className={`desktop-seek ${seekEnabled ? "is-seekable" : ""}`}>
+      <div className={`desktop-seek ${seekEnabled ? "is-seekable" : ""} ${seek.scrubbing ? "is-scrubbing" : ""}`}>
         <div className="desktop-seek-track">
           <span className="desktop-seek-buffer" style={{ width: `${Math.min(1, buffered) * 100}%` }} />
           <span className="desktop-seek-played" style={{ width: `${pct}%` }} />
         </div>
+        <span className="desktop-seek-thumb" aria-hidden="true" style={{ left: `${pct}%` }} />
         <input aria-label="播放进度" type="range" data-tv-step={isTv ? 5 : undefined} {...seek.inputProps} />
         {seekPreviewMedia && seek.hoverTime !== null && (
           <SeekPreview key={seekKey} media={seekPreviewMedia} ready={seekPreviewReady} time={seek.hoverTime} duration={duration} label={clock(seek.hoverTime)} />

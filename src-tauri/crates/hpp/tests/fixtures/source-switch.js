@@ -6,6 +6,7 @@ export default function(hg) {
   const episode = (id, index, season, episodeNumber) => ({ id, index, ...(season === undefined ? {} : { season }), ...(episodeNumber === undefined ? {} : { episodeNumber }), label: id });
   return {
     home: { getSections() { return { items: [{ id: "switch", title: meta.name, layout: "row", items: [item()] }] }; } },
+    catalog: { getCategories() { return [{ id: "all", label: "全部" }]; }, list() { return { items: [item()], next: null }; } },
     search: { async search(args) {
       await hg.storage.set("query", args);
       if (meta.id === "fixture.switch-fail") throw new hg.PluginError("UPSTREAM_CHANGED", "虚构换源搜索失败");

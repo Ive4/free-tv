@@ -7,7 +7,7 @@ import {
   Film01Icon, FireIcon, FlashIcon, FullScreenIcon, GridViewIcon, HeartIcon,
   Home01Icon, Image01Icon, InformationCircleIcon, Layers01Icon, LeftToRightListBulletIcon, Link01Icon,
   LockKeyholeIcon, Message01Icon, Mic01Icon, MinimizeScreenIcon, MinusSignIcon,
-  Moon01Icon, MoreHorizontalIcon, PauseIcon, PhoneIcon, PlayIcon, QrCodeScanIcon,
+  Moon01Icon, MoreHorizontalIcon, NotificationIcon, PauseIcon, PhoneIcon, PlayIcon, QrCodeScanIcon,
   Refresh01Icon, RepositoryIcon, SearchIcon, SecurityCheckIcon, Settings01Icon, ShuffleIcon, SparkleIcon, StarIcon, StopIcon,
   Sun01Icon, Timer01Icon, UserIcon, VolumeHighIcon, VolumeMute02Icon,
 } from "@animateicons/react/huge";
@@ -126,3 +126,5 @@ export const IShield = createIcon(SecurityCheckIcon);
 export const IShuffle = createIcon(ShuffleIcon);
 export const IImage = createIcon(Image01Icon);
 export const IActivity = createIcon(ActivityIcon);
+export const IBell = createIcon(NotificationIcon);
+export const IBellF = createIcon(NotificationIcon, true);

@@ -16,6 +16,8 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliDecompressSync } from "node:zlib";
+import AdmZip from "adm-zip";
 
 const require = createRequire(import.meta.url);
 const tauriCli = require.resolve("@tauri-apps/cli/tauri.js");
@@ -232,128 +234,251 @@ function sha256File(file) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 
-const toolchain = resolveAndroidToolchain();
-mkdirSync(targetDir, { recursive: true });
-const resolvedTarget = realpathSync(targetDir);
-const buildTemp = mkdtempSync(join(resolvedTarget, "android-tv-build-"));
-const prebuiltBsslCache = join(resolvedTarget, "prebuilt-bssl-arm64");
+function extractHtmlAssets(html) {
+  const assets = new Set();
+  for (const match of html.matchAll(/(?:src|href)=["'](\/assets\/[^"']+)["']/g)) {
+    assets.add(match[1]);
+  }
+  return [...assets].sort();
+}
 
-try {
-  const extraPath = [
-    toolchain.cmakeBin,
-    toolchain.buildTools,
-    join(toolchain.sdk, "platform-tools"),
-    toolchain.javaHome && join(toolchain.javaHome, "bin"),
-  ].filter(Boolean);
-
-  let buildEnv = {
-    ...process.env,
-    TEMP: buildTemp,
-    TMP: buildTemp,
-    ANDROID_HOME: toolchain.sdk,
-    ANDROID_SDK_ROOT: toolchain.sdk,
-    NDK_HOME: toolchain.ndk,
-    ANDROID_NDK_HOME: toolchain.ndk,
-    CMAKE_GENERATOR: "Ninja",
-    ...(toolchain.javaHome ? { JAVA_HOME: toolchain.javaHome } : {}),
-    ...(toolchain.libclangPath ? { LIBCLANG_PATH: toolchain.libclangPath } : {}),
-    PATH: [...extraPath, process.env.PATH || ""].filter(Boolean).join(delimiter),
-  };
-
-  if (toolchain.clangArgs) {
-    for (const key of [
-      "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android",
-      "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android",
-    ]) {
-      if (!buildEnv[key]) buildEnv[key] = toolchain.clangArgs;
+function parseCargoDepfilePaths(depfileText) {
+  const paths = new Set();
+  for (const rawLine of depfileText.split(/\r?\n/)) {
+    const sep = rawLine.indexOf(": ");
+    const deps = sep >= 0 ? rawLine.slice(sep + 2) : rawLine;
+    for (const token of deps.replaceAll("\\ ", "\0").split(/\s+/)) {
+      const path = token.replaceAll("\0", " ").trim();
+      if (path) paths.add(path);
     }
   }
+  return [...paths];
+}
 
-  cleanStaleLegacyNativeLibs();
-
-  if (!existsSync(join(tauriDir, "gen", "android"))) {
-    const init = runTauri(["android", "init", "--ci"], buildEnv);
-    if (init.error) throw init.error;
-    if (init.status !== 0) {
-      throw new Error(`tauri android init exited with status ${init.status ?? 1}.`);
-    }
+/** Verify the built Android TV APK embeds the current compiled index.html and its assets. */
+export function verifyApkEmbeddedIndexHtml({ apkPath, distIndexPath, depfilePath }) {
+  if (!existsSync(distIndexPath)) {
+    throw new Error(`APK 校验失败：缺少前端入口文件 ${distIndexPath}。`);
+  }
+  const distHtml = readFileSync(distIndexPath, "utf8");
+  if (!distHtml.trim()) {
+    throw new Error(`APK 校验失败：前端入口文件为空 ${distIndexPath}。`);
+  }
+  const distAssets = extractHtmlAssets(distHtml);
+  if (!distAssets.length) {
+    throw new Error(`APK 校验失败：${distIndexPath} 中未引用任何 /assets/ 资源。`);
   }
 
-  let prebuiltDir = ensurePrebuiltBoringSsl(prebuiltBsslCache);
-  if (prebuiltDir) {
-    buildEnv = applyPrebuiltBoringSslEnv(buildEnv, prebuiltDir);
+  if (!existsSync(depfilePath)) {
+    throw new Error(`APK 校验失败：缺少 Cargo 依赖文件 ${depfilePath}。`);
   }
-
-  const buildArgs = ["android", "build", "--apk", "--split-per-abi", "--target", "aarch64"];
-  let buildResult = runTauri(buildArgs, buildEnv);
-  if (buildResult.error) throw buildResult.error;
-
-  if (buildResult.status !== 0 && windows && !prebuiltDir) {
-    prebuiltDir = ensurePrebuiltBoringSsl(prebuiltBsslCache);
-    if (prebuiltDir) {
-      console.log(`[android-tv] 复用首轮编译生成的 BoringSSL 静态库完成链接: ${prebuiltDir}`);
-      buildEnv = applyPrebuiltBoringSslEnv(buildEnv, prebuiltDir);
-      buildResult = runTauri(buildArgs, buildEnv);
-      if (buildResult.error) throw buildResult.error;
-    }
+  const depPaths = parseCargoDepfilePaths(readFileSync(depfilePath, "utf8"));
+  if (!depPaths.some(p => /[\\/]dist[\\/]index\.html$/i.test(p))) {
+    throw new Error(`APK 校验失败：${depfilePath} 未记录 dist/index.html 依赖。`);
   }
-
-  if (buildResult.status !== 0) {
-    process.exitCode = buildResult.status ?? 1;
-  } else {
-    const releaseDir = join(tauriDir, "gen", "android", "app", "build", "outputs", "apk", "arm64", "release");
-    const apks = existsSync(releaseDir)
-      ? readdirSync(releaseDir).filter(name => name.includes("-release") && name.endsWith(".apk"))
-      : [];
-    if (apks.length !== 1) {
-      throw new Error(`预期 arm64/release 下有 1 个 APK，实际找到 ${apks.length} 个。`);
-    }
-    const unsignedApk = join(releaseDir, apks[0]);
-    const { version } = JSON.parse(readFileSync(join(tauriDir, "tauri.conf.json"), "utf8"));
-    const artifactsDir = join(root, "build-artifacts.local");
-    mkdirSync(artifactsDir, { recursive: true });
-    const outApk = join(artifactsDir, `FreeTV_${version}_arm64-v8a_tv.apk`);
-
-    const keystore = process.env.ANDROID_KEYSTORE_PATH || join(homedir(), ".android", "debug.keystore");
-    if (!existsSync(keystore)) {
-      throw new Error(`未找到签名密钥库: ${keystore}`);
-    }
-    const alias = process.env.ANDROID_KEY_ALIAS || "androiddebugkey";
-    const storePass = process.env.ANDROID_KEYSTORE_PASSWORD || "android";
-    const keyPass = process.env.ANDROID_KEY_PASSWORD || "android";
-
-    runApksigner(
-      toolchain.buildTools,
-      toolchain.javaHome,
-      [
-        "sign",
-        "--ks",
-        keystore,
-        "--ks-key-alias",
-        alias,
-        "--ks-pass",
-        `pass:${storePass}`,
-        "--key-pass",
-        `pass:${keyPass}`,
-        "--v4-signing-enabled",
-        "false",
-        "--out",
-        outApk,
-        unsignedApk,
-      ],
-      buildEnv,
+  const codegenHtmls = depPaths.filter(p => /[\\/]tauri-codegen-assets[\\/][0-9a-f]+\.html$/i.test(p));
+  if (codegenHtmls.length !== 1) {
+    throw new Error(
+      `APK 校验失败：预期 ${depfilePath} 记录 1 个 tauri-codegen-assets/*.html，实际为 ${codegenHtmls.length} 个。`,
     );
-    runApksigner(toolchain.buildTools, toolchain.javaHome, ["verify", "--print-certs", outApk], buildEnv);
+  }
+  const codegenHtmlPath = codegenHtmls[0];
+  if (!existsSync(codegenHtmlPath)) {
+    throw new Error(`APK 校验失败：缺少编译期缓存的 HTML 资源 ${codegenHtmlPath}。`);
+  }
 
-    const bytes = statSync(outApk).size;
-    const mib = (bytes / (1024 * 1024)).toFixed(2);
-    console.log(`[android-tv] 电视版 APK 已生成并验证通过: ${outApk}`);
-    console.log(`[android-tv] 大小: ${bytes} bytes (${mib} MiB) | SHA-256: ${sha256File(outApk)}`);
+  const compressedHtml = readFileSync(codegenHtmlPath);
+  if (!compressedHtml.length) {
+    throw new Error(`APK 校验失败：编译期缓存 HTML 为空 ${codegenHtmlPath}。`);
   }
-} finally {
-  const resolvedTemp = realpathSync(buildTemp);
-  if (resolvedTemp !== buildTemp || dirname(resolvedTemp) !== resolvedTarget) {
-    throw new Error(`Android TV 打包临时目录已变化：${buildTemp}`);
+  let embeddedHtml;
+  try {
+    embeddedHtml = brotliDecompressSync(compressedHtml).toString("utf8");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`APK 校验失败：无法解压编译期 HTML ${codegenHtmlPath}: ${message}`);
   }
-  rmSync(resolvedTemp, { recursive: true, force: true });
+
+  const embeddedAssets = extractHtmlAssets(embeddedHtml);
+  if (!embeddedHtml.includes('<div id="root">') || !embeddedAssets.length) {
+    throw new Error(`APK 校验失败：编译期 HTML 内容异常（缺少 root 挂载点或资源引用）：${codegenHtmlPath}。`);
+  }
+  if (!distAssets.every(asset => embeddedAssets.includes(asset))) {
+    throw new Error(
+      `APK 校验失败：APK 内嵌 index.html 资源（${embeddedAssets.join(", ")}）与当前 dist/index.html（${distAssets.join(", ")}）不一致。`,
+    );
+  }
+
+  if (!existsSync(apkPath)) {
+    throw new Error(`APK 校验失败：未找到 APK 文件 ${apkPath}。`);
+  }
+  const zip = new AdmZip(apkPath);
+  const soEntry = zip.getEntry("lib/arm64-v8a/libfree_tv_lib.so");
+  if (!soEntry) {
+    throw new Error(`APK 校验失败：${apkPath} 中缺少 lib/arm64-v8a/libfree_tv_lib.so。`);
+  }
+  const soBytes = soEntry.getData();
+  if (!soBytes.includes(compressedHtml)) {
+    throw new Error(
+      `APK 校验失败：${apkPath} 内的 lib/arm64-v8a/libfree_tv_lib.so 未包含编译期压缩的 index.html（${codegenHtmlPath}）。`,
+    );
+  }
+  const missingAsset = embeddedAssets.find(asset => !soBytes.includes(asset));
+  if (missingAsset) {
+    throw new Error(
+      `APK 校验失败：${apkPath} 内的 lib/arm64-v8a/libfree_tv_lib.so 缺少内嵌资源路径 ${missingAsset}。`,
+    );
+  }
+
+  return { codegenHtmlPath, embeddedAssets, soBytesLength: soBytes.length };
+}
+
+function main() {
+  const toolchain = resolveAndroidToolchain();
+  mkdirSync(targetDir, { recursive: true });
+  const resolvedTarget = realpathSync(targetDir);
+  const buildTemp = mkdtempSync(join(resolvedTarget, "android-tv-build-"));
+  const prebuiltBsslCache = join(resolvedTarget, "prebuilt-bssl-arm64");
+
+  try {
+    const extraPath = [
+      toolchain.cmakeBin,
+      toolchain.buildTools,
+      join(toolchain.sdk, "platform-tools"),
+      toolchain.javaHome && join(toolchain.javaHome, "bin"),
+    ].filter(Boolean);
+
+    let buildEnv = {
+      ...process.env,
+      TEMP: buildTemp,
+      TMP: buildTemp,
+      ANDROID_HOME: toolchain.sdk,
+      ANDROID_SDK_ROOT: toolchain.sdk,
+      NDK_HOME: toolchain.ndk,
+      ANDROID_NDK_HOME: toolchain.ndk,
+      CMAKE_GENERATOR: "Ninja",
+      ...(toolchain.javaHome ? { JAVA_HOME: toolchain.javaHome } : {}),
+      ...(toolchain.libclangPath ? { LIBCLANG_PATH: toolchain.libclangPath } : {}),
+      PATH: [...extraPath, process.env.PATH || ""].filter(Boolean).join(delimiter),
+    };
+
+    if (toolchain.clangArgs) {
+      for (const key of [
+        "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android",
+        "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android",
+      ]) {
+        if (!buildEnv[key]) buildEnv[key] = toolchain.clangArgs;
+      }
+    }
+
+    cleanStaleLegacyNativeLibs();
+
+    if (!existsSync(join(tauriDir, "gen", "android"))) {
+      const init = runTauri(["android", "init", "--ci"], buildEnv);
+      if (init.error) throw init.error;
+      if (init.status !== 0) {
+        throw new Error(`tauri android init exited with status ${init.status ?? 1}.`);
+      }
+    }
+
+    let prebuiltDir = ensurePrebuiltBoringSsl(prebuiltBsslCache);
+    if (prebuiltDir) {
+      buildEnv = applyPrebuiltBoringSslEnv(buildEnv, prebuiltDir);
+    }
+
+    const buildArgs = ["android", "build", "--apk", "--split-per-abi", "--target", "aarch64"];
+    let buildResult = runTauri(buildArgs, buildEnv);
+    if (buildResult.error) throw buildResult.error;
+
+    if (buildResult.status !== 0 && windows && !prebuiltDir) {
+      prebuiltDir = ensurePrebuiltBoringSsl(prebuiltBsslCache);
+      if (prebuiltDir) {
+        console.log(`[android-tv] 复用首轮编译生成的 BoringSSL 静态库完成链接: ${prebuiltDir}`);
+        buildEnv = applyPrebuiltBoringSslEnv(buildEnv, prebuiltDir);
+        buildResult = runTauri(buildArgs, buildEnv);
+        if (buildResult.error) throw buildResult.error;
+      }
+    }
+
+    if (buildResult.status !== 0) {
+      process.exitCode = buildResult.status ?? 1;
+    } else {
+      const releaseDir = join(tauriDir, "gen", "android", "app", "build", "outputs", "apk", "arm64", "release");
+      const apks = existsSync(releaseDir)
+        ? readdirSync(releaseDir).filter(name => name.includes("-release") && name.endsWith(".apk"))
+        : [];
+      if (apks.length !== 1) {
+        throw new Error(`预期 arm64/release 下有 1 个 APK，实际找到 ${apks.length} 个。`);
+      }
+      const unsignedApk = join(releaseDir, apks[0]);
+      const verification = verifyApkEmbeddedIndexHtml({
+        apkPath: unsignedApk,
+        distIndexPath: join(root, "dist", "index.html"),
+        depfilePath: join(resolvedTarget, "aarch64-linux-android", "release", "libfree_tv_lib.d"),
+      });
+      console.log(
+        `[android-tv] 已校验 APK 内嵌前端入口 index.html（${verification.embeddedAssets.join(", ")}）`,
+      );
+
+      const { version } = JSON.parse(readFileSync(join(tauriDir, "tauri.conf.json"), "utf8"));
+      const artifactsDir = join(root, "build-artifacts.local");
+      mkdirSync(artifactsDir, { recursive: true });
+      const outApk = join(artifactsDir, `FreeTV_${version}_arm64-v8a_tv.apk`);
+
+      const keystore = process.env.ANDROID_KEYSTORE_PATH || join(homedir(), ".android", "debug.keystore");
+      if (!existsSync(keystore)) {
+        throw new Error(`未找到签名密钥库: ${keystore}`);
+      }
+      const alias = process.env.ANDROID_KEY_ALIAS || "androiddebugkey";
+      const storePass = process.env.ANDROID_KEYSTORE_PASSWORD || "android";
+      const keyPass = process.env.ANDROID_KEY_PASSWORD || "android";
+
+      runApksigner(
+        toolchain.buildTools,
+        toolchain.javaHome,
+        [
+          "sign",
+          "--ks",
+          keystore,
+          "--ks-key-alias",
+          alias,
+          "--ks-pass",
+          `pass:${storePass}`,
+          "--key-pass",
+          `pass:${keyPass}`,
+          "--v4-signing-enabled",
+          "false",
+          "--out",
+          outApk,
+          unsignedApk,
+        ],
+        buildEnv,
+      );
+      runApksigner(toolchain.buildTools, toolchain.javaHome, ["verify", "--print-certs", outApk], buildEnv);
+
+      const bytes = statSync(outApk).size;
+      const mib = (bytes / (1024 * 1024)).toFixed(2);
+      console.log(`[android-tv] 电视版 APK 已生成并验证通过: ${outApk}`);
+      console.log(`[android-tv] 大小: ${bytes} bytes (${mib} MiB) | SHA-256: ${sha256File(outApk)}`);
+    }
+  } finally {
+    const resolvedTemp = realpathSync(buildTemp);
+    if (resolvedTemp !== buildTemp || dirname(resolvedTemp) !== resolvedTarget) {
+      throw new Error(`Android TV 打包临时目录已变化：${buildTemp}`);
+    }
+    rmSync(resolvedTemp, { recursive: true, force: true });
+  }
+}
+
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  existsSync(resolve(process.argv[1])) &&
+  (() => {
+    const entry = realpathSync(resolve(process.argv[1]));
+    const self = realpathSync(fileURLToPath(import.meta.url));
+    return windows ? entry.toLowerCase() === self.toLowerCase() : entry === self;
+  })();
+
+if (isDirectRun) {
+  main();
 }
