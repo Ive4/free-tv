@@ -5,7 +5,7 @@ import { registerBackHandler } from "../back";
 import { useSeekInput } from "../useSeekInput";
 import type { PreparedMedia } from "../plugins/client";
 import SeekPreview from "./SeekPreview";
-import { IPip, IHeart, IHeartF, IList, IMore, ICheck, ICompress, IExpand, ILockF, ISkipBack, ISkipForward, IPauseF, IPlayF, IVol, IVolMute } from "../icons";
+import { IHeart, IHeartF, IList, IMore, ICheck, ICompress, IExpand, ILockF, ISkipBack, ISkipForward, IPauseF, IPlayF, IVol, IVolMute } from "../icons";
 import { RangeSlider } from "./liquid-glass/controls/RangeSlider";
 import { GlassMenu, GlassMenuContent, GlassMenuLabel, GlassMenuRadioGroup, GlassMenuRadioItem, GlassMenuTrigger } from "./liquid-glass/glass-menu";
 
@@ -72,7 +72,6 @@ type Props = PlaybackButtonsProps & {
   onRate: (r: number) => void;
   onMute: () => void;
   onVolume: (v: number) => void;
-  onPip: () => void;
   onLock: () => void;
   onFullscreen: () => void;
 };
@@ -82,7 +81,7 @@ const clock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
 export default function PlayerControls({
   isTv,
   favorite=false, onFavorite, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, fullscreen = false,
-  visible = true, seekEnabled = true, seekKey, seekPreviewMedia, seekPreviewReady, onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onPip, onLock, onFullscreen, onNext, onPrevious, handoff,
+  visible = true, seekEnabled = true, seekKey, seekPreviewMedia, seekPreviewReady, onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onLock, onFullscreen, onNext, onPrevious, handoff,
 }: Props) {
   const [speedOpen, setSpeedOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -181,7 +180,6 @@ export default function PlayerControls({
                 </GlassMenu>
               )}
             </div>
-            {!isTv && <button className="player-control" aria-label="画中画" title="画中画" onClick={onPip}><IPip size={20}/></button>}
           </>}
           {!isTv && <button className="player-control" aria-label="锁定播放控制" title="锁定播放控制" onClick={onLock}><ILockF size={18}/></button>}
           {!mobile && onFavorite && <button className={`player-control ${favorite ? "is-on" : ""}`} aria-label={favorite ? "取消本地收藏" : "本地收藏"} aria-pressed={favorite} title={favorite ? "取消收藏" : "收藏"} onClick={onFavorite}>{favorite ? <IHeartF size={20}/> : <IHeart size={20}/>}</button>}

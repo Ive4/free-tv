@@ -37,6 +37,15 @@ import { syncTracking, trackingPlaylist } from "./tracking";
 import { inferTypeAndSubTagFromLabel } from "./categoryTaxonomy";
 import { detailCategoryChips, type DetailCategoryChip } from "./detailCategory";
 
+/** Treat near-end saved progress as finished so replaying does not immediately trigger onEnded. */
+function resumablePosition(saved: LocalProgress | null | undefined): number | undefined {
+  if (!saved) return undefined;
+  if (saved.durationSec && Number.isFinite(saved.durationSec) && saved.durationSec > 1 && saved.positionSec >= saved.durationSec - 0.5) {
+    return 0;
+  }
+  return saved.positionSec;
+}
+
 /** Only explicit season/episode identities can suggest alignment. Never infer from index. */
 export function alignedEpisode(previous: Episode, episodes: Episode[]) {
   if (previous.episodeNumber === undefined) return undefined;
@@ -150,7 +159,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       const args = params.args as { playlistId?: string; episodeId: string };
       const saved = await pluginCommand<LocalProgress | null>('library.progress.get', { pluginId: plugin.meta.id, mediaId, playlistId: args.playlistId, episodeId: args.episodeId });
       if (!viewActive.current || !playing.current || document.hidden || signal.aborted) return false;
-      const result = await pluginCommand<{ bytes: number }>('media.preload', { sessionId: media.sessionId, positionSec: saved?.positionSec || 0 });
+      const result = await pluginCommand<{ bytes: number }>('media.preload', { sessionId: media.sessionId, positionSec: resumablePosition(saved) || 0 });
       return result.bytes > 0;
     },
     stopWarm: sessionId => { void pluginCommand('media.preload.cancel', { sessionId }).catch(() => {}); },
@@ -394,7 +403,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       }
       if (reason === 'play') {
         if (remoteAutoNext.current === false && (current.current?.ep.id !== ep.id || current.current?.playlistId !== listId)) remoteAutoNext.current = undefined;
-        position.current = pendingHandoff ? handoff.target.positionSec : explicitPosition ?? savedResult.value?.positionSec ?? targetStart?.positionSec ?? 0; refreshed.current = false;
+        position.current = pendingHandoff ? handoff.target.positionSec : explicitPosition ?? resumablePosition(savedResult.value) ?? targetStart?.positionSec ?? 0; refreshed.current = false;
         progress.select(ep.id, position.current);
         current.current = { ep, playlistId: listId };
       }
@@ -730,7 +739,9 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       if (!viewActive.current) return;
       if (target && !target.locked) {
         setPlaylist(list.id);
-        await play(target, "play", list.id);
+        await play(target, "play", list.id, selection.current, direction < 0 ? {
+          episodeId: target.id, playlistId: list.id, positionSec: 0, restart: true,
+        } : undefined);
       }
       else if (target?.locked) setError(target.lockReason || '该分集暂不可播放');
     } catch (e) { if ((e as { code?: string }).code !== 'CANCELLED') setError(pluginError(e)); }

@@ -179,7 +179,7 @@
 .hg-more-menu{display:flex;flex-direction:column;gap:8px}
 .hg-more-shortcuts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding-bottom:4px}
 .hg-more-menu .hg-more-shortcuts button{display:flex;flex-direction:row;justify-content:flex-start;align-items:center;gap:8px;min-height:36px;height:auto;padding:0 10px;border-radius:8px;font-size:12.5px}
-.hg-more-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.hg-more-actions{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
 .hg-more-actions button{min-height:34px;border-radius:8px;font-size:12.5px}
 .hg-more-menu>button:not([data-glass-host]){display:flex;align-items:center;gap:10px;min-height:36px;background:transparent;text-align:left}
 .hg-more-menu>button[data-glass-host]{width:100%;justify-content:flex-start;min-height:34px;height:auto;padding-inline:12px;border-radius:8px;text-align:left;font-size:12.5px}

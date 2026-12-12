@@ -232,7 +232,7 @@
   .hpp-home-navigation{right:13px;top:42%;gap:12px}.hpp-home-navigation button{width:33px;height:33px}
   .hpp-home-hint{display:none}.hpp-home-empty h1{font-size:22px}.hpp-home-empty{padding:24px}
   .is-immersive .hpp-playback-options{right:14px;bottom:205px;max-width:210px}
-  .hpp-player-controls{padding:30px 12px 12px}.hpp-control-row{gap:3px}.hpp-timecode{font-size:10px}.hpp-player .hpp-volume,.hpp-pip{display:none!important}
+  .hpp-player-controls{padding:30px 12px 12px}.hpp-control-row{gap:3px}.hpp-timecode{font-size:10px}.hpp-player .hpp-volume{display:none!important}
   .hpp-page .hpp-player-controls button{width:30px}.hpp-page .hpp-player select{max-width:65px;font-size:10px}
   .hpp-source-picker{padding:0}
   .hpp-picker-scroll{padding:20px}

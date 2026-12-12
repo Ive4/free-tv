@@ -114,7 +114,8 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await page.locator(".hg-watch-title h1").click();
   await page.locator(".hg-watch-title p").click();
   assert.equal(await page.evaluate(()=>window.__HPP_TEST_WINDOW_COMMANDS__.filter(c=>c.endsWith("start_dragging")).length),2,"title and subtitle both drag exactly once");
-  for (const label of ["画中画", "锁定控制", "本地收藏", "取消本地收藏"]) { if(label.includes("收藏"))continue; assert(await button(shortcuts,label).isVisible()); }
+  for (const label of ["锁定播放控制", "本地收藏", "取消本地收藏"]) { if(label.includes("收藏"))continue; assert(await button(shortcuts,label).isVisible()); }
+  assert.equal(await button(shortcuts, "画中画").count(), 0);
   await button(page,"窗口置顶").click(); await button(page,"取消窗口置顶").waitFor();
   await button(page,"取消窗口置顶").click();
   assert.equal(await page.evaluate(()=>window.__HPP_TEST_WINDOW_COMMANDS__.filter(c=>c.endsWith("start_dragging")).length),2,"window action buttons do not drag");
@@ -159,6 +160,7 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await page.locator("video").hover();
   await button(page, "更多").click();
   await shot(page, "desktop-more");
+  assert.equal(await button(page.locator(".hg-more-menu"), "画中画").count(), 0);
   await button(page.locator(".hg-more-menu"), "锁定控制").click();
   await button(page, "解锁播放控制").click();
   await button(page, "选集").click();
@@ -304,9 +306,15 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await mobile.waitForFunction(()=>window.__HPP_TEST_WINDOW_COMMANDS__.includes("orientation:true"));
   await mobile.setViewportSize({width:844,height:390});
   const immersivePlayer = mobile.locator(".fs-immersive");
+  assert((await dispatch({ action: "library.progress.set", params: {
+    pluginId: "fixture.experience", mediaId: "film-0", playlistId: "main", episodeId: "episode-1", positionSec: 5.8, durationSec: 6, completed: true,
+  } })).ok);
   await button(immersivePlayer, "上一集").tap();
   await button(immersivePlayer, "下一集").and(mobile.locator("button:enabled")).waitFor();
-  await mobile.waitForFunction(() => document.querySelector(".fs-immersive video")?.currentTime > .2);
+  await mobile.waitForFunction(() => {
+    const video = document.querySelector(".fs-immersive video");
+    return video && video.currentTime > .2 && video.currentTime < 2 && !video.ended;
+  });
   await shot(mobile, "mobile-fullscreen-playing");
   await button(mobile, "退出全屏").click();
   await mobile.waitForFunction(()=>window.__HPP_TEST_WINDOW_COMMANDS__.includes("orientation:false"));

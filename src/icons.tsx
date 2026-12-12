@@ -6,7 +6,7 @@ import {
   CollapseIcon, CopyIcon, CpuIcon, Database01Icon, Delete02Icon, DownloadIcon, EyeIcon, File01Icon,
   Film01Icon, FireIcon, FlashIcon, FullScreenIcon, GridViewIcon, HeartIcon,
   Home01Icon, Image01Icon, InformationCircleIcon, Layers01Icon, LeftToRightListBulletIcon, Link01Icon,
-  LockKeyholeIcon, Message01Icon, Mic01Icon, MinimizeScreenIcon, MinusSignIcon,
+  LockKeyholeIcon, Message01Icon, Mic01Icon, MinusSignIcon,
   Moon01Icon, MoreHorizontalIcon, NotificationIcon, PauseIcon, PhoneIcon, PlayIcon, QrCodeScanIcon,
   Refresh01Icon, RepositoryIcon, SearchIcon, SecurityCheckIcon, Settings01Icon, ShuffleIcon, SlidersHorizontalIcon, SparkleIcon, StarIcon, StopIcon,
   Sun01Icon, Timer01Icon, UserIcon, VolumeHighIcon, VolumeMute02Icon,
@@ -99,7 +99,6 @@ export const IRefresh = createIcon(Refresh01Icon);
 export const ISparkF = createIcon(SparkleIcon, true);
 export const IMinus = createIcon(MinusSignIcon);
 export const ISquare = createIcon(StopIcon);
-export const IPip = createIcon(MinimizeScreenIcon);
 export const IChevronDown = createIcon(ChevronDownIcon);
 export const IRestore = createIcon(CopyIcon);
 export const ITheater = createIcon(Film01Icon);

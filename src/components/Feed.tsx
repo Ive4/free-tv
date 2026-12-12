@@ -26,7 +26,7 @@ import { useVerticalSwipe } from './useVerticalSwipe';
 import type { PreparedMedia } from "../plugins/client";
 import { PlaybackDiagnosisView } from "../plugins/PlaybackDiagnosisView";
 import SaveOffline from "../plugins/SaveOffline";
-import { IMore, IHeart, IHeartF, IPip, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
+import { IMore, IHeart, IHeartF, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
 import { FREETV_MEDIA_OPTICS, useGlassPreferences } from "./liquidGlassSupport";
 
 export type PlayerPanel = "detail" | "episodes" | "comments" | "playback";
@@ -492,7 +492,6 @@ export default function Feed({media, position, initialHandoff, handoffEpisode, a
       <label>播放速度<GlassNativeSelect forcedTheme="dark" aria-label="播放速度" value={rate} onChange={e=>changeRate(Number(e.target.value))}>{playbackRates.map(v=><option key={v} value={v}>{v}×{v===1?" · 正常":""}</option>)}</GlassNativeSelect></label>
       <label>音量<RangeSlider theme="dark" size="sm" label="" ariaLabel="音量" showValue={false} min={0} max={100} step={1} value={muted?0:Math.round(volume*100)} onChange={v=>{setMuted(false);setVolume(v/100);}} className="w-[132px] shrink-0"/></label>
       {!isTv && <div className="hg-more-actions">
-        <Button size="sm" onClick={()=>{setPanel(null);void togglePip();}}><IPip size={16}/>画中画</Button>
         <Button size="sm" onClick={()=>{setPanel(null);lockControls();}}><ILockF size={16}/>锁定控制</Button>
       </div>}
       <details className="hg-more-help">
@@ -784,15 +783,6 @@ export default function Feed({media, position, initialHandoff, handoffEpisode, a
       setTime(target);
       videoRef.current?.seek(target, "mobile_bar");
     }
-  };
-
-  const togglePip = async () => {
-    try {
-      const v = videoRef.current?.el();
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else if (v && document.pictureInPictureEnabled) await v.requestPictureInPicture();
-      else toast("当前环境不支持画中画", "info");
-    } catch { toast("画中画开启失败", "info"); }
   };
 
   const effectiveFit: "contain" | "cover" = usesDesktopUi
@@ -1110,7 +1100,6 @@ export default function Feed({media, position, initialHandoff, handoffEpisode, a
           onMute={() => setMuted((m) => !m)}
           onVolume={(v) => setVolume(v)}
           favorite={favorite} onFavorite={onFavorite}
-          onPip={togglePip}
           onLock={lockControls}
           onFullscreen={isDesktop ? toggleFull : enterFs}
           mobile={isTouch} onMore={()=>setPanel("more")}
