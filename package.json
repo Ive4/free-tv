@@ -23,6 +23,7 @@
     "android:icons": "node scripts/sync-android-icons.mjs",
     "android:dev": "tauri android dev",
     "android:build": "tauri android build",
+    "tv:build": "node scripts/build-android-tv.mjs",
     "ios:dev": "node scripts/prepare-remote-speech.mjs ios && tauri ios dev",
     "ios:build": "node scripts/prepare-remote-speech.mjs ios && tauri ios build",
     "harmony:prepare": "node scripts/build-harmony-remote.mjs",
