@@ -44,7 +44,7 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
   const hasNext = currentIndex >= 0 && currentIndex < plugins.length - 1;
   const groups = useMemo(() => {
     const listed = groupPlugins(plugins).filter(group => group.address);
-    const standalone = plugins.filter(plugin => !plugin.origin?.manifest);
+    const standalone = plugins.filter(plugin => !plugin.origin?.manifest && !plugin.origin?.collection);
     return [
       { key: "", name: "全部", plugins },
       ...listed,

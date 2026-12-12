@@ -90,6 +90,10 @@ pub struct PluginOrigin {
     pub manifest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -125,6 +129,10 @@ fn portable_origin(mut origin: PluginOrigin) -> Option<PluginOrigin> {
     if origin.manifest.is_none() {
         origin.manifest_name = None;
     }
+    origin.collection = origin.collection.filter(|url| model::url(url, true, false).is_ok());
+    if origin.collection.is_none() {
+        origin.collection_name = None;
+    }
     if transfer_kind(&origin) == ImportKind::Hpp {
         origin.kind = if origin.manifest.is_some() {
             "manifest"
@@ -141,6 +149,36 @@ pub(super) struct Snapshot {
     pub code: String,
     pub entry: IndexEntry,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionRelation {
+    New,
+    Upgrade,
+    Same,
+    Downgrade,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledSummary {
+    pub version: String,
+    pub status: String,
+    pub enabled: bool,
+    pub source_invalid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_check: Option<SourceCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_location: Option<String>,
+    pub same_origin: bool,
+    pub has_site_override: bool,
+    pub has_detected_site_change: bool,
+    pub image_rule_count: usize,
+    pub has_image_failure: bool,
+    pub can_restore: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_code: Option<bool>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportItem {
@@ -158,6 +196,12 @@ pub struct ImportItem {
     pub group_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matches_installed_origin: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_relation: Option<VersionRelation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_summary: Option<InstalledSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces_id: Option<String>,
 }
 #[derive(Clone, Serialize)]
 pub struct ImportSourceGroup {
@@ -235,18 +279,36 @@ pub struct SubscriptionPreview {
     pub kind: SubscriptionKind,
 }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportOutcome {
     pub key: String,
     pub id: String,
     pub name: String,
     pub plugin: Option<PluginInfo>,
     pub error: Option<PluginError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_version: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub downgrade_blocked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced_id: Option<String>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportDowngradePending {
+    pub token: String,
+    pub keys: Vec<String>,
+    pub install_only: bool,
 }
 #[derive(Serialize)]
 pub struct ImportReport {
     pub items: Vec<ImportOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry: Option<ImportRetry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downgrade: Option<ImportDowngradePending>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -283,13 +345,15 @@ pub(super) struct Candidate {
     pub(super) code: Option<String>,
     pub(super) expected: Option<(String, String)>,
     pub(super) revision: Option<String>,
+    #[serde(default)]
+    pub(super) replaces_id: Option<String>,
 }
 #[derive(Clone)]
-struct Pending {
-    created: Instant,
-    items: Vec<Candidate>,
-    updates_only: bool,
-    subscriptions: Vec<SubscriptionPreview>,
+pub(super) struct Pending {
+    pub(super) created: Instant,
+    pub(super) items: Vec<Candidate>,
+    pub(super) updates_only: bool,
+    pub(super) subscriptions: Vec<SubscriptionPreview>,
 }
 struct ActiveOperation {
     cancel: CancellationToken,
@@ -297,7 +361,7 @@ struct ActiveOperation {
 }
 #[derive(Default)]
 pub(super) struct Distribution {
-    pending: Mutex<BTreeMap<String, Pending>>,
+    pub(super) pending: Mutex<BTreeMap<String, Pending>>,
     active: Mutex<HashMap<String, ActiveOperation>>,
 }
 pub(super) struct Operation<'a> {
@@ -353,6 +417,42 @@ impl Distribution {
             .unwrap()
             .get(id)
             .and_then(|operation| operation.progress.clone())
+    }
+    pub(super) fn get_pending_candidate(&self, token: &str, key: &str) -> Result<Candidate> {
+        let mut pending = self.pending.lock().unwrap();
+        pending.retain(|_, p| p.created.elapsed() < Duration::from_secs(900));
+        let entry = pending
+            .get(token)
+            .ok_or_else(|| PluginError::invalid("导入预览已过期，请重新读取"))?;
+        entry
+            .items
+            .iter()
+            .find(|c| c.info.key == key)
+            .cloned()
+            .ok_or_else(|| PluginError::invalid("找不到对应的待导入条目"))
+    }
+    pub(super) fn cache_candidate_code(&self, token: &str, key: &str, code: &str) {
+        let mut pending = self.pending.lock().unwrap();
+        let total: usize = pending
+            .values()
+            .flat_map(|p| &p.items)
+            .map(|c| c.code.as_ref().map_or(0, String::len))
+            .sum();
+        if total + code.len() > 32 * JS_LIMIT {
+            return;
+        }
+        if let Some(entry) = pending
+            .get_mut(token)
+            .filter(|p| p.created.elapsed() < Duration::from_secs(900))
+        {
+            if let Some(candidate) = entry
+                .items
+                .iter_mut()
+                .find(|c| c.info.key == key && c.code.is_none())
+            {
+                candidate.code = Some(code.to_owned());
+            }
+        }
     }
     fn stage(
         &self,
@@ -519,12 +619,51 @@ fn failed_candidate(location: String, kind: Option<ImportKind>, error: PluginErr
             kind,
             group_id: None,
             matches_installed_origin: None,
+            version_relation: None,
+            installed_summary: None,
+            replaces_id: None,
         },
-        origin: PluginOrigin { kind: "file".into(), location, manifest: None, manifest_name: None },
+        origin: PluginOrigin {
+            kind: "file".into(),
+            location,
+            manifest: None,
+            manifest_name: None,
+            collection: None,
+            collection_name: None,
+        },
         code: None,
         expected: None,
         revision: None,
+        replaces_id: None,
     }
+}
+
+pub(super) fn origin_address(origin: &PluginOrigin) -> &str {
+    origin.manifest.as_deref().unwrap_or(&origin.location)
+}
+
+fn matches_installed_origin(entry: &IndexEntry, origin: &PluginOrigin) -> bool {
+    let address = origin_address(origin);
+    match &entry.origin {
+        Some(saved) => {
+            transfer_kind(saved) == transfer_kind(origin)
+                && origin_address(saved) == address
+                && (saved.collection.is_none()
+                    || origin.collection.is_none()
+                    || saved.collection == origin.collection)
+        }
+        None => entry.source.as_deref() == Some(address),
+    }
+}
+
+fn same_provenance(entry: &IndexEntry, origin: &PluginOrigin) -> bool {
+    if origin.kind == "paste" || origin.location == PHONE_SOURCE || origin.location.is_empty() {
+        return false;
+    }
+    let Some(saved) = &entry.origin else {
+        return matches_installed_origin(entry, origin);
+    };
+    saved.collection == origin.collection && matches_installed_origin(entry, origin)
 }
 
 fn bound_staged_code(candidates: &mut [Candidate], bytes: &mut usize, pasted: bool) {
@@ -993,6 +1132,8 @@ impl PluginManager {
 
     async fn collection_candidates(
         &self,
+        collection_location: &str,
+        collection_name: &str,
         document: &Document,
         manifest: CollectionManifest,
         remaining_entries: usize,
@@ -1073,6 +1214,8 @@ impl PluginManager {
             let id = uuid::Uuid::new_v4().to_string();
             for row in &mut candidates {
                 row.info.group_id = Some(id.clone());
+                row.origin.collection = Some(collection_location.to_owned());
+                row.origin.collection_name = Some(collection_name.to_owned());
             }
             groups.push(ImportSourceGroup { id, name, location: address });
             items.extend(candidates);
@@ -1174,16 +1317,22 @@ impl PluginManager {
                         kind: Some(kind),
                         group_id: None,
                         matches_installed_origin: None,
+                        version_relation: None,
+                        installed_summary: None,
+                        replaces_id: None,
                     },
                     origin: PluginOrigin {
                         kind: if kind == ImportKind::Miru { miru::KIND } else { "manifest" }.into(),
                         location: source,
                         manifest: (location != PASTED_CONTENT).then(|| location.into()),
                         manifest_name: list_name.clone(),
+                        collection: None,
+                        collection_name: None,
                     },
                     code: None,
                     expected: Some((id, version)),
                     revision: None,
+                    replaces_id: None,
                 });
             }
             Ok((list_name.unwrap_or_else(|| "插件列表".into()), list_description, items))
@@ -1208,19 +1357,159 @@ impl PluginManager {
                     kind: Some(if miru { ImportKind::Miru } else { ImportKind::Hpp }),
                     group_id: None,
                     matches_installed_origin: None,
+                    version_relation: None,
+                    installed_summary: None,
+                    replaces_id: None,
                 },
                 origin: PluginOrigin {
                     kind: if miru { miru::KIND } else if remote(location) { "url" } else if location == PASTED_CONTENT { "paste" } else { "file" }.into(),
                     location: location.into(),
                     manifest: None,
                     manifest_name: None,
+                    collection: None,
+                    collection_name: None,
                 },
                 code: Some(document.text),
                 expected: Some((meta.id, meta.version)),
                 revision: None,
+                replaces_id: None,
             };
             Ok((meta.name, meta.description, vec![item]))
         }
+    }
+
+    async fn find_duplicate_m3u(
+        &self,
+        installed: &std::collections::BTreeMap<String, Arc<tokio::sync::Mutex<Installed>>>,
+        new_id: &str,
+        playlist: &m3u::Playlist,
+    ) -> Option<String> {
+        let new_channels: HashSet<(String, String)> = playlist.channel_identities().into_iter().collect();
+        if new_channels.is_empty() {
+            return None;
+        }
+        let mut exact = Vec::new();
+        let mut strong = Vec::new();
+        for (id, plugin) in installed {
+            if id == new_id {
+                continue;
+            }
+            let p = plugin.lock().await;
+            if p.entry.origin.as_ref().is_none_or(|o| o.kind != m3u::KIND) {
+                continue;
+            }
+            drop(p);
+            let Ok(raw) = std::fs::read_to_string(self.root.join(id).join("plugin.js")) else {
+                continue;
+            };
+            let Some(old_list) = m3u::channels_from_code(&raw) else {
+                continue;
+            };
+            let old_channels: HashSet<(String, String)> = old_list.into_iter().collect();
+            if old_channels.is_empty() {
+                continue;
+            }
+            let common = new_channels.intersection(&old_channels).count();
+            let max_len = new_channels.len().max(old_channels.len());
+            if common == new_channels.len() && common == old_channels.len() {
+                exact.push(id.clone());
+            } else if common * 5 >= max_len * 4 {
+                strong.push(id.clone());
+            }
+        }
+        if exact.len() == 1 {
+            return exact.pop();
+        }
+        if exact.is_empty() && strong.len() == 1 {
+            return strong.pop();
+        }
+        None
+    }
+
+    async fn find_duplicate_tvbox(
+        &self,
+        installed: &std::collections::BTreeMap<String, Arc<tokio::sync::Mutex<Installed>>>,
+        new_id: &str,
+        site: &tvbox::Site,
+        label: &str,
+    ) -> Option<String> {
+        let mut strong = Vec::new();
+        let mut fallback = Vec::new();
+        for (id, plugin) in installed {
+            if id == new_id {
+                continue;
+            }
+            let p = plugin.lock().await;
+            if p.entry.origin.as_ref().is_none_or(|o| tvbox::Origin::from_kind(&o.kind).is_none()) {
+                continue;
+            }
+            let old_name = p.entry.meta.name.trim().to_owned();
+            drop(p);
+            let Ok(raw) = std::fs::read_to_string(self.root.join(id).join("plugin.js")) else {
+                continue;
+            };
+            let Ok(old_site) = tvbox::Site::from_code(&raw) else {
+                continue;
+            };
+            match site.duplicate_match_tier(&old_site, label, &old_name) {
+                2 => strong.push(id.clone()),
+                1 => fallback.push(id.clone()),
+                _ => {}
+            }
+        }
+        if strong.len() == 1 {
+            return strong.pop();
+        }
+        if strong.is_empty() && fallback.len() == 1 {
+            return fallback.pop();
+        }
+        None
+    }
+
+    async fn find_duplicate_kazumi(
+        &self,
+        installed: &std::collections::BTreeMap<String, Arc<tokio::sync::Mutex<Installed>>>,
+        new_id: &str,
+        name: &str,
+        base_url: Option<&str>,
+    ) -> Option<String> {
+        let normalized_name = name.trim().to_lowercase();
+        if normalized_name.is_empty() {
+            return None;
+        }
+        let mut strong = Vec::new();
+        let mut fallback = Vec::new();
+        for (id, plugin) in installed {
+            if id == new_id {
+                continue;
+            }
+            let p = plugin.lock().await;
+            if p.entry.origin.as_ref().is_none_or(|o| o.kind != kazumi::KIND) {
+                continue;
+            }
+            if p.entry.meta.name.trim().to_lowercase() != normalized_name {
+                continue;
+            }
+            drop(p);
+            if let Some(base) = base_url {
+                if let Ok(raw) = std::fs::read_to_string(self.root.join(id).join("plugin.js")) {
+                    if let Ok(rule) = kazumi::from_code(&raw) {
+                        if rule["baseURL"].as_str() == Some(base) {
+                            strong.push(id.clone());
+                            continue;
+                        }
+                    }
+                }
+            }
+            fallback.push(id.clone());
+        }
+        if strong.len() == 1 {
+            return strong.pop();
+        }
+        if strong.is_empty() && fallback.len() == 1 {
+            return fallback.pop();
+        }
+        None
     }
 
     async fn m3u_candidate(
@@ -1238,14 +1527,27 @@ impl PluginManager {
         let mut version = "1.0.0".to_owned();
         let mut installed_version = None;
         let mut revision = None;
-        let existing = self.plugins.read().await.get(&id).cloned();
-        if let Some(existing) = existing {
+        let mut replaces_id = None;
+        let installed = self.plugins.read().await.clone();
+        let existing = if let Some(existing) = installed.get(&id) {
+            Some((id.as_str(), existing))
+        } else {
+            replaces_id = self.find_duplicate_m3u(&installed, &id, &playlist).await;
+            replaces_id.as_deref().and_then(|old_id| installed.get(old_id).map(|p| (old_id, p)))
+        };
+        if let Some((existing_id, existing)) = existing {
             let existing = existing.lock().await;
             version.clone_from(&existing.entry.meta.version);
             installed_version = Some(version.clone());
             revision = Some(existing.revision.clone());
-            let current = std::fs::read_to_string(self.root.join(&id).join("plugin.js"))?;
-            if !current.lines().take(2).eq(playlist.code(&id, &version).lines().take(2)) {
+            let current = std::fs::read_to_string(self.root.join(existing_id).join("plugin.js"))?;
+            let generated = playlist.code(&id, &version);
+            let same_body = if existing_id == id {
+                current.lines().take(2).eq(generated.lines().take(2))
+            } else {
+                current.lines().nth(1) == generated.lines().nth(1)
+            };
+            if !same_body {
                 let [major, minor, patch] = model::version(&version)?;
                 version = format!("{major}.{minor}.{}", patch + 1);
             }
@@ -1267,16 +1569,22 @@ impl PluginManager {
                 kind: Some(ImportKind::M3u),
                 group_id: None,
                 matches_installed_origin: None,
+                version_relation: None,
+                installed_summary: None,
+                replaces_id: replaces_id.clone(),
             },
             origin: PluginOrigin {
                 kind: m3u::KIND.into(),
                 location: location.into(),
                 manifest: None,
                 manifest_name: None,
+                collection: None,
+                collection_name: None,
             },
             code: Some(code),
             expected: Some((id, version)),
             revision,
+            replaces_id,
         })
     }
 
@@ -1331,16 +1639,22 @@ impl PluginManager {
                     kind: Some(ImportKind::TvBox),
                     group_id: None,
                     matches_installed_origin: None,
+                    version_relation: None,
+                    installed_summary: None,
+                    replaces_id: None,
                 },
                 origin: PluginOrigin {
                     kind: tvbox::Origin::Feed.kind().into(),
                     location: String::new(),
                     manifest: Some(location.into()),
                     manifest_name: Some(name.into()),
+                    collection: None,
+                    collection_name: None,
                 },
                 code: None,
                 expected: None,
                 revision: None,
+                replaces_id: None,
             };
             let result: Result<()> = async {
                 if key.trim().is_empty() || key.chars().any(char::is_control) || label.is_empty() {
@@ -1356,15 +1670,29 @@ impl PluginManager {
                 candidate.origin.location = site.api.clone();
                 let mut version = "1.0.0".to_string();
                 let mut code = site.code(&id, &label, &version);
-                if let Some(existing) = installed.get(&id) {
+                let mut dup_id = None;
+                let existing = if let Some(existing) = installed.get(&id) {
+                    Some((id.as_str(), existing))
+                } else {
+                    dup_id = self.find_duplicate_tvbox(&installed, &id, &site, &label).await;
+                    dup_id.as_deref().and_then(|old_id| installed.get(old_id).map(|p| (old_id, p)))
+                };
+                if let Some((existing_id, existing)) = existing {
                     let existing = existing.lock().await;
                     version.clone_from(&existing.entry.meta.version);
                     candidate.info.installed_version = Some(version.clone());
                     candidate.revision = Some(existing.revision.clone());
                     code = site.code(&id, &label, &version);
-                    let current = std::fs::read_to_string(self.root.join(&id).join("plugin.js"))?;
+                    let current = std::fs::read_to_string(self.root.join(existing_id).join("plugin.js"))?;
                     // Only the saved metadata and site config affect subscription versions.
-                    if !current.lines().take(2).eq(code.lines().take(2)) {
+                    let same_body = if existing_id == id {
+                        current.lines().take(2).eq(code.lines().take(2))
+                    } else {
+                        current.lines().nth(1) == code.lines().nth(1) && existing.entry.meta.name == label
+                    };
+                    candidate.replaces_id = dup_id.clone();
+                    candidate.info.replaces_id = dup_id;
+                    if !same_body {
                         let [major, minor, patch] = model::version(&version)?;
                         version = format!("{major}.{minor}.{}", patch + 1);
                         code = site.code(&id, &label, &version);
@@ -1434,22 +1762,29 @@ impl PluginManager {
                     kind: Some(ImportKind::Kazumi),
                     group_id: None,
                     matches_installed_origin: None,
+                    version_relation: None,
+                    installed_summary: None,
+                    replaces_id: None,
                 },
                 origin: PluginOrigin {
                     kind: kazumi::KIND.into(),
                     location: location.into(),
                     manifest: grouped.then(|| location.into()),
                     manifest_name: grouped.then(|| kazumi::LABEL.into()),
+                    collection: None,
+                    collection_name: None,
                 },
                 code: None,
                 expected: None,
                 revision: None,
+                replaces_id: None,
             };
             let result = async {
                 let (_, version) = kazumi::identity(&entry)?;
                 if counts[&name.to_lowercase()] > 1 {
                     return Err(PluginError::invalid("Kazumi 列表包含重复的规则名称"));
                 }
+                let mut base_url = None;
                 if indexed {
                     let reference = kazumi::index_file(&name)?;
                     let reader = self.document_reader.clone();
@@ -1465,16 +1800,26 @@ impl PluginManager {
                     candidate.origin.location = resolved;
                 } else {
                     kazumi::validate(&mut entry)?;
+                    base_url = entry["baseURL"].as_str().map(str::to_owned);
                     let code = kazumi::code(&entry, &id, &name, &version);
                     if code.len() > JS_LIMIT {
                         return Err(PluginError::invalid("该 Kazumi 规则超过 2 MiB"));
                     }
                     candidate.code = Some(code);
                 }
-                if let Some(existing) = installed.get(&id) {
+                let mut dup_id = None;
+                let existing = if let Some(existing) = installed.get(&id) {
+                    Some(existing)
+                } else {
+                    dup_id = self.find_duplicate_kazumi(&installed, &id, &name, base_url.as_deref()).await;
+                    dup_id.as_deref().and_then(|old_id| installed.get(old_id))
+                };
+                if let Some(existing) = existing {
                     let existing = existing.lock().await;
                     candidate.info.installed_version = Some(existing.entry.meta.version.clone());
                     candidate.revision = Some(existing.revision.clone());
+                    candidate.replaces_id = dup_id.clone();
+                    candidate.info.replaces_id = dup_id;
                 }
                 candidate.info.version = version.clone();
                 candidate.expected = Some((id, version));
@@ -1561,6 +1906,8 @@ impl PluginManager {
                     location: location.clone(),
                     manifest: None,
                     manifest_name: None,
+                    collection: None,
+                    collection_name: None,
                 })
             });
             files.push(PluginTransferFile {
@@ -1607,6 +1954,8 @@ impl PluginManager {
                 location: PHONE_SOURCE.into(),
                 manifest: None,
                 manifest_name: None,
+                collection: None,
+                collection_name: None,
             });
             items.push(Candidate {
                 info: ImportItem {
@@ -1621,13 +1970,18 @@ impl PluginManager {
                     kind: Some(transfer_kind(&origin)),
                     group_id: None,
                     matches_installed_origin: None,
+                    version_relation: None,
+                    installed_summary: None,
+                    replaces_id: None,
                 },
                 origin,
                 code: Some(code),
                 expected: Some((id, version)),
                 revision,
+                replaces_id: None,
             });
         }
+        self.populate_installed_context(&mut items).await;
         Ok(move || self.distribution.stage("手机插件".into(), String::new(), items, false, vec![], vec![]))
     }
 
@@ -1750,17 +2104,18 @@ impl PluginManager {
                     {
                         continue;
                     }
+                    let collection_name = manifest.name.clone();
                     subscriptions.push(SubscriptionPreview {
-                        location,
-                        name: manifest.name.clone(),
+                        location: location.clone(),
+                        name: collection_name.clone(),
                         description: String::new(),
                         kind,
                     });
                     if single {
-                        name.clone_from(&manifest.name);
+                        name.clone_from(&collection_name);
                     }
                     let (mut source_groups, mut candidates) = self.collection_candidates(
-                        &document, manifest, entry_limit - items.len(), &mut staged_bytes, &op.cancel,
+                        &location, &collection_name, &document, manifest, entry_limit - items.len(), &mut staged_bytes, &op.cancel,
                     ).await?;
                     groups.append(&mut source_groups);
                     items.append(&mut candidates);
@@ -1830,15 +2185,12 @@ impl PluginManager {
                 if op.cancel.is_cancelled() {
                     return Err(PluginError::cancelled());
                 }
-                let origin = &candidate.origin;
-                let address = origin.manifest.as_deref().unwrap_or(&origin.location);
-                let matches = if let Some(plugin) = installed.get(&candidate.info.id) {
+                let matches = if let Some(plugin) = installed
+                    .get(&candidate.info.id)
+                    .or_else(|| candidate.replaces_id.as_ref().and_then(|old| installed.get(old)))
+                {
                     let plugin = plugin.lock().await;
-                    match &plugin.entry.origin {
-                        Some(saved) => transfer_kind(saved) == transfer_kind(origin)
-                            && saved.manifest.as_deref().unwrap_or(&saved.location) == address,
-                        None => plugin.entry.source.as_deref() == Some(address),
-                    }
+                    matches_installed_origin(&plugin.entry, &candidate.origin)
                 } else {
                     false
                 };
@@ -1848,9 +2200,78 @@ impl PluginManager {
         if op.cancel.is_cancelled() {
             return Err(PluginError::cancelled());
         }
+        self.populate_installed_context(&mut items).await;
         Ok(self
             .distribution
             .stage(name, description, items, false, subscriptions, groups))
+    }
+
+    pub(super) fn installed_summary_from_guard(
+        &self,
+        p: &Installed,
+        origin: &PluginOrigin,
+        candidate_code: Option<&str>,
+    ) -> InstalledSummary {
+        let info = self.info(p);
+        let can_restore = self.root.join(&info.meta.id).join("plugin.previous.json").exists();
+        let origin_location = p
+            .entry
+            .origin
+            .as_ref()
+            .map(|o| origin_address(o).to_owned())
+            .or_else(|| p.entry.source.clone());
+        InstalledSummary {
+            version: info.meta.version,
+            status: info.status,
+            enabled: info.enabled,
+            source_invalid: info.source_invalid,
+            source_check: info.source_check,
+            origin_location,
+            same_origin: same_provenance(&p.entry, origin),
+            has_site_override: info.site_override.is_some(),
+            has_detected_site_change: info.detected_site_change.is_some(),
+            image_rule_count: info.image_rules.len(),
+            has_image_failure: info.image_diagnostics.as_ref().is_some_and(|d| d.recent_failure),
+            can_restore,
+            same_code: candidate_code.map(|code| crate::disk_cache::digest(code) == p.code_digest),
+        }
+    }
+
+    pub(super) async fn populate_installed_context(&self, candidates: &mut [Candidate]) {
+        let installed = self.plugins.read().await.clone();
+        for candidate in candidates.iter_mut() {
+            if candidate.info.error.is_some() || candidate.info.id.is_empty() {
+                continue;
+            }
+            let Some(plugin) = installed
+                .get(&candidate.info.id)
+                .or_else(|| candidate.replaces_id.as_ref().and_then(|old| installed.get(old)))
+            else {
+                candidate.info.version_relation = Some(VersionRelation::New);
+                candidate.info.installed_summary = None;
+                continue;
+            };
+            let p = plugin.lock().await;
+            let installed_ver = p.entry.meta.version.clone();
+            if candidate.info.installed_version.is_none() {
+                candidate.info.installed_version = Some(installed_ver.clone());
+            }
+            if let (Ok(next), Ok(cur)) = (
+                model::version(&candidate.info.version),
+                model::version(&installed_ver),
+            ) {
+                candidate.info.version_relation = Some(match next.cmp(&cur) {
+                    std::cmp::Ordering::Less => VersionRelation::Downgrade,
+                    std::cmp::Ordering::Greater => VersionRelation::Upgrade,
+                    std::cmp::Ordering::Equal => VersionRelation::Same,
+                });
+            }
+            candidate.info.installed_summary = Some(self.installed_summary_from_guard(
+                &p,
+                &candidate.origin,
+                candidate.code.as_deref(),
+            ));
+        }
     }
     pub async fn subscription_save(
         &self,
@@ -1910,6 +2331,53 @@ impl PluginManager {
         install_only: bool,
         request_id: &str,
     ) -> Result<ImportReport> {
+        self.apply_import_with_options(
+            token,
+            selected,
+            allow_downgrade,
+            HashSet::new(),
+            install_only,
+            false,
+            8,
+            request_id,
+        )
+        .await
+    }
+
+    pub async fn apply_import_with_concurrency(
+        &self,
+        token: &str,
+        selected: Vec<String>,
+        allow_downgrade: bool,
+        install_only: bool,
+        concurrency: usize,
+        request_id: &str,
+    ) -> Result<ImportReport> {
+        self.apply_import_with_options(
+            token,
+            selected,
+            allow_downgrade,
+            HashSet::new(),
+            install_only,
+            false,
+            concurrency,
+            request_id,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn apply_import_with_options(
+        &self,
+        token: &str,
+        selected: Vec<String>,
+        allow_downgrade: bool,
+        allow_downgrade_keys: HashSet<String>,
+        install_only: bool,
+        preserve_unselected: bool,
+        concurrency: usize,
+        request_id: &str,
+    ) -> Result<ImportReport> {
         let op = self.distribution.begin(request_id)?;
         let pending = {
             let mut staged = self.distribution.pending.lock().unwrap();
@@ -1926,94 +2394,242 @@ impl PluginManager {
             }
             if pending.items.iter().any(|candidate| candidate.info.group_id.is_some()) {
                 let mut ids = HashSet::new();
-                if pending.items.iter().filter(|candidate| {
-                    !candidate.info.id.is_empty() && selected.contains(&candidate.info.key)
-                }).any(|candidate| !ids.insert(&candidate.info.id)) {
-                    return Err(PluginError::invalid("同一个插件 ID 只能选择一个来源"));
+                let mut replaced = HashSet::new();
+                for candidate in pending.items.iter().filter(|candidate| selected.contains(&candidate.info.key)) {
+                    if !candidate.info.id.is_empty() && !ids.insert(&candidate.info.id) {
+                        return Err(PluginError::invalid("同一个插件 ID 只能选择一个来源"));
+                    }
+                    if let Some(old_id) = &candidate.replaces_id {
+                        if !replaced.insert(old_id) {
+                            return Err(PluginError::invalid("同一个已安装来源只能选择一个替代条目"));
+                        }
+                    }
                 }
             }
             staged.remove(token).unwrap()
         };
         let updates_only = pending.updates_only;
-        let candidates = pending
-            .items
-            .into_iter()
-            .filter(|c| selected.contains(&c.info.key))
-            .collect::<Vec<_>>();
-        let mut items = Vec::with_capacity(candidates.len());
-        let mut failed_candidates = Vec::new();
-        let mut progress = ImportProgress {
-            total: candidates.len(),
+        let selected_set: HashSet<&str> = selected.iter().map(String::as_str).collect();
+        let mut candidates = Vec::new();
+        let mut remaining_unselected = Vec::new();
+        for c in pending.items {
+            if selected_set.contains(c.info.key.as_str()) {
+                candidates.push(c);
+            } else if preserve_unselected {
+                remaining_unselected.push(c);
+            }
+        }
+        let total = candidates.len();
+        let concurrency = concurrency.clamp(1, 32);
+        let progress = Mutex::new(ImportProgress {
+            total,
             completed: 0,
             failed: 0,
             current_name: String::new(),
-        };
-        for candidate in candidates {
-            progress.current_name.clone_from(&candidate.info.name);
-            op.report_import(&progress);
-            let result = async {
-                if op.cancel.is_cancelled() {
-                    return Err(PluginError::cancelled());
+        });
+        op.report_import(&progress.lock().unwrap());
+        let mut slots: Vec<
+            Option<(
+                Candidate,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Result<(PluginInfo, Option<String>)>,
+            )>,
+        > = (0..total).map(|_| None).collect();
+        let mut stream = stream::iter(candidates.into_iter().enumerate())
+            .map(|(index, candidate)| {
+                let op = &op;
+                let progress = &progress;
+                let allow_downgrade_keys = &allow_downgrade_keys;
+                async move {
+                    if !op.cancel.is_cancelled() {
+                        let mut guard = progress.lock().unwrap();
+                        guard.current_name.clone_from(&candidate.info.name);
+                        op.report_import(&guard);
+                    }
+                    let mut downloaded_code: Option<String> = None;
+                    let mut existing_version: Option<String> = None;
+                    let mut resolved_version: Option<String> = None;
+                    let result = async {
+                        if op.cancel.is_cancelled() {
+                            return Err(PluginError::cancelled());
+                        }
+                        if let Some(e) = &candidate.info.error {
+                            return Err(e.clone());
+                        }
+                        let code = self.candidate_code(&candidate, &op.cancel).await?;
+                        let meta = Self::inspect_document(&code).await?;
+                        if candidate
+                            .expected
+                            .as_ref()
+                            .is_some_and(|(id, version)| id != &meta.id || version != &meta.version)
+                        {
+                            return Err(PluginError::invalid(if candidate.origin.kind == miru::KIND {
+                                "Miru 扩展的包名或版本与索引不一致"
+                            } else {
+                                "文件的 id 或 version 与列表不一致"
+                            }));
+                        }
+                        if op.cancel.is_cancelled() {
+                            return Err(PluginError::cancelled());
+                        }
+                        resolved_version = Some(meta.version.clone());
+                        if candidate.code.is_none() {
+                            downloaded_code = Some(code.clone());
+                        }
+                        existing_version = {
+                            let plugins = self.plugins.read().await;
+                            match plugins
+                                .get(&meta.id)
+                                .or_else(|| {
+                                    candidate
+                                        .replaces_id
+                                        .as_ref()
+                                        .and_then(|old_id| plugins.get(old_id))
+                                })
+                                .cloned()
+                            {
+                                Some(p) => Some(p.lock().await.entry.meta.version.clone()),
+                                None => None,
+                            }
+                        };
+                        let item_allow_downgrade = !updates_only
+                            && (allow_downgrade || allow_downgrade_keys.contains(&candidate.info.key));
+                        let origin = (candidate.origin.kind != "paste").then_some(&candidate.origin);
+                        self.install_staged_for_batch(
+                            code,
+                            meta,
+                            origin.map(|origin| origin.manifest.as_ref().unwrap_or(&origin.location).clone()),
+                            origin.cloned(),
+                            item_allow_downgrade,
+                            if updates_only {
+                                None
+                            } else {
+                                Some(!install_only)
+                            },
+                            candidate.revision.as_deref(),
+                            candidate.replaces_id.as_deref(),
+                            &op.cancel,
+                        )
+                        .await
+                    }
+                    .await;
+                    let cancelled = result.as_ref().is_err_and(|error| error.code == "CANCELLED");
+                    if !cancelled {
+                        let mut guard = progress.lock().unwrap();
+                        guard.completed += 1;
+                        let is_err = match &result {
+                            Err(_) => true,
+                            Ok((plugin, _)) => plugin.error.is_some(),
+                        };
+                        if is_err {
+                            guard.failed += 1;
+                        }
+                        op.report_import(&guard);
+                    }
+                    (index, candidate, downloaded_code, existing_version, resolved_version, result)
                 }
-                if let Some(e) = &candidate.info.error {
-                    return Err(e.clone());
+            })
+            .buffer_unordered(concurrency);
+        while let Some((index, candidate, downloaded_code, existing_version, resolved_version, result)) =
+            stream.next().await
+        {
+            slots[index] = Some((
+                candidate,
+                downloaded_code,
+                existing_version,
+                resolved_version,
+                result,
+            ));
+        }
+        let mut items = Vec::with_capacity(total);
+        let mut failed_candidates = Vec::new();
+        let mut downgrade_candidates = Vec::new();
+        let mut downgrade_bytes = 0usize;
+        let mut any_installed = false;
+        for slot in slots.into_iter().flatten() {
+            let (mut candidate, downloaded_code, existing_version, resolved_version, result) = slot;
+            let (plugin, replaced_id, error) = match result {
+                Ok((p, replaced)) => {
+                    any_installed = true;
+                    (Some(p), replaced, None)
                 }
-                let code = self.candidate_code(&candidate, &op.cancel).await?;
-                let meta = Self::inspect_document(&code).await?;
-                if candidate
-                    .expected
-                    .as_ref()
-                    .is_some_and(|(id, version)| id != &meta.id || version != &meta.version)
-                {
-                    return Err(PluginError::invalid(if candidate.origin.kind == miru::KIND {
-                        "Miru 扩展的包名或版本与索引不一致"
-                    } else {
-                        "文件的 id 或 version 与列表不一致"
-                    }));
-                }
-                if op.cancel.is_cancelled() {
-                    return Err(PluginError::cancelled());
-                }
-                let origin = (candidate.origin.kind != "paste").then_some(&candidate.origin);
-                self.install_code(
-                    code,
-                    origin.map(|origin| origin.manifest.as_ref().unwrap_or(&origin.location).clone()),
-                    origin.cloned(),
-                    !updates_only && allow_downgrade,
-                    if updates_only {
-                        None
-                    } else {
-                        Some(!install_only)
-                    },
-                    candidate.revision.as_deref(),
-                    false,
-                    Some(&op.cancel),
-                )
-                .await
-            }
-            .await;
-            let (plugin, error) = match result {
-                Ok(p) => (Some(p), None),
-                Err(e) => (None, Some(e)),
+                Err(e) => (None, None, Some(e)),
             };
             let cancelled = error.as_ref().is_some_and(|error| error.code == "CANCELLED");
-            if !cancelled {
-                progress.completed += 1;
-                if error.is_some() || plugin.as_ref().is_some_and(|plugin| plugin.error.is_some()) {
-                    progress.failed += 1;
-                }
-            }
-            let can_retry = !cancelled && error.is_some() && candidate.info.error.is_none();
+            let downgrade_blocked = error.as_ref().is_some_and(|error| {
+                error
+                    .details
+                    .as_ref()
+                    .and_then(|d| d["reason"].as_str())
+                    == Some("downgrade")
+            });
+            let can_retry = !cancelled
+                && !downgrade_blocked
+                && error.is_some()
+                && candidate.info.error.is_none();
+            let outcome_version = plugin
+                .as_ref()
+                .map(|p| p.meta.version.clone())
+                .or_else(|| {
+                    error
+                        .as_ref()
+                        .and_then(|e| e.details.as_ref())
+                        .and_then(|d| d["candidateVersion"].as_str())
+                        .map(str::to_owned)
+                })
+                .or(resolved_version)
+                .or_else(|| (!candidate.info.version.is_empty()).then(|| candidate.info.version.clone()));
+            let previous_version = error
+                .as_ref()
+                .and_then(|e| e.details.as_ref())
+                .and_then(|d| d["installedVersion"].as_str())
+                .map(str::to_owned)
+                .or(existing_version);
             items.push(ImportOutcome {
                 key: candidate.info.key.clone(),
                 id: candidate.info.id.clone(),
                 name: candidate.info.name.clone(),
                 plugin,
                 error,
+                version: outcome_version,
+                previous_version,
+                downgrade_blocked,
+                replaced_id,
             });
-            if can_retry {
+            if downgrade_blocked && !updates_only {
+                if candidate.code.is_none() {
+                    if let Some(code) = downloaded_code {
+                        if downgrade_bytes + code.len() <= 32 * JS_LIMIT {
+                            downgrade_bytes += code.len();
+                            candidate.code = Some(code);
+                        }
+                    }
+                } else if let Some(code) = &candidate.code {
+                    downgrade_bytes += code.len();
+                }
+                downgrade_candidates.push(candidate);
+            } else if can_retry {
                 failed_candidates.push(candidate);
             }
+        }
+        if any_installed {
+            let _mutation = self.mutation.lock().await;
+            self.save().await?;
+        }
+        if !remaining_unselected.is_empty() {
+            for candidate in remaining_unselected {
+                if !downgrade_candidates
+                    .iter()
+                    .any(|c| c.info.key == candidate.info.key)
+                {
+                    downgrade_candidates.push(candidate);
+                }
+            }
+        }
+        if !downgrade_candidates.is_empty() {
+            self.populate_installed_context(&mut downgrade_candidates).await;
         }
         let retry = (!failed_candidates.is_empty()).then(|| {
             let selected = failed_candidates.iter().map(|c| c.info.key.clone()).collect();
@@ -2025,33 +2641,73 @@ impl PluginManager {
                 install_only,
             }
         });
-        Ok(ImportReport { items, retry })
+        let downgrade = (!downgrade_candidates.is_empty()).then(|| {
+            let keys = downgrade_candidates.iter().map(|c| c.info.key.clone()).collect();
+            let token = self.distribution.stage_pending(downgrade_candidates, false, vec![]);
+            ImportDowngradePending {
+                token,
+                keys,
+                install_only,
+            }
+        });
+        Ok(ImportReport {
+            items,
+            retry,
+            downgrade,
+        })
     }
     fn update_origin(entry: &IndexEntry) -> Option<PluginOrigin> {
-        if let Some(url) = &entry.meta.update_url {
-            Some(PluginOrigin {
-                kind: "url".into(),
-                location: url.clone(),
-                manifest: None,
-                manifest_name: None,
-            })
-        } else {
-            entry
-                .origin
-                .clone()
-                .filter(|o| remote(o.manifest.as_ref().unwrap_or(&o.location)))
-                .or_else(|| {
-                    entry
-                        .source
-                        .as_ref()
-                        .filter(|s| remote(s))
-                        .map(|url| PluginOrigin {
-                            kind: "url".into(),
-                            location: url.clone(),
-                            manifest: None,
-                            manifest_name: None,
-                        })
+        let collection_managed = entry
+            .origin
+            .as_ref()
+            .is_some_and(|origin| origin.collection.is_some());
+        if !collection_managed {
+            if let Some(url) = &entry.meta.update_url {
+                return Some(PluginOrigin {
+                    kind: "url".into(),
+                    location: url.clone(),
+                    manifest: None,
+                    manifest_name: None,
+                    collection: None,
+                    collection_name: None,
+                });
+            }
+        }
+        entry
+            .origin
+            .clone()
+            .filter(|o| remote(o.manifest.as_ref().unwrap_or(&o.location)))
+            .or_else(|| {
+                entry.meta.update_url.as_ref().map(|url| PluginOrigin {
+                    kind: "url".into(),
+                    location: url.clone(),
+                    manifest: None,
+                    manifest_name: None,
+                    collection: None,
+                    collection_name: None,
                 })
+            })
+            .or_else(|| {
+                entry
+                    .source
+                    .as_ref()
+                    .filter(|s| remote(s))
+                    .map(|url| PluginOrigin {
+                        kind: "url".into(),
+                        location: url.clone(),
+                        manifest: None,
+                        manifest_name: None,
+                        collection: None,
+                        collection_name: None,
+                    })
+            })
+    }
+    fn preserve_collection(candidate: &mut Candidate, entry: &IndexEntry) {
+        if let Some(origin) = &entry.origin {
+            if candidate.origin.collection.is_none() {
+                candidate.origin.collection.clone_from(&origin.collection);
+                candidate.origin.collection_name.clone_from(&origin.collection_name);
+            }
         }
     }
     async fn update_candidate(
@@ -2096,6 +2752,7 @@ impl PluginManager {
                 return Ok(None);
             }
             candidate.revision = Some(revision);
+            Self::preserve_collection(&mut candidate, &entry);
             return Ok(Some(candidate));
         }
         if origin.kind == kazumi::KIND {
@@ -2128,6 +2785,7 @@ impl PluginManager {
             }
             candidate.code = Some(self.candidate_code(&candidate, cancel).await?);
             candidate.revision = Some(revision);
+            Self::preserve_collection(&mut candidate, &entry);
             return Ok(Some(candidate));
         }
         if origin.kind == m3u::KIND {
@@ -2140,6 +2798,7 @@ impl PluginManager {
                 return Ok(None);
             }
             candidate.revision = Some(revision);
+            Self::preserve_collection(&mut candidate, &entry);
             return Ok(Some(candidate));
         }
         let mut next_origin = origin.clone();
@@ -2193,7 +2852,7 @@ impl PluginManager {
             return Ok(None);
         }
         // updateUrl selects bytes; it does not replace the original installation provenance.
-        Ok(Some(Candidate {
+        let mut candidate = Candidate {
             info: ImportItem {
                 key: uuid::Uuid::new_v4().to_string(),
                 id: id.into(),
@@ -2201,21 +2860,27 @@ impl PluginManager {
                 description: meta.description,
                 version: meta.version.clone(),
                 source: next_origin.location.clone(),
-                installed_version: Some(entry.meta.version),
+                installed_version: Some(entry.meta.version.clone()),
                 error: None,
                 kind: (next_origin.kind == miru::KIND).then_some(ImportKind::Miru),
                 group_id: None,
                 matches_installed_origin: None,
+                version_relation: Some(VersionRelation::Upgrade),
+                installed_summary: None,
+                replaces_id: None,
             },
-            origin: if entry.meta.update_url.is_some() {
-                entry.origin.unwrap_or(next_origin)
+            origin: if entry.meta.update_url.is_some() && entry.origin.as_ref().is_none_or(|o| o.collection.is_none()) {
+                entry.origin.clone().unwrap_or(next_origin)
             } else {
                 next_origin
             },
             expected: Some((id.into(), meta.version)),
             code: Some(code),
             revision: Some(revision),
-        }))
+            replaces_id: None,
+        };
+        Self::preserve_collection(&mut candidate, &entry);
+        Ok(Some(candidate))
     }
     pub async fn check_updates(&self, ids: Vec<String>, request_id: &str) -> Result<UpdateCheck> {
         let _work = self
@@ -2223,8 +2888,9 @@ impl PluginManager {
             .work
             .try_lock()
             .map_err(|_| PluginError::new("RATE_LIMITED", "已有插件更新检查或安装正在运行"))?;
-        let (items, statuses) = self.collect_updates(ids, request_id, false).await?;
+        let (mut items, statuses) = self.collect_updates(ids, request_id, false).await?;
         self.capture_updates(&items).await?;
+        self.populate_installed_context(&mut items).await;
         Ok(UpdateCheck {
             preview: self.distribution.stage(
                 "插件更新".into(),
@@ -2392,6 +3058,8 @@ mod tests {
             };
             let (groups, _) = manager
                 .collection_candidates(
+                    final_location,
+                    "Example",
                     &document,
                     collection::parse_collection(manifest.clone(), 0).unwrap(),
                     10,

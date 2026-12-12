@@ -167,4 +167,28 @@ impl Playlist {
         let channels = serde_json::to_string(&self.channels).unwrap();
         format!("export const meta = {meta};\nconst channels = {channels};\n{}", include_str!("m3u_content.js"))
     }
+
+    pub(crate) fn channel_identities(&self) -> Vec<(String, String)> {
+        self.channels
+            .iter()
+            .map(|c| (c.id.clone(), c.url.clone()))
+            .collect()
+    }
+}
+
+pub(crate) fn channels_from_code(code: &str) -> Option<Vec<(String, String)>> {
+    let line = code.lines().nth(1)?;
+    let raw = line.strip_prefix("const channels = ")?.strip_suffix(';')?;
+    let items: Vec<serde_json::Value> = serde_json::from_str(raw).ok()?;
+    Some(
+        items
+            .into_iter()
+            .filter_map(|item| {
+                Some((
+                    item["id"].as_str()?.to_owned(),
+                    item["url"].as_str()?.to_owned(),
+                ))
+            })
+            .collect(),
+    )
 }

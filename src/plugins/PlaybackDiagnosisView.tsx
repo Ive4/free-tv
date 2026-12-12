@@ -46,7 +46,7 @@ export function PlaybackDiagnosisView({ diagnosis, requestId, session }: {
         <strong>{stages[step.stage]} · {statuses[step.status]}</strong>
         {step.status !== "notRun" && <span>{step.message}</span>}
       </li>)}
-    </ul><Button size="sm" loading={saving} onClick={() => void save()}>导出诊断</Button>
+    </ul><Button size="sm" loading={saving} onClick={() => void save()}>导出</Button>
     {feedback && <p role="status">{feedback}</p>}</> : lookup === undefined ? <InlineLoading>正在读取诊断…</InlineLoading> : <p role="status">暂无本次诊断记录</p>)}
   </div>;
 }

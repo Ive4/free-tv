@@ -122,6 +122,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   assert.equal(await page.getByRole("button", { name: /^手机遥控/ }).count(), 0);
   await nav.getByRole("button", { name: "设置", exact: true }).click();
   await page.locator(".cinema-settings").waitFor();
+  assert.equal(await page.getByRole("button", { name: /^智能服务/ }).count(), 0);
   const remote = page.getByRole("button", { name: /^手机遥控/ });
   await remote.getByText("已关闭", { exact: true }).waitFor();
   assert(await remote.evaluate(button => !!button.closest("[data-tv-local]")));
@@ -246,7 +247,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   }), ["none", "brightness(1.1)"]);
   await press("Enter");
   await page.getByRole("button", { name: "打开缓存设置", exact: true }).click();
-  await page.getByRole("button", { name: "刷新占用", exact: true }).waitFor();
+  await page.getByRole("button", { name: "刷新", exact: true }).waitFor();
   await page.getByLabel("图片缓存上限").fill("257");
   await page.getByLabel("视频数据缓存上限").fill("513");
   await auditTvButtons(page, report, "缓存设置", page.getByRole("dialog", { name: "缓存设置", exact: true }));
@@ -259,7 +260,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
     await proxy.getByRole("button", { name: "添加订阅", exact: true }).click();
     assert.equal(await proxy.getByLabel("订阅地址").getAttribute("type"), "password");
     assert.equal(await proxy.locator("[data-tv-fill-private]").count(), 1);
-    assert.equal(await proxy.getByRole("button", { name: "保存代理", exact: true }).isDisabled(), true);
+    assert.equal(await proxy.getByRole("button", { name: "保存", exact: true }).isDisabled(), true);
     report.passed.push("TV proxy settings expose automatic routing and keep the subscription field private");
   }
   await proxy.getByRole("button", { name: "自定义", exact: true }).click();
@@ -276,7 +277,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await stacked.getByRole("button", { name: /查看 本地虚构影院 的设置与日志/ }).click();
   await stacked.getByRole("combobox", { name: "站点线路", exact: true }).waitFor();
   await auditTvButtons(page, report, "插件中心 · 插件详情");
-  await stacked.getByRole("button", { name: "导入与列表订阅", exact: true }).click();
+  await stacked.getByRole("button", { name: "导入与订阅", exact: true }).click();
   await auditTvButtons(page, report, "插件中心 · 导入与订阅");
   await press("Escape");
   await press("Escape");
@@ -284,6 +285,24 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   const categoryCard = page.getByRole("button", { name: /分类中的虚构短剧/ });
   await categoryCard.waitFor();
   await auditTvButtons(page, report, "分类");
+  const tvFilterMenuBtn = page.getByRole("button", { name: /^筛选菜单/ });
+  await tvFilterMenuBtn.waitFor();
+  await tvFilterMenuBtn.click();
+  const tvFilterDialog = page.getByRole("dialog", { name: "筛选", exact: true });
+  await tvFilterDialog.waitFor();
+  await auditTvButtons(page, report, "分类 · 筛选菜单", tvFilterDialog);
+  await tvFilterDialog.getByRole("button", { name: "2026", exact: true }).click();
+  await page.getByRole("button", { name: /筛选后的虚构短剧/ }).waitFor();
+  await press("Escape");
+  await tvFilterDialog.waitFor({ state: "hidden" });
+  await focused(tvFilterMenuBtn);
+  await page.getByRole("button", { name: "年份：2026", exact: true }).waitFor();
+  await press("ContextMenu");
+  await tvFilterDialog.waitFor();
+  await tvFilterDialog.getByRole("button", { name: "不限", exact: true }).first().click();
+  await page.getByRole("button", { name: /分类中的虚构短剧/ }).waitFor();
+  await press("Escape");
+  await tvFilterDialog.waitFor({ state: "hidden" });
   await page.locator(".category-source-current").click();
   const overview = page.getByRole("dialog", { name: "全部片源", exact: true });
   await auditTvButtons(page, report, "分类 · 全部片源", overview);
@@ -542,7 +561,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   const manageWork = page.locator(".hpp-local-entry summary");
   await manageWork.focus();
   await press("Enter");
-  await page.getByRole("button", { name: "取消本地收藏", exact: true }).waitFor();
+  await page.getByRole("button", { name: "取消收藏", exact: true }).waitFor();
   await auditTvButtons(page, report, "我的 · 收藏管理");
   await manageWork.focus();
   await press("Enter");
@@ -587,7 +606,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
   await article.waitFor();
   await auditTvButtons(page, report, "图文列表");
   await article.click();
-  const articlePlay = stacked.getByRole("button", { name: "播放文内视频", exact: true });
+  const articlePlay = stacked.getByRole("button", { name: "播放视频", exact: true });
   await articlePlay.waitFor();
   await auditTvButtons(page, report, "图文详情");
   await articlePlay.click();
@@ -649,11 +668,11 @@ export async function testPhoneRemote({ browser, connectPage, dispatch, ui, root
   }, { html: remoteHtml, css: remoteCss });
   await phoneNav.getByRole("button", { name: "我的", exact: true }).click();
   const libraryTabs = phone.getByRole("navigation", { name: "片库分栏" });
-  assert.deepEqual(await libraryTabs.getByRole("button").allTextContents(), ["收藏", "历史", "离线下载", "电视"]);
+  assert.deepEqual(await libraryTabs.getByRole("button").allTextContents(), ["收藏", "历史", "下载", "电视"]);
   const tvTab = libraryTabs.getByRole("button", { name: "电视", exact: true });
   await tvTab.click();
   const tvs = phone.getByRole("region", { name: "我的电视", exact: true });
-  await tvs.getByRole("button", { name: "扫描电视二维码" }).waitFor();
+  await tvs.getByRole("button", { name: "扫码配对" }).waitFor();
   assert.equal(await tvTab.getAttribute("aria-pressed"), "true");
   assert.equal(await phoneNav.getByRole("button", { name: "我的", exact: true }).getAttribute("aria-current"), "page");
   assert.equal(await phone.getByRole("heading", { name: "我的", exact: true }).count(), 0);
@@ -670,19 +689,20 @@ export async function testPhoneRemote({ browser, connectPage, dispatch, ui, root
   await takeoverPrompt.getByRole("button", { name: "断开并连接" }).click();
   const connected = phone.getByRole("region", { name: "电视遥控", exact: true });
   await connected.getByRole("group", { name: "手动遥控" }).waitFor();
+  assert.equal(await phone.getByRole("button", { name: "智能服务", exact: true }).count(), 0);
   await connected.getByRole("button", { name: "语音设置", exact: true }).waitFor();
   assert.equal(await connected.getByRole("button", { name: "语音", exact: true }).count(), 0);
   await connected.getByText("导入手机插件", { exact: true }).click({ timeout: 5000 });
-  const sendPlugins = connected.getByRole("button", { name: "发送所选插件", exact: true });
+  const sendPlugins = connected.getByRole("button", { name: "发送插件", exact: true });
   assert(await sendPlugins.isDisabled());
   await connected.getByRole("checkbox", { name: /虚构示例/ }).check();
   await sendPlugins.click();
   await connected.getByText("插件已发送，请在电视上确认导入。", { exact: true }).waitFor();
   assert.deepEqual(await phone.evaluate(() => window.testPhoneTransfer.ids), ["example.hello"]);
   assert.equal(await connected.getByText("批量添加插件", { exact: true }).isVisible(), false);
-  await phone.getByRole("button", { name: "智能服务", exact: true }).click();
+  await connected.getByRole("button", { name: "语音设置", exact: true }).click();
   await phone.getByRole("heading", { name: "智能服务", exact: true }).waitFor();
-  await phone.getByRole("button", { name: "下载语音模型", exact: true }).waitFor();
+  await phone.getByRole("button", { name: "下载模型", exact: true }).waitFor();
   assert.equal(await connected.isVisible(), false);
   await phone.getByRole("button", { name: "返回", exact: true }).click();
   await connected.getByRole("heading", { name: "客厅电视", exact: true }).waitFor();
@@ -690,13 +710,23 @@ export async function testPhoneRemote({ browser, connectPage, dispatch, ui, root
   await connected.getByText("给电视填字", { exact: true }).click();
   await connected.getByText("电视正在等待输入「密码」。", { exact: true }).waitFor();
   await connected.getByRole("textbox", { name: "文字", exact: true }).fill("fixture-secret");
-  await connected.getByRole("button", { name: "发送到电视", exact: true }).click();
+  await connected.getByRole("button", { name: "发送", exact: true }).click();
   await connected.getByText("已填入密码。", { exact: true }).waitFor();
   await connected.locator(".hg-my-tvs-section-heading button").click();
   await tvs.getByRole("button", { name: "连接", exact: true }).click();
   await connected.getByText("给电视填字", { exact: true }).click();
   assert.equal(await connected.getByRole("textbox", { name: "文字", exact: true }).inputValue(), "");
-  report.passed.push("The mobile TV tab embeds device management and preserves the remote when returning from Smart Services");
+  await phoneNav.getByRole("button", { name: "设置", exact: true }).click();
+  await phone.locator(".cinema-settings").waitFor();
+  const smartEntry = phone.getByRole("button", { name: /^智能服务/ });
+  await smartEntry.getByText("已关闭", { exact: true }).waitFor();
+  await smartEntry.click();
+  await phone.getByRole("heading", { name: "智能服务", exact: true }).waitFor();
+  await phone.getByRole("button", { name: "下载模型", exact: true }).waitFor();
+  await phone.getByRole("button", { name: "返回", exact: true }).click();
+  await phone.locator(".cinema-settings").waitFor();
+  assert.equal(await phoneNav.getByRole("button", { name: "设置", exact: true }).getAttribute("aria-current"), "page");
+  report.passed.push("Smart Services is placed in Settings while preserving TV remote navigation");
 
   await phone.route(`${ui}remote-test`, route => route.fulfill({ contentType: "text/html", body: remoteHtml }));
   await phone.route(`${ui}remote.css`, route => route.fulfill({ contentType: "text/css", body: remoteCss }));
@@ -713,9 +743,9 @@ export async function testPhoneRemote({ browser, connectPage, dispatch, ui, root
     return route.fulfill({ json: { message: phoneAction.kind === "search" ? "电视已开始搜索" : "已填入电视" } });
   });
   await phone.goto(`${ui}remote-test#browser-fixture`);
-  await phone.getByRole("button", { name: "连接电视", exact: true }).click();
+  await phone.getByRole("button", { name: "连接", exact: true }).click();
   await takeoverPrompt.getByRole("button", { name: "取消" }).click({ timeout: 4000 });
-  await phone.getByRole("button", { name: "连接电视", exact: true }).click();
+  await phone.getByRole("button", { name: "连接", exact: true }).click();
   await takeoverPrompt.getByRole("button", { name: "断开并连接" }).click();
   const navigation = phone.getByRole("group", { name: "手动遥控" });
   for (const name of ["上", "左", "确认", "右", "下", "返回"]) {
@@ -738,7 +768,7 @@ export async function testPhoneRemote({ browser, connectPage, dispatch, ui, root
   await phone.getByText("批量添加插件", { exact: true }).click({ timeout: 5000 });
   const batch = phone.getByRole("textbox", { name: "插件或列表地址" });
   const links = ["https://example.org/Public/A.js?name=%2F", "https://example.org/List"];
-  const sendLinks = phone.getByRole("button", { name: "发送地址到电视", exact: true });
+  const sendLinks = phone.getByRole("button", { name: "发送地址", exact: true });
   const addresses = ` ${links[0]}\n\n${links[1]}\n${links[0]}`;
   await batch.fill(addresses);
   assert(await sendLinks.isDisabled());
@@ -751,7 +781,7 @@ export async function testPhoneRemote({ browser, connectPage, dispatch, ui, root
   await phone.getByText("给电视填字", { exact: true }).click();
   const phrase = "火影忍者：疾风传";
   await text.fill(phrase);
-  const sendText = phone.getByRole("button", { name: "发送到电视", exact: true });
+  const sendText = phone.getByRole("button", { name: "发送", exact: true });
   assert.equal(await sendText.isDisabled(), true);
   await phone.getByRole("checkbox", { name: "此内容可公开分享" }).check();
   await sendText.click();
@@ -994,7 +1024,7 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     assert.equal(await nav.count(), 0);
     report.passed.push("Desktop phone remote enters Plugin Center cleanly without top navigation");
 
-    const importTab = desktop.getByRole("button", { name: "导入与列表订阅", exact: true });
+    const importTab = desktop.getByRole("button", { name: "导入与订阅", exact: true });
     await importTab.focus();
     assert.equal(await send({ kind: "confirm" }), "已确认电视焦点。");
     const sourceAddress = desktop.getByRole("textbox", { name: "来源地址" });
@@ -1015,7 +1045,7 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     assert.match(await send({ kind: "fill", field: pastedTarget.id, value: config, public: false }), /^已填入电视/);
     assert.equal(await pasted.inputValue(), config);
 
-    await desktop.getByRole("button", { name: /^已安装插件/ }).click();
+    await desktop.getByRole("button", { name: /^已安装/ }).click();
     await desktop.getByRole("button", { name: "WebDAV 同步" }).click();
     const password = desktop.getByLabel("坚果云第三方应用密码", { exact: true });
     const passwordTarget = await remoteTarget(password, "坚果云第三方应用密码");

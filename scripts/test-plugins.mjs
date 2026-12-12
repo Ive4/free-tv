@@ -17,6 +17,7 @@ import { testPluginExtraContent } from "./test-plugin-extra-content.mjs";
 import { testPluginFeed } from "./test-plugin-feed.mjs";
 import { testPluginSourceSwitch } from "./test-plugin-source-switch.mjs";
 import { testPluginBrowsing } from "./test-plugin-browsing.mjs";
+import { testTypeCategory } from "./test-type-category.mjs";
 import { testPluginAggregateSearch } from "./test-plugin-aggregate-search.mjs";
 import { testResolverPreferences } from "./test-plugin-resolver-preferences.mjs";
 import { testWatchExperience } from "./test-watch-experience.mjs";
@@ -218,7 +219,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
       await page.getByRole("dialog", { name:"作品详情" }).locator(".hpp-episodes button:not(:disabled)").first().click();
       await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.1);
       await playerPanel(page, "播放设置");
-      const save = page.getByRole("button", {name:"保存离线",exact:true});
+      const save = page.getByRole("button", {name:"离线下载",exact:true});
       await save.click();
       await page.getByRole("status").filter({hasText:"已加入离线下载"}).waitFor();
       await save.click();
@@ -226,12 +227,12 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
       assert.equal((await dispatch({action:"download.list",params:{}})).value.length, 1);
       await page.getByRole("button",{name:"返回",exact:true}).click();
       await navigation.getByRole("button",{name:"我的",exact:true}).click();
-      await page.getByRole("button",{name:"离线下载",exact:true}).click();
-      await page.getByRole("button",{name:"暂停下载",exact:true}).click();
-      await page.getByRole("button",{name:"继续下载",exact:true}).waitFor();
+      await page.getByRole("button",{name:"下载",exact:true}).click();
+      await page.getByRole("button",{name:"暂停",exact:true}).click();
+      await page.getByRole("button",{name:"继续",exact:true}).waitFor();
       unblockDownload();
-      await page.getByRole("button",{name:"继续下载",exact:true}).click();
-      const watch = page.getByRole("button",{name:"离线观看",exact:true});
+      await page.getByRole("button",{name:"继续",exact:true}).click();
+      const watch = page.getByRole("button",{name:"播放",exact:true});
       await watch.waitFor();
       const count = upstream.filter(request => request.url === "/download-clip.mp4").length;
       downloadOffline = true;
@@ -240,7 +241,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
       await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.2);
       assert.equal(upstream.filter(request => request.url === "/download-clip.mp4").length, count);
       page.once("dialog", dialog => void dialog.accept());
-      await page.getByRole("button",{name:"删除下载",exact:true}).click();
+      await page.getByRole("button",{name:"删除",exact:true}).click();
       await page.getByText("还没有离线下载。", {exact:true}).waitFor();
       report.passed.push("离线下载任务去重、暂停、继续、上游失效后实际解码和删除");
       downloadOffline = false;
@@ -258,7 +259,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
       await page.getByRole("status").filter({hasText:"已加入离线下载"}).waitFor();
       await page.getByRole("button",{name:"返回",exact:true}).click();
       await navigation.getByRole("button",{name:"我的",exact:true}).click();
-      await page.getByRole("button",{name:"离线下载",exact:true}).click();
+      await page.getByRole("button",{name:"下载",exact:true}).click();
       const segmented = [
         { path:"/m3u-hls/list.m3u8", format:"hls", title:"HLS 轨道离线样本" },
         { path:"/dash/fixture.mpd", format:"dash", title:"DASH 离线样本" },
@@ -270,11 +271,11 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
         const added = await dispatch({action:"download.add",params:{sessionId:input.value.sessionId,version:input.value.version,title:sample.title}});
         assert(added.ok, JSON.stringify(added));
         await dispatch({action:"media.release",params:{sessionId:input.value.sessionId}});
-        await page.getByRole("listitem").filter({hasText:sample.title}).getByRole("button",{name:"离线观看",exact:true}).waitFor();
+        await page.getByRole("listitem").filter({hasText:sample.title}).getByRole("button",{name:"播放",exact:true}).waitFor();
       }
       const beforeOffline = upstream.length;
       const hlsJob = (await dispatch({action:"download.list",params:{}})).value.find(job => job.format === "hls");
-      await page.getByRole("listitem").filter({hasText:segmented[0].title}).getByRole("button",{name:"离线观看",exact:true}).waitFor();
+      await page.getByRole("listitem").filter({hasText:segmented[0].title}).getByRole("button",{name:"播放",exact:true}).waitFor();
       downloadOffline = true;
       const archivedHls = await dispatch({action:"download.open",params:{id:hlsJob.id}});
       assert.equal(archivedHls.value.playback.subtitles[0].label, "所选字幕");
@@ -287,7 +288,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
       for (const sample of segmented) {
         const currentVideo = page.locator("video");
         const previousUrl = await currentVideo.count() ? await currentVideo.evaluate(video => video.currentSrc) : "";
-        await page.getByRole("listitem").filter({hasText:sample.title}).getByRole("button",{name:"离线观看",exact:true}).click();
+        await page.getByRole("listitem").filter({hasText:sample.title}).getByRole("button",{name:"播放",exact:true}).click();
         await page.waitForFunction(previous => {
           const video = document.querySelector("video");
           return video?.currentSrc && video.currentSrc !== previous && video.currentTime > 0.1;
@@ -491,18 +492,18 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     assert.deepEqual(await page.evaluate(() => window.__HPP_TEST_OPENED_URLS__), []);
     await streams.selectOption({label:"RTSP"});
     await page.evaluate(() => { window.__HPP_TEST_EXTERNAL_ERROR__ = true; });
-    await confirmation.getByRole("button",{name:"确认打开",exact:true}).click();
+    await confirmation.getByRole("button",{name:"打开",exact:true}).click();
     await confirmation.getByRole("status").getByText("没有可用的系统处理程序").waitFor();
-    await confirmation.getByRole("button",{name:"复制地址",exact:true}).waitFor();
+    await confirmation.getByRole("button",{name:"复制",exact:true}).waitFor();
     await page.evaluate(() => { window.__HPP_TEST_EXTERNAL_ERROR__ = false; });
-    await confirmation.getByRole("button",{name:"确认打开",exact:true}).evaluate(button => { button.click(); button.click(); });
+    await confirmation.getByRole("button",{name:"打开",exact:true}).evaluate(button => { button.click(); button.click(); });
     await confirmation.getByText("已交给系统打开。").waitFor();
     assert.deepEqual(await page.evaluate(() => window.__HPP_TEST_OPENED_URLS__), [rtsp, rtsp]);
     assert.deepEqual(errors, []);
     report.passed.push("普通视频优先，外部线路取消无调用，确认单次交接与失败后复制");
   } else if (process.argv.includes("--open-media")) {
     await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "设置", exact: true }).click();
-    await page.getByRole("button", { name: "打开媒体", exact: true }).click();
+    await page.getByRole("button", { name: "打开", exact: true }).click();
     const address = page.getByRole("textbox", { name: "媒体地址" });
     const play = page.getByRole("button", { name: "播放", exact: true }).first();
     await address.fill("file:///outside-selection.mp4");
@@ -560,7 +561,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     const bt = page.getByRole("button", { name: "播放 BT", exact: true });
     await bt.click();
     const files = page.getByRole("region", { name: "选择种子文件", exact: true });
-    await files.getByRole("button", { name: "取消选文件", exact: true }).click();
+    await files.getByRole("button", { name: "取消", exact: true }).click();
     await files.waitFor({ state: "detached" });
     assert.equal(upstream.filter(req => req.url.startsWith("/torrent-video/")).length, 0);
     await bt.click();
@@ -568,12 +569,12 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 1);
     assert(upstream.some(request => request.url.endsWith("/second.mp4")), JSON.stringify(upstream));
     await playerPanel(page, "播放设置");
-    await page.getByRole("button", {name:"保存离线",exact:true}).click();
+    await page.getByRole("button", {name:"离线下载",exact:true}).click();
     await page.getByRole("status").filter({hasText:"已加入离线下载"}).waitFor();
     await page.getByRole("button",{name:"返回",exact:true}).click();
     await page.getByRole("navigation",{name:"主导航"}).getByRole("button",{name:"我的",exact:true}).click();
-    await page.getByRole("button",{name:"离线下载",exact:true}).click();
-    await page.getByRole("button",{name:"离线观看",exact:true}).click();
+    await page.getByRole("button",{name:"下载",exact:true}).click();
+    await page.getByRole("button",{name:"播放",exact:true}).click();
     await page.getByRole("region",{name:"离线播放器"}).waitFor();
     await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.3);
     assert.deepEqual(errors, []);
@@ -592,7 +593,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     await page.getByRole("button", { name: "读取", exact: true }).click();
     const preview = page.getByRole("region", { name: "读取预览", exact: true });
     await preview.getByText("已识别为 M3U 直播列表", { exact: true }).waitFor();
-    await preview.getByRole("button", { name: "保存订阅 · M3U 直播列表", exact: true }).click();
+    await preview.getByRole("button", { name: "订阅 · M3U 直播列表", exact: true }).click();
     await page.getByRole("button", { name: "刷新订阅 · M3U 直播列表", exact: true }).waitFor();
     await preview.getByRole("button", { name: "导入所选（1）", exact: true }).click();
     await page.getByRole("region", { name: "插件导入结果" }).getByText("M3U 直播列表 · 已安装并启用", { exact: true }).waitFor();
@@ -615,7 +616,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
   } else if (process.argv.includes("--import-auto")) {
     await openPluginCenter(page);
     await importTab(page);
-    const read = page.getByRole("button", { name: "读取", exact: true });
+    const read = page.locator(".hpp-distribution-location").getByRole("button", { name: "读取", exact: true });
     const reading = page.getByRole("status").filter({ hasText: "正在读取插件…" });
     const preview = page.getByRole("region", { name: "读取预览", exact: true });
     const address = page.getByRole("textbox", { name: "来源地址", exact: true });
@@ -636,7 +637,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     await preview.getByText("已识别为 TVBox 源", { exact: true }).waitFor();
     await reading.waitFor({ state: "hidden" });
     assert.equal(distributionRequests.filter(request => request.path === tvboxPath).length, 1);
-    await preview.getByRole("button", { name: "保存订阅 · 测试配置" }).click();
+    await preview.getByRole("button", { name: "订阅 · 测试配置" }).click();
     const refreshed = page.getByRole("button", { name: "刷新订阅 · 测试配置" });
     await refreshed.waitFor();
     const state = await dispatch({ action: "updates.state", params: {} });
@@ -651,7 +652,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     const code = (await readFile(join(root, "tests/fixtures/plugin-local.js"), "utf8")).replaceAll("__FIXTURE_BASE__", base);
     await page.locator("summary").filter({ hasText: "粘贴内容" }).click();
     await page.getByRole("textbox", { name: "来源内容", exact: true }).fill(code);
-    await page.getByRole("button", { name: "读取内容", exact: true }).click();
+    await page.locator(".plugin-local-import details").getByRole("button", { name: "读取", exact: true }).click();
     await preview.getByText("已识别为 FreeTV 插件", { exact: true }).waitFor();
     assert.deepEqual((await dispatch({ action: "list", params: {} })).value, []);
     await preview.getByRole("checkbox", { name: "仅安装，暂不启用" }).check();
@@ -704,7 +705,7 @@ export default class extends Extension {
     assert.equal(await preview.getByRole("checkbox", { name: "选择 Miru 漫画夹具" }).isDisabled(), true);
     assert.equal(distributionRequests.filter(request => request.path === "/distribution/batch-tvbox").length, 1);
     assert.equal(distributionRequests.some(request => request.path.includes("/miru/repo/")), false);
-    await preview.getByRole("button", { name: "保存全部订阅（2）", exact: true }).click();
+    await preview.getByRole("button", { name: "全部订阅（2）", exact: true }).click();
     await page.getByRole("button", { name: "刷新订阅 · 批量夹具", exact: true }).waitFor();
     const saved = JSON.parse(await readFile(join(data, "updates.json"), "utf8"));
     assert.deepEqual(saved.subscriptions.map(({ location, kind }) => [location, kind]), [
@@ -719,7 +720,8 @@ export default class extends Extension {
     const importProgress = page.getByRole("region", { name: "导入进度", exact: true });
     await preview.getByRole("button", { name: "导入所选（3）", exact: true }).click();
     try {
-      await importProgress.getByText("已处理 1 / 3", { exact: true }).waitFor();
+      await importProgress.getByText(/已处理 [12] \/ 3/).waitFor();
+      await page.getByRole("button", { name: "返回", exact: true }).click();
       await rail.getByRole("button", { name: "搜索", exact: true }).click();
       await page.getByRole("textbox", { name: "搜索所有插件" }).fill("Miru");
       assert.equal(await importProgress.isVisible(), false);
@@ -730,9 +732,9 @@ export default class extends Extension {
     }
     await toast.getByRole("status").getByText("成功 2 项 · 失败 1 项", { exact: true }).waitFor();
     assert.equal(await page.getByRole("textbox", { name: "搜索所有插件" }).inputValue(), "Miru");
-    await toast.getByRole("button", { name: "查看并重试", exact: true }).click();
+    await toast.getByRole("button", { name: "去重试", exact: true }).click();
     const importResult = page.getByRole("region", { name: "插件导入结果", exact: true });
-    const retryImport = importResult.getByRole("button", { name: "重试失败项（1）", exact: true });
+    const retryImport = importResult.getByRole("button", { name: "重试（1）", exact: true });
     await retryImport.waitFor({ timeout: 5000 });
     await importResult.getByText(/Miru 缺失夹具 · .*HTTP 404/).waitFor();
     const beforeRetry = (await dispatch({ action: "list", params: {} })).value;
@@ -750,6 +752,7 @@ export default class extends Extension {
     try {
       await retryImport.click();
       await importProgress.getByText("已处理 0 / 1", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "返回", exact: true }).click();
       await rail.getByRole("button", { name: "搜索", exact: true }).click();
     } finally {
       delayedDownloads.delete(missingScript);
@@ -762,19 +765,19 @@ export default class extends Extension {
     for (const plugin of beforeRetry) {
       assert.equal(afterRetry.find(item => item.meta.id === plugin.meta.id).revision, plugin.revision);
     }
-    await toast.getByRole("button", { name: "查看结果", exact: true }).click();
+    await toast.getByRole("button", { name: "查看", exact: true }).click();
     await importResult.getByText("Miru 缺失夹具 · 已安装，未启用", { exact: true }).waitFor();
     assert.equal(await retryImport.count(), 0);
-    await importResult.getByRole("button", { name: "查看已安装", exact: true }).click();
+    await importResult.getByRole("button", { name: "已安装", exact: true }).click();
     await page.getByRole("button", { name: "查看 Miru 影视夹具 的设置与日志", exact: true }).waitFor();
     assert.equal(await installedFilter.inputValue(), "");
     report.passed.push("Batch import and failed-item retries survive navigation, preserve install-only mode and successful revisions, and update the cumulative result and installed list");
     const miruSwitch = page.getByRole("switch", { name: "启用 Miru 影视夹具", exact: true });
     await page.getByRole("switch", { name: "启用 Miru 影视夹具", exact: true, checked: false }).waitFor();
-    const disabledTrack = await miruSwitch.evaluate(node => getComputedStyle(node, "::before").backgroundColor);
+    const disabledTrack = await miruSwitch.evaluate(node => getComputedStyle(node).backgroundColor);
     await miruSwitch.click();
     await page.getByRole("switch", { name: "启用 Miru 影视夹具", exact: true, checked: true }).waitFor();
-    assert.notEqual(await miruSwitch.evaluate(node => getComputedStyle(node, "::before").backgroundColor), disabledTrack);
+    assert.notEqual(await miruSwitch.evaluate(node => getComputedStyle(node).backgroundColor), disabledTrack);
     report.passed.push("Enabled and disabled plugin switches have distinct tracks and preserve their checked states");
     await importTab(page);
     await importResult.getByText("Miru 影视夹具 · 已安装，未启用", { exact: true }).waitFor();
@@ -784,7 +787,7 @@ export default class extends Extension {
     delayedDownloads.set(miruScript, new Promise(resolve => { releaseDownload = resolve; }));
     try {
       await preview.getByRole("button", { name: "导入所选（1）", exact: true }).click();
-      await importProgress.getByRole("button", { name: "取消导入", exact: true }).click();
+      await importProgress.getByRole("button", { name: "取消", exact: true }).click();
       await toast.getByRole("status").getByText("成功 0 项 · 失败 0 项 · 已取消 1 项", { exact: true }).waitFor();
     } finally {
       delayedDownloads.delete(miruScript);
@@ -793,6 +796,7 @@ export default class extends Extension {
     assert.equal(await retryImport.count(), 0);
     assert.equal((await dispatch({ action: "list", params: {} })).value.length, 4);
     report.passed.push("An explicit cancellation stops the active import and reports the cancelled count without removing installed sources");
+    await page.getByRole("button", { name: "返回", exact: true }).click();
     await rail.getByRole("button", { name: "搜索", exact: true }).click();
     await page.getByRole("textbox", { name: "搜索所有插件" }).fill("Miru");
     await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click();
@@ -805,12 +809,87 @@ export default class extends Extension {
     await page.waitForFunction(() => document.querySelector(".mode-full video")?.currentTime > 0.2);
     assert(upstream.some(request => request.url === "/hls/segment.m4s"));
     report.passed.push("Miru index import, unsupported entry preview, search, MP4 decoding and HLS episode playback via the media proxy");
+  } else if (process.argv.includes("--downgrade-import")) {
+    await openPluginCenter(page);
+    await importTab(page, "自动识别");
+    const address = page.getByRole("textbox", { name: "来源地址", exact: true });
+    const read = page.locator(".hpp-distribution-location").getByRole("button", { name: "读取", exact: true });
+    const preview = page.getByRole("region", { name: "读取预览", exact: true });
+    const importResult = page.getByRole("region", { name: "插件导入结果", exact: true });
+    const toast = page.locator(".hpp-import-toast");
+    const makeDowngradePlugin = (version, broken) => `export const meta = {
+  id: "fixture.downgrade-ui",
+  name: "降级测试源",
+  version: "${version}",
+  protocol: 1,
+  allowInsecureHttp: true,
+  defaultHeaders: { "X-Fixture-Token": "local-fixture" },
+};
+export default () => ({
+  catalog: {
+    async getCategories() {
+      ${broken ? 'throw new Error("v2.0.0 broken");' : 'return [{ id: "main", label: "电影" }];'}
+    },
+    async list() {
+      return { items: [{ id: "one", title: "测试片源", type: "movie" }] };
+    },
+  },
+  media: {
+    async getDetail({ id }) {
+      return { id, title: "测试片源", playlists: [{ id: "p", episodes: [{ id: "ep", index: 1 }] }] };
+    },
+    async resolvePlayback() {
+      return { streams: [{ url: ${JSON.stringify(base + "/clip.mp4")}, format: "progressive" }] };
+    },
+  },
+});`;
+    distributionFiles.set("/distribution/downgrade-v2.js", makeDowngradePlugin("2.0.0", true));
+    distributionFiles.set("/distribution/downgrade-v1.js", makeDowngradePlugin("1.0.0", false));
+    await address.fill(`${base}/distribution/downgrade-v2.js`);
+    await read.click();
+    await preview.getByRole("checkbox", { name: "仅安装，暂不启用", exact: true }).uncheck();
+    await preview.getByRole("button", { name: "导入所选（1）", exact: true }).click();
+    await importResult.getByText("降级测试源 · 已安装并启用", { exact: true }).waitFor();
+    if (await toast.getByRole("button", { name: "关闭导入通知", exact: true }).isVisible()) {
+      await toast.getByRole("button", { name: "关闭导入通知", exact: true }).click();
+    }
+
+    await address.fill(`${base}/distribution/downgrade-v1.js`);
+    await read.click();
+    await preview.getByText("更低版本", { exact: true }).waitFor();
+    await preview.getByRole("button", { name: "对比差异", exact: true }).waitFor();
+    await preview.getByRole("button", { name: "隔离试测", exact: true }).waitFor();
+    const confirmBox = preview.getByRole("checkbox", { name: "允许导入更低版本", exact: true });
+    assert.equal(await confirmBox.isChecked(), false);
+    await preview.getByRole("button", { name: "导入所选（1）", exact: true }).click();
+    await toast.getByRole("status").getByText("成功 0 项 · 失败 0 项 · 待确认降级 1 项", { exact: true }).waitFor();
+    await toast.getByRole("button", { name: "去确认", exact: true }).click();
+
+    await importResult.getByText("需确认降级（1）", { exact: true }).waitFor();
+    await importResult.getByText(/v1\.0\.0 低于已安装 v2\.0\.0/).waitFor();
+    await importResult.getByRole("button", { name: "对比差异", exact: true }).click();
+    await importResult.getByText(/源码行级差异/).waitFor();
+    await importResult.locator(".import-compare-panel").getByRole("button", { name: "隔离试测", exact: true }).click();
+    await importResult.getByText("待导入版本在隔离试测中可用，当前版本异常或未通过抽查", { exact: true }).waitFor();
+    await importResult.locator(".import-compare-panel").getByRole("button", { name: "确认降级覆盖", exact: true }).click();
+
+    await importResult.getByText("降级测试源 · 已降级覆盖 v2.0.0 → v1.0.0（已启用）", { exact: true }).waitFor();
+    await importResult.getByRole("button", { name: "立即抽查", exact: true }).click();
+    await importResult.locator(".source-check-label[data-state='available']").waitFor();
+    await importResult.getByRole("button", { name: "回退到 v2.0.0", exact: true }).click();
+    await importResult.getByText("降级测试源 · 已回退到 v2.0.0", { exact: true }).waitFor();
+    const afterRestore = (await dispatch({ action: "list", params: {} })).value.find(p => p.meta.id === "fixture.downgrade-ui");
+    assert.equal(afterRestore.meta.version, "2.0.0");
+    report.passed.push("Downgrade import shows preview badges, moves unconfirmed downgrades into result confirmation with diff/sandbox probe, and supports quick check and rollback");
   } else if (process.argv.includes("--source-management")) {
     await testSourceManagement({ page, browser, dispatch, base, distributionFiles, output, report });
   } else if (process.argv.includes("--plugin-sync")) {
     await testPluginSync({ page, dispatch, root, report });
   } else if (process.argv.includes("--browsing")) {
     await testPluginBrowsing({ page, dispatch, root, output, report, rail: page.getByRole("navigation", {name:"主导航"}) });
+  } else if (process.argv.includes("--type-category")) {
+    await testTypeCategory({ page, dispatch, root, output, report, rail: page.getByRole("navigation", {name:"主导航"}) });
+    assert.deepEqual(errors, []);
   } else if (process.argv.includes("--aggregate-search")) {
     await testPluginAggregateSearch({ browser, connectPage, dispatch, root, ui, base, report });
     assert.deepEqual(errors, []);
@@ -826,9 +905,9 @@ export default class extends Extension {
   assert.equal((await dispatch({ action: "list", params: {} })).value[0].status, "ready"); report.passed.push("Import evaluates the module, discovers capabilities, initializes endpoint and persists installation");
   await page.screenshot({ path: join(output, "management-dark.png") });
   await page.getByRole("button", { name: /查看 .* 的设置与日志/ }).click();
-  await page.getByRole("button", { name: "探测站点线路", exact: true }).click();
+  await page.getByRole("button", { name: "探测线路", exact: true }).click();
   await page.getByText(/本机测试线路 · 可达/).waitFor();
-  await page.getByRole("button", { name: "刷新站点线路", exact: true }).click();
+  await page.getByRole("button", { name: "刷新线路", exact: true }).click();
   await page.getByLabel("展示名称", { exact: true }).fill("重命名虚构影院"); await page.getByRole("button", { name: "保存", exact: true }).click();
   await page.getByLabel("展示名称", { exact: true }).waitFor();
   await page.getByRole("button", { name: "返回", exact: true }).click();
@@ -863,7 +942,7 @@ export default class extends Extension {
   await chooseEpisode(page, 'HLS 清单'); await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
   assert.equal(await page.getByLabel("源播放线路", { exact: true }).inputValue(), "source-backup");
   await page.screenshot({ path: join(output, "hls-playing.png") }); report.passed.push("Actual HLS playback through rewritten init segment and media fragment");
-  await page.getByRole("button", { name: "刷新播放", exact: true }).click(); await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
+  await page.getByRole("button", { name: "刷新", exact: true }).click(); await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
   const choiceResolver = `export const meta={id:"fixture.selection-resolver",name:"选择测试解析器",kind:"resolver",matches:["127.0.0.1"],version:"1.0.0",protocol:1,allowInsecureHttp:true,defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
     export default hg=>({resolver:{async resolve(p){
       if(p.serverId&&!["resolver-main","resolver-backup"].includes(p.serverId))throw new Error("源线路误传给解析器");
@@ -884,7 +963,7 @@ export default class extends Extension {
   await page.waitForFunction(() => document.querySelector('[aria-label="解析器播放线路"]')?.value === "resolver-backup" && !document.querySelector('[aria-label="解析器播放线路"]').disabled);
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
   assert.equal(await page.getByLabel("源播放线路", { exact:true }).inputValue(), "source-backup");
-  await page.getByRole("button", { name:"刷新播放", exact:true }).click();
+  await page.getByRole("button", { name:"刷新", exact:true }).click();
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
   assert.equal(await page.getByLabel("解析器播放线路", { exact:true }).inputValue(), "resolver-backup");
   const selectedServers = await page.evaluate(() => JSON.parse(localStorage.getItem("hpp.playback.servers")));
@@ -956,7 +1035,8 @@ export default class extends Extension {
   await page.getByRole("button",{name:"返回",exact:true}).click();
   await rail.getByRole("button", { name: "分类", exact: true }).click();
   await page.getByRole("button", { name: /分类中的虚构短剧/ }).waitFor();
-  await page.getByLabel("2026", { exact: true }).check();
+  await page.getByRole("button", { name: "年份：不限", exact: true }).click();
+  await page.getByRole("dialog", { name: "年份", exact: true }).getByRole("button", { name: "2026", exact: true }).click();
   await page.getByRole("button", { name: /筛选后的虚构短剧/ }).waitFor();
   await page.getByLabel("分类排序", { exact: true }).selectOption("latest");
   await page.getByText("最新", { exact: true }).last().waitFor();
@@ -987,7 +1067,7 @@ export default class extends Extension {
   await page.getByRole("button", { name: /合成影像.*2 个来源/ }).click();
   await page.getByRole("heading", { name: "选择内容来源", exact: true }).waitFor();
   assert.equal(await page.locator(".hpp-source-choice").getByRole("button").count(),3);
-  await page.getByRole("button", { name: "返回搜索", exact: true }).click();
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByRole("textbox", { name: "搜索所有插件" }).fill("fail");
   await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click();
   await page.getByRole("alert").filter({hasText:"虚构源暂时不可用"}).waitFor();
@@ -1093,11 +1173,11 @@ export default class extends Extension {
     catch (e) { return { code: e.code, pluginId: e.pluginId }; }
   });
   assert.deepEqual(resolverFailure, { code: "AUTH_EXPIRED", pluginId: "fixture.account-resolver" });
-  await page.getByRole("button", { name: "前往插件登录", exact: true }).click();
+  await page.getByRole("button", { name: "去登录", exact: true }).click();
   await page.locator(".refined-plugin-detail").getByRole("button", { name: "解析器虚构登录", exact: true }).click();
   await page.locator(".refined-plugin-detail").getByText("虚构解析器用户", { exact: true }).waitFor();
   await page.getByRole("button", { name: "搜索", exact: true }).first().click();
-  assert.equal(await page.getByRole("button", { name: "前往插件登录", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "去登录", exact: true }).count(), 0);
   report.passed.push("Chained resolver auth failure uses host-owned provider identity, ignores spoofed details, opens the resolver login panel and clears the login prompt after success");
   assert((await dispatch({action:"import",params:{code:formCode}})).ok);
   assert((await dispatch({action:"call",params:{id:"fixture.forms",method:"auth.submit",args:{methodId:"direct",values:{}},requestId:"cloud-login"}})).ok);
@@ -1160,7 +1240,7 @@ export default class extends Extension {
   await page.getByRole("textbox", { name: "来源地址", exact: true }).fill(`${base}/distribution/start`);
   await page.getByRole("button", { name: "读取", exact: true }).click();
   await page.getByRole("heading", { name: "远程插件集", exact: true }).waitFor();
-  await page.getByRole("button", { name: "保存订阅 · 远程插件集", exact: true }).click();
+  await page.getByRole("button", { name: "订阅 · 远程插件集", exact: true }).click();
   await page.getByRole("button", { name: "刷新订阅 · 远程插件集", exact: true }).waitFor();
   await page.getByRole("checkbox", { name: "仅安装，暂不启用", exact: true }).uncheck();
   await page.getByRole("button", { name: "导入所选（3）", exact: true }).waitFor();
@@ -1173,23 +1253,23 @@ export default class extends Extension {
   assert.equal(distributionRequests.some(r => r.path.endsWith("/missing")), false);
   distributionFiles.set("/distribution/set/list", remoteList("1.1.0")); distributionFiles.set("/distribution/set/source", distributionCode("1.1.0", true));
   await importTab(page);
-  await page.getByRole("button", { name: "检查插件更新", exact: true }).click();
-  await page.getByRole("button", { name: "安装所选更新（1）", exact: true }).waitFor();
+  await page.getByRole("button", { name: "检查更新", exact: true }).click();
+  await page.getByRole("button", { name: "更新所选（1）", exact: true }).waitFor();
   await installedTab(page);
   await distributed.getByText("v1.0.0 · 内容源", { exact: true }).waitFor();
   await importTab(page);
-  await page.getByRole("button", { name: "安装所选更新（1）", exact: true }).click();
+  await page.getByRole("button", { name: "更新所选（1）", exact: true }).click();
   await installedTab(page);
   await distributed.getByText("运行失败", { exact: true }).waitFor({ state: "attached" });
   await distributed.getByRole("button", { name: /设置与日志/ }).click();
-  await page.locator(".refined-plugin-detail").getByRole("button", { name: "恢复上一可用版本", exact: true }).click();
+  await page.locator(".refined-plugin-detail").getByRole("button", { name: "恢复旧版", exact: true }).click();
   await installedTab(page);
   await distributed.getByText("启用", { exact: true }).waitFor({ state: "attached" });
   await distributed.getByText("v1.0.0 · 内容源", { exact: true }).waitFor();
   distributionFiles.set("/distribution/set/list", remoteList("1.2.0")); distributionFiles.set("/distribution/set/source", distributionCode("1.2.0"));
   await importTab(page);
-  await page.getByRole("button", { name: "检查插件更新", exact: true }).click();
-  await page.getByRole("button", { name: "安装所选更新（1）", exact: true }).click();
+  await page.getByRole("button", { name: "检查更新", exact: true }).click();
+  await page.getByRole("button", { name: "更新所选（1）", exact: true }).click();
   await installedTab(page);
   await distributed.getByText("v1.2.0 · 内容源", { exact: true }).waitFor();
   await installedTab(page);
@@ -1219,7 +1299,7 @@ export default class extends Extension {
   assert.equal(await importAddress.inputValue(), `${base}/distribution/set/tvbox-config`);
   await readImport.click();
   await importPreview.getByRole("checkbox", { name: "选择 测试点播源", exact: true }).waitFor();
-  await page.getByRole("button", { name: "保存订阅 · TVBox 夹具", exact: true }).click();
+  await page.getByRole("button", { name: "订阅 · TVBox 夹具", exact: true }).click();
   const refreshSubscription = page.getByRole("button", { name: "刷新订阅 · TVBox 夹具", exact: true });
   await refreshSubscription.waitFor();
   await kind.selectOption("hpp");

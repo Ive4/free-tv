@@ -38,7 +38,7 @@ export function Button({ type = "button", variant = "secondary", size = "md", lo
       type={type}
       size={size}
       disabled={disabled || loading}
-      aria-busy={loading || undefined}
+      aria-busy={loading || props["aria-busy"] || undefined}
       icon={loading ? <LoadingSpinner /> : undefined}
       iconPosition="start"
       material={isPrimary ? "tinted" : "clear"}
@@ -62,7 +62,7 @@ export function IconButton({ className, loading = false, disabled, children, ...
     <Button
       {...props}
       disabled={disabled || loading}
-      aria-busy={loading || undefined}
+      aria-busy={loading || props["aria-busy"] || undefined}
       className={clsx("hg-icon-button", className)}
     >
       {loading ? <LoadingSpinner size={18} /> : children}

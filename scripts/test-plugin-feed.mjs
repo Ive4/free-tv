@@ -22,11 +22,11 @@ export async function testPluginFeed({page,dispatch,root,base,output,report,rail
  assert((await progress('feed:direct','entry:real')).positionSec>=2);
  await next().click();await page.getByRole('alert').filter({hasText:'虚构分页失败'}).waitFor();assert(await page.locator('video').count());
  const fallbackReady=page.waitForResponse(r=>r.url().endsWith('/__hpp_test_ipc')&&r.request().postDataJSON().action==='media.prepare'&&r.request().postDataJSON().params.args.episodeId==='episode:real');
- await page.getByRole('button',{name:'重试信息流',exact:true}).click();await fallbackReady;await playing();
+ await page.getByRole('button',{name:'重试',exact:true}).click();await fallbackReady;await playing();
  const fallback=await inspect();assert.equal(fallback['last.media.listEpisodes'].cursor,'episodes:cursor');assert.equal(fallback['last.media.resolvePlayback'].episodeId,'episode:real');assert.equal(fallback['last.media.resolvePlayback'].playlistId,'playlist:real');
  await next().click();await page.waitForFunction(()=>document.querySelector('button[aria-label="下一个"]')?.disabled);
  await previous().click();await page.waitForFunction(()=>document.querySelector('video')?.currentTime>=2);
- await playerPanel(page,'播放设置');await page.getByRole('button',{name:'刷新播放',exact:true}).click();await page.waitForFunction(()=>document.querySelector('video')?.currentTime>=2);
+ await playerPanel(page,'播放设置');await page.getByRole('button',{name:'刷新',exact:true}).click();await page.waitForFunction(()=>document.querySelector('video')?.currentTime>=2);
  const events=(await inspect()).reports.filter(r=>r.mediaId==='feed:direct');assert.equal(events.filter(r=>r.event==='start').length,2);
  await page.evaluate(()=>{const v=document.querySelector('video');v.pause();v.dispatchEvent(new Event('ended'));});
  assert.equal((await inspect())['last.media.resolvePlayback'].episodeId,'entry:real');

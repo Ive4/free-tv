@@ -239,8 +239,8 @@ export default function PluginConfigSync({ busy, setBusy }: { busy: boolean; set
       </fieldset>
       <div className="hpp-distribution-buttons">
         <Button size="sm" type="submit" loading={operation === "test"} disabled={restoring || busy || !!preview || !connection.url}>测试连接</Button>
-        <Button size="sm" loading={operation === "prepare" || (operation === "upload" && !preview)} disabled={!canTransfer || !backupPassword} onClick={() => void startUpload()}>上传完整备份</Button>
-        <Button variant="primary" size="sm" loading={operation === "download" || operation === "apply" || operation === "install"} disabled={!canTransfer} onClick={() => void download()}>拉取并同步到本机</Button>
+        <Button size="sm" loading={operation === "prepare" || (operation === "upload" && !preview)} disabled={!canTransfer || !backupPassword} onClick={() => void startUpload()}>上传备份</Button>
+        <Button variant="primary" size="sm" loading={operation === "download" || operation === "apply" || operation === "install"} disabled={!canTransfer} onClick={() => void download()}>拉取同步</Button>
       </div>
     </form>
     {error && <p className="hpp-error" role="alert">{error}</p>}

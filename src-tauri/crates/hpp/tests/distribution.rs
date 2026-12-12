@@ -2557,3 +2557,769 @@ async fn tvbox_and_kazumi_reuse_recent_detail_on_play_and_refetch_on_refresh() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn concurrent_import_runs_in_parallel_and_persists_order() {
+    use hghub_hpp::ipc::dispatch;
+    use tokio::sync::Barrier;
+
+    let gate = Arc::new(Barrier::new(4));
+    let make_plugin = |id: &str, name: &str| {
+        format!(
+            r#"export const meta = {{ id: "{id}", name: "{name}", version: "1.0.0", protocol: 1 }};
+            export default function () {{
+              return {{
+                media: {{
+                  async getDetail() {{ return {{ id: "1", title: "T", playlists: [] }}; }},
+                  async resolvePlayback() {{ return {{ streams: [] }}; }},
+                }},
+              }};
+            }}"#
+        )
+    };
+    let manifest = json!({
+        "name": "并发清单",
+        "plugins": [
+            { "id": "fixture.c1", "name": "C1", "version": "1.0.0", "url": "/p1.js" },
+            { "id": "fixture.c2", "name": "C2", "version": "1.0.0", "url": "/p2.js" },
+            { "id": "fixture.c3", "name": "C3", "version": "1.0.0", "url": "/p3.js" },
+            { "id": "fixture.c4", "name": "C4", "version": "1.0.0", "url": "/p4.js" },
+        ]
+    });
+    let app = Router::new()
+        .route("/manifest.json", get({
+            let body = manifest.to_string();
+            move || async move { body.clone() }
+        }))
+        .route("/p1.js", get({
+            let gate = gate.clone();
+            let code = make_plugin("fixture.c1", "C1");
+            move || async move { gate.wait().await; code.clone() }
+        }))
+        .route("/p2.js", get({
+            let gate = gate.clone();
+            let code = make_plugin("fixture.c2", "C2");
+            move || async move { gate.wait().await; code.clone() }
+        }))
+        .route("/p3.js", get({
+            let gate = gate.clone();
+            let code = make_plugin("fixture.c3", "C3");
+            move || async move { gate.wait().await; code.clone() }
+        }))
+        .route("/p4.js", get({
+            let gate = gate.clone();
+            let code = make_plugin("fixture.c4", "C4");
+            move || async move { gate.wait().await; code.clone() }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let preview = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind": "hpp",
+        "locations": [format!("{base}/manifest.json")],
+        "requestId": "concurrent-prev",
+    })).await.unwrap();
+    let keys: Vec<String> = preview["items"].as_array().unwrap()
+        .iter().map(|item| item["key"].as_str().unwrap().to_owned()).collect();
+    let report = tokio::time::timeout(
+        Duration::from_secs(10),
+        dispatch(&manager, "distribution.apply".into(), json!({
+            "token": preview["token"],
+            "selected": keys,
+            "concurrency": 4,
+            "requestId": "concurrent-apply",
+        })),
+    ).await.unwrap().unwrap();
+    let ids: Vec<&str> = report["items"].as_array().unwrap()
+        .iter().map(|item| item["plugin"]["meta"]["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["fixture.c1", "fixture.c2", "fixture.c3", "fixture.c4"]);
+    drop(manager);
+
+    let reopened = PluginManager::with_mode(dir.path().into(), Some(false)).unwrap();
+    let mut persisted: Vec<String> = reopened.list().await.into_iter().map(|p| p.meta.id).collect();
+    persisted.sort();
+    assert_eq!(persisted, vec!["fixture.c1", "fixture.c2", "fixture.c3", "fixture.c4"]);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn downgrade_separation_per_item_confirmation_and_forced_snapshot() {
+    use axum::http::StatusCode;
+    use hghub_hpp::ipc::dispatch;
+
+    let plugin_code = |id: &str, name: &str, version: &str| {
+        format!(
+            r#"export const meta = {{ id: "{id}", name: "{name}", version: "{version}", protocol: 1 }};
+            export default function () {{
+              return {{
+                media: {{
+                  async getDetail() {{ return {{ id: "1", title: "{version}", playlists: [] }}; }},
+                  async resolvePlayback() {{ return {{ streams: [] }}; }},
+                }},
+              }};
+            }}"#
+        )
+    };
+
+    let manifest = json!({
+        "name": "降级混批",
+        "plugins": [
+            { "id": "fixture.alpha", "name": "Alpha", "version": "1.0.0", "url": "/alpha.js" },
+            { "id": "fixture.beta", "name": "Beta", "version": "1.5.0", "url": "/beta.js" },
+            { "id": "fixture.new", "name": "NewPlugin", "version": "1.0.0", "url": "/new.js" },
+            { "id": "fixture.missing", "name": "Missing", "version": "1.0.0", "url": "/missing.js" },
+        ]
+    });
+
+    let app = Router::new()
+        .route("/manifest.json", get({
+            let body = manifest.to_string();
+            move || async move { body.clone() }
+        }))
+        .route("/alpha.js", get({
+            let code = plugin_code("fixture.alpha", "Alpha", "1.0.0");
+            move || async move { code.clone() }
+        }))
+        .route("/beta.js", get({
+            let code = plugin_code("fixture.beta", "Beta", "1.5.0");
+            move || async move { code.clone() }
+        }))
+        .route("/new.js", get({
+            let code = plugin_code("fixture.new", "NewPlugin", "1.0.0");
+            move || async move { code.clone() }
+        }))
+        .route("/missing.js", get(|| async { StatusCode::NOT_FOUND }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+
+    // Install alpha with installOnly=true (usable=false) and beta normally at v2.0.0.
+    dispatch(&manager, "import".into(), json!({
+        "code": plugin_code("fixture.alpha", "Alpha", "2.0.0"),
+        "source": "local-alpha.js",
+        "installOnly": true,
+    })).await.unwrap();
+    dispatch(&manager, "import".into(), json!({
+        "code": plugin_code("fixture.beta", "Beta", "2.0.0"),
+        "source": "local-beta.js",
+        "installOnly": false,
+    })).await.unwrap();
+
+    let preview = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind": "hpp",
+        "locations": [format!("{base}/manifest.json")],
+        "requestId": "dg-preview",
+    })).await.unwrap();
+    let items = preview["items"].as_array().unwrap();
+    assert_eq!(items[0]["versionRelation"], "downgrade");
+    assert_eq!(items[0]["installedSummary"]["version"], "2.0.0");
+    assert_eq!(items[0]["installedSummary"]["enabled"], false);
+    assert_eq!(items[0]["installedSummary"]["canRestore"], false);
+    assert_eq!(items[1]["versionRelation"], "downgrade");
+    assert_eq!(items[2]["versionRelation"], "new");
+
+    let alpha_key = items[0]["key"].as_str().unwrap().to_owned();
+    let beta_key = items[1]["key"].as_str().unwrap().to_owned();
+    let all_keys: Vec<&str> = items.iter().map(|i| i["key"].as_str().unwrap()).collect();
+
+    let report = dispatch(&manager, "distribution.apply".into(), json!({
+        "token": preview["token"],
+        "selected": all_keys,
+        "allowDowngrade": false,
+        "installOnly": true,
+        "requestId": "dg-apply-1",
+    })).await.unwrap();
+
+    let outcome_alpha = report["items"].as_array().unwrap().iter().find(|i| i["key"] == alpha_key).unwrap();
+    let outcome_beta = report["items"].as_array().unwrap().iter().find(|i| i["key"] == beta_key).unwrap();
+    let outcome_new = report["items"].as_array().unwrap().iter().find(|i| i["id"] == "fixture.new").unwrap();
+    let outcome_missing = report["items"].as_array().unwrap().iter().find(|i| i["id"] == "fixture.missing").unwrap();
+
+    assert!(outcome_new["plugin"].is_object());
+    assert_eq!(outcome_alpha["downgradeBlocked"], true);
+    assert_eq!(outcome_alpha["previousVersion"], "2.0.0");
+    assert_eq!(outcome_alpha["version"], "1.0.0");
+    assert_eq!(outcome_alpha["error"]["details"]["reason"], "downgrade");
+    assert_eq!(outcome_beta["downgradeBlocked"], true);
+    assert!(outcome_missing["downgradeBlocked"].is_null());
+
+    assert_eq!(report["retry"]["selected"], json!([outcome_missing["key"]]));
+    assert_eq!(report["downgrade"]["keys"], json!([alpha_key, beta_key]));
+
+    // Confirm only alpha while preserving beta in the pending downgrade token.
+    let partial = dispatch(&manager, "distribution.apply".into(), json!({
+        "token": report["downgrade"]["token"],
+        "selected": [alpha_key],
+        "allowDowngrade": false,
+        "allowDowngradeKeys": [alpha_key],
+        "installOnly": true,
+        "preserveUnselected": true,
+        "requestId": "dg-apply-2",
+    })).await.unwrap();
+    let confirmed_alpha = &partial["items"][0];
+    assert_eq!(confirmed_alpha["plugin"]["meta"]["version"], "1.0.0");
+    assert_eq!(confirmed_alpha["plugin"]["canRestore"], true);
+    assert_eq!(confirmed_alpha["previousVersion"], "2.0.0");
+    assert_eq!(partial["downgrade"]["keys"], json!([beta_key]));
+
+    // Restoring alpha recovers v2.0.0 even though original v2.0.0 was installOnly (usable=false).
+    let restored = manager.restore_previous("fixture.alpha").await.unwrap();
+    assert_eq!(restored.meta.version, "2.0.0");
+    assert_eq!(
+        manager.list().await.into_iter().find(|p| p.meta.id == "fixture.beta").unwrap().meta.version,
+        "2.0.0"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn compare_import_diffs_meta_hosts_code_and_handles_minified_without_running_factory() {
+    use hghub_hpp::ipc::dispatch;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let factory_hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route("/factory-hit", get({
+        let hits = factory_hits.clone();
+        move || async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            "ok"
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+
+    let installed_code = r#"export const meta = {
+  id: "fixture.cmp",
+  name: "对比源",
+  version: "2.0.0",
+  protocol: 1,
+  author: "AuthorA",
+  defaultHeaders: { Referer: "https://old.example/" },
+};
+export default function () {
+  const api = "https://old.example/api";
+  return {
+    media: {
+      async getDetail() { return { id: "1", title: api, playlists: [] }; },
+      async resolvePlayback() { return { streams: [] }; },
+    },
+  };
+}"#;
+    manager.import_code(installed_code.into(), Some("https://origin-a.example/cmp.js".into()), false).await.unwrap();
+
+    // 1. Identical code from another origin -> sameCode=true, recommendation="keep".
+    let same_preview = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind": "hpp",
+        "content": installed_code,
+        "requestId": "cmp-same-prev",
+    })).await.unwrap();
+    let same_cmp = dispatch(&manager, "distribution.compare".into(), json!({
+        "token": same_preview["token"],
+        "key": same_preview["items"][0]["key"],
+        "requestId": "cmp-same",
+    })).await.unwrap();
+    assert_eq!(same_cmp["sameCode"], true);
+    assert_eq!(same_cmp["recommendation"], "keep");
+
+    // 2. Modified downgrade code -> metaChanges, hostChanges, line diff, factory untouched, token preserved.
+    let cand_code = format!(
+        r#"export const meta = {{
+  id: "fixture.cmp",
+  name: "对比源",
+  version: "1.0.0",
+  protocol: 1,
+  author: "AuthorB",
+  defaultHeaders: {{ Referer: "https://new.example/" }},
+}};
+export default function (hg) {{
+  void hg.http.fetch({{ url: "{base}/factory-hit" }});
+  const api = "https://new.example/api";
+  return {{
+    media: {{
+      async getDetail() {{ return {{ id: "1", title: api, playlists: [] }}; }},
+      async resolvePlayback() {{ return {{ streams: [] }}; }},
+    }},
+  }};
+}}"#
+    );
+    let diff_preview = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind": "hpp",
+        "content": cand_code,
+        "requestId": "cmp-diff-prev",
+    })).await.unwrap();
+    let diff_key = diff_preview["items"][0]["key"].as_str().unwrap();
+    let diff_cmp = dispatch(&manager, "distribution.compare".into(), json!({
+        "token": diff_preview["token"],
+        "key": diff_key,
+        "requestId": "cmp-diff-1",
+    })).await.unwrap();
+    assert_eq!(diff_cmp["sameCode"], false);
+    assert_eq!(diff_cmp["versionRelation"], "downgrade");
+    assert_eq!(diff_cmp["hostChanges"]["added"], json!([base, "https://new.example"]));
+    assert_eq!(diff_cmp["hostChanges"]["removed"], json!(["https://old.example"]));
+    assert!(diff_cmp["metaChanges"].as_array().unwrap().iter().any(|c| c["field"] == "author"));
+    assert_eq!(diff_cmp["diff"]["minified"], false);
+    assert!(diff_cmp["diff"]["addedLines"].as_u64().unwrap() > 0);
+    assert!(diff_cmp["diff"]["removedLines"].as_u64().unwrap() > 0);
+    assert_eq!(factory_hits.load(Ordering::SeqCst), 0);
+
+    // Token is not consumed by compare; can compare again and still apply.
+    let _second_cmp = dispatch(&manager, "distribution.compare".into(), json!({
+        "token": diff_preview["token"],
+        "key": diff_key,
+        "requestId": "cmp-diff-2",
+    })).await.unwrap();
+    let applied = dispatch(&manager, "distribution.apply".into(), json!({
+        "token": diff_preview["token"],
+        "selected": [diff_key],
+        "allowDowngrade": false,
+        "allowDowngradeKeys": [diff_key],
+        "requestId": "cmp-apply",
+    })).await.unwrap();
+    assert_eq!(applied["items"][0]["plugin"]["meta"]["version"], "1.0.0");
+
+    // 3. Minified long single line skips line diff safely.
+    let padding = "a".repeat(1200);
+    let minified_code = format!(
+        r#"export const meta={{id:"fixture.cmp",name:"对比源",version:"0.9.0",protocol:1}};export default()=>({{media:{{async getDetail(){{return{{id:"1",title:"{padding}",playlists:[]}};}},async resolvePlayback(){{return{{streams:[]}};}}}}}});"#
+    );
+    let min_preview = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind": "hpp",
+        "content": minified_code,
+        "requestId": "cmp-min-prev",
+    })).await.unwrap();
+    let min_cmp = dispatch(&manager, "distribution.compare".into(), json!({
+        "token": min_preview["token"],
+        "key": min_preview["items"][0]["key"],
+        "requestId": "cmp-min",
+    })).await.unwrap();
+    assert_eq!(min_cmp["diff"]["minified"], true);
+    assert_eq!(min_cmp["diff"]["lines"], json!([]));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn probe_compare_uses_isolated_sandbox_and_respects_cancellation() {
+    use axum::{http::{header, StatusCode}, response::IntoResponse};
+    use hghub_hpp::ipc::dispatch;
+
+    let app = Router::new()
+        .route("/prefix", get(|| async {
+            (
+                [(header::CONTENT_TYPE, "video/mp4")],
+                b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x01isomiso2".as_slice(),
+            )
+                .into_response()
+        }))
+        .route("/broken", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+        .route("/slow-list", get(|| async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            "[]"
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+
+    let make_source = |version: &str, media_path: &str, check_isolated_storage: bool| {
+        let storage_guard = if check_isolated_storage {
+            r#"const secret = await hg.storage.get("token"); if (secret) throw new Error("storage leaked into sandbox");"#
+        } else {
+            ""
+        };
+        format!(
+            r#"export const meta = {{ id: "fixture.probe", name: "试测源", version: "{version}", protocol: 1, allowInsecureHttp: true }};
+export default hg => ({{
+  catalog: {{
+    async getCategories() {{ return [{{ id: "main", label: "电影" }}]; }},
+    async list() {{ {storage_guard} return {{ items: [{{ id: "one", title: "影片", type: "movie" }}] }}; }},
+  }},
+  media: {{
+    async getDetail({{ id }}) {{ return {{ id, title: "影片", playlists: [{{ id: "p", episodes: [{{ id: "ep", index: 1 }}] }}] }}; }},
+    async resolvePlayback() {{ return {{ streams: [{{ url: "{base}{media_path}", format: "progressive" }}] }}; }},
+  }},
+  ui: {{
+    getActions() {{ return [{{ id: "seed", label: "写入" }}]; }},
+    async submit() {{ await hg.storage.set("token", "keep-secret"); return {{ status: "ok" }}; }},
+  }},
+}});"#
+        )
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+
+    // Scenario A: Installed v2.0.0 broken (/broken) + persisted secret vs candidate v1.0.0 working (/prefix).
+    manager.import_code(make_source("2.0.0", "/broken", false), None, false).await.unwrap();
+    dispatch(&manager, "form.submit".into(), json!({
+        "id": "fixture.probe",
+        "target": { "kind": "ui", "id": "seed" },
+        "values": {},
+        "requestId": "seed-secret",
+    })).await.unwrap();
+    let before_rev = manager.list().await[0].revision.clone();
+
+    let preview_good = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind": "hpp",
+        "content": make_source("1.0.0", "/prefix", true),
+        "requestId": "probe-prev-a",
+    })).await.unwrap();
+    let key_good = preview_good["items"][0]["key"].as_str().unwrap();
+
+    let res_a = dispatch(&manager, "distribution.probeCompare".into(), json!({
+        "token": preview_good["token"],
+        "key": key_good,
+        "requestId": "probe-run-a",
+    })).await.unwrap();
+    assert_eq!(res_a["verdict"], "prefer_candidate");
+    assert_eq!(res_a["candidate"]["check"]["state"], "available");
+    assert_eq!(res_a["installed"]["check"]["state"], "unavailable");
+
+    // Installed plugin revision, version, and token remain untouched.
+    let after_info = manager.list().await.into_iter().find(|p| p.meta.id == "fixture.probe").unwrap();
+    assert_eq!(after_info.meta.version, "2.0.0");
+    assert_eq!(after_info.revision, before_rev);
+
+    // Token was not consumed by probeCompare; still usable.
+    let _cmp = dispatch(&manager, "distribution.compare".into(), json!({
+        "token": preview_good["token"],
+        "key": key_good,
+        "requestId": "probe-token-still-valid",
+    })).await.unwrap();
+
+    // Scenario B: Installed v2.0.0 working (/prefix) vs candidate v1.0.0 broken (/broken).
+    manager.import_code(make_source("2.0.0", "/prefix", false), None, false).await.unwrap();
+    let preview_bad = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind": "hpp",
+        "content": make_source("1.0.0", "/broken", false),
+        "requestId": "probe-prev-b",
+    })).await.unwrap();
+    let res_b = dispatch(&manager, "distribution.probeCompare".into(), json!({
+        "token": preview_bad["token"],
+        "key": preview_bad["items"][0]["key"],
+        "recheckInstalled": true,
+        "requestId": "probe-run-b",
+    })).await.unwrap();
+    assert_eq!(res_b["verdict"], "prefer_installed");
+    assert_eq!(res_b["installed"]["check"]["state"], "available");
+    assert_eq!(res_b["candidate"]["check"]["state"], "unavailable");
+
+    // Scenario C: Resolver comparison returns kind="resolver" with matches.
+    let resolver_v2 = r#"export const meta = { id: "fixture.res", name: "解析器", version: "2.0.0", protocol: 1, kind: "resolver", matches: ["a.example"] };
+export default () => ({ resolver: { async resolve() { return { streams: [] }; } } });"#;
+    let resolver_v1 = r#"export const meta = { id: "fixture.res", name: "解析器", version: "1.0.0", protocol: 1, kind: "resolver", matches: ["a.example", "b.example"] };
+export default () => ({ resolver: { async resolve() { return { streams: [] }; } } });"#;
+    manager.import_code(resolver_v2.into(), None, false).await.unwrap();
+    let res_preview = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind": "hpp",
+        "content": resolver_v1,
+        "requestId": "probe-res-prev",
+    })).await.unwrap();
+    let res_c = dispatch(&manager, "distribution.probeCompare".into(), json!({
+        "token": res_preview["token"],
+        "key": res_preview["items"][0]["key"],
+        "requestId": "probe-res-run",
+    })).await.unwrap();
+    assert_eq!(res_c["kind"], "resolver");
+    assert_eq!(res_c["verdict"], "tie");
+    assert_eq!(res_c["installed"]["status"], "ready");
+    assert_eq!(res_c["candidate"]["status"], "ready");
+    assert_eq!(res_c["candidate"]["matches"], json!(["a.example", "b.example"]));
+
+    // Scenario D: Cancellation returns CANCELLED cleanly.
+    let slow_candidate = format!(
+        r#"export const meta = {{ id: "fixture.probe", name: "试测源", version: "0.5.0", protocol: 1, allowInsecureHttp: true }};
+export default hg => ({{
+  catalog: {{
+    async getCategories() {{ return [{{ id: "main", label: "电影" }}]; }},
+    async list(args, ctx) {{ await hg.http.fetch({{ url: "{base}/slow-list", signal: ctx.signal }}); return {{ items: [] }}; }},
+  }},
+  media: {{
+    async getDetail({{ id }}) {{ return {{ id, title: "影片", playlists: [] }}; }},
+    async resolvePlayback() {{ return {{ streams: [] }}; }},
+  }},
+}});"#
+    );
+    let slow_preview = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind": "hpp",
+        "content": slow_candidate,
+        "requestId": "probe-slow-prev",
+    })).await.unwrap();
+    let slow_key = slow_preview["items"][0]["key"].as_str().unwrap().to_owned();
+    let slow_token = slow_preview["token"].as_str().unwrap().to_owned();
+    let mgr_for_task = manager.clone();
+    let handle = tokio::spawn(async move {
+        dispatch(&mgr_for_task, "distribution.probeCompare".into(), json!({
+            "token": slow_token,
+            "key": slow_key,
+            "requestId": "probe-cancel-id",
+        })).await
+    });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    manager.cancel("probe-cancel-id").await;
+    let err = tokio::time::timeout(Duration::from_secs(3), handle).await.unwrap().unwrap().unwrap_err();
+    assert_eq!(err.code, "CANCELLED");
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn collection_unifies_group_management_and_overrides_residual_update_url() {
+    use hghub_hpp::ipc::dispatch;
+
+    let (base, state, server) = server().await;
+    let collection_url = format!("{base}/collection.json");
+    let hpp_plugin = |version: &str, update_url: &str| {
+        format!(
+            "export const meta={{id:'fixture.col',name:'聚合源',version:'{version}',protocol:1,allowInsecureHttp:true,updateUrl:'{update_url}'}};\nexport default()=>({{media:{{getDetail(){{return{{id:'x',title:'x',playlists:[]}};}},resolvePlayback(){{return{{streams:[]}};}}}}}});"
+        )
+    };
+    let old_upstream = format!("{base}/old-upstream.js");
+    state.lock().unwrap().files.extend([
+        (
+            "/collection.json".into(),
+            collection(json!([
+                {"type":"hpp","url":"hpp/manifest.json"},
+                {"type":"tvbox","url":"box.json"},
+                {"type":"kazumi","url":"kazumi.json"},
+                {"type":"miru","url":"miru.json"},
+            ])),
+        ),
+        (
+            "/hpp/manifest.json".into(),
+            json!({"name":"HPP 子表","plugins":[{"id":"fixture.col","name":"聚合源","version":"1.0.0","url":"col.js"}]}).to_string(),
+        ),
+        ("/hpp/col.js".into(), hpp_plugin("1.0.0", &old_upstream)),
+        ("/old-upstream.js".into(), hpp_plugin("9.9.9", &old_upstream)),
+        ("/box.json".into(), json!({"sites":[{"key":"box1","name":"TVBox 子源","type":1,"api":"./vod"}]}).to_string()),
+        (
+            "/kazumi.json".into(),
+            json!({
+                "name":"Kazumi 子源","version":"1.0","baseURL":base,
+                "searchURL":format!("{base}/s?q=@keyword"),
+                "searchList":"//a","searchName":".","searchResult":".","chapterResult":"//a"
+            }).to_string(),
+        ),
+        (
+            "/miru.json".into(),
+            json!([{"package":"fixture.col.miru","name":"Miru 子源","type":"bangumi","version":"1.0.0","url":"miru.js"}]).to_string(),
+        ),
+        (
+            "/repo/miru.js".into(),
+            format!(
+                "// ==MiruExtension==\n// @name Miru 子源\n// @version 1.0.0\n// @package fixture.col.miru\n// @webSite {base}\n// @type bangumi\n// ==/MiruExtension==\nexport default class Ext extends Extension {{ async search(){{return [];}} async detail(url){{return {{title:'',episodes:[]}};}} async watch(){{return {{type:'mp4',url:''}};}} }}"
+            ),
+        ),
+    ]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let preview = collection_preview(&manager, &collection_url, "col-preview").await.unwrap();
+    let selected: Vec<String> = preview["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["key"].as_str().unwrap().to_owned())
+        .collect();
+    let report = manager
+        .apply_import(preview["token"].as_str().unwrap(), selected, false, false, "col-apply")
+        .await
+        .unwrap();
+    assert_eq!(report.items.len(), 4);
+    assert!(report.items.iter().all(|item| item.error.is_none()));
+    for plugin in manager.list().await {
+        let origin = plugin.origin.as_ref().unwrap();
+        assert_eq!(origin.collection.as_deref(), Some(collection_url.as_str()));
+        assert_eq!(origin.collection_name.as_deref(), Some("Fixture collection"));
+    }
+
+    // Disabling one member's group disables every format in the same collection.
+    dispatch(&manager, "groups.enable".into(), json!({"id":"fixture.col","enabled":false})).await.unwrap();
+    assert!(manager.list().await.iter().all(|p| !p.group_enabled && !p.enabled));
+    dispatch(&manager, "groups.enable".into(), json!({"id":"fixture.col","enabled":true})).await.unwrap();
+    assert!(manager.list().await.iter().all(|p| p.group_enabled && p.enabled));
+
+    // Updating fixture.col must follow the collection sub-source, ignoring residual meta.updateUrl.
+    state.lock().unwrap().files.extend([
+        (
+            "/hpp/manifest.json".into(),
+            json!({"name":"HPP 子表","plugins":[{"id":"fixture.col","name":"聚合源","version":"1.1.0","url":"col.js"}]}).to_string(),
+        ),
+        ("/hpp/col.js".into(), hpp_plugin("1.1.0", &old_upstream)),
+    ]);
+    let check = manager.check_updates(vec!["fixture.col".into()], "col-update-check").await.unwrap();
+    assert_eq!(check.statuses[0].status, "available");
+    assert_eq!(check.preview.items[0].version, "1.1.0");
+    assert!(!state.lock().unwrap().requests.iter().any(|(path, _)| path == "/old-upstream.js"));
+    let updated = manager
+        .apply_import(&check.preview.token, keys(&check.preview), false, false, "col-update-apply")
+        .await
+        .unwrap();
+    let updated_plugin = updated.items[0].plugin.as_ref().unwrap();
+    assert_eq!(updated_plugin.meta.version, "1.1.0");
+    assert_eq!(
+        updated_plugin.origin.as_ref().and_then(|o| o.collection.as_deref()),
+        Some(collection_url.as_str())
+    );
+    assert_eq!(
+        updated_plugin.origin.as_ref().and_then(|o| o.collection_name.as_deref()),
+        Some("Fixture collection")
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn collection_replaces_earlier_duplicates_and_migrates_library() {
+    use hghub_hpp::ipc::dispatch;
+
+    let (base, state, server) = server().await;
+    let collection_url = format!("{base}/ive4/collection.json");
+    let hpp_code = "export const meta={id:'fixture.dup',name:'HPP 重复源',version:'1.0.0',protocol:1,settings:[{key:'tag',type:'text',label:'标签'}]};export default()=>({media:{getDetail(){return{id:'m1',title:'片1',playlists:[]};},resolvePlayback(){return{streams:[]};}}});";
+    let kazumi_rule = |version: &str| {
+        json!({
+            "name":"共享番剧源","version":version,"baseURL":base,
+            "searchURL":format!("{base}/s?q=@keyword"),
+            "searchList":"//a","searchName":".","searchResult":".","chapterResult":"//a"
+        })
+    };
+    let box_cfg = json!({"sites":[{"key":"shared_box","name":"共享点播","type":1,"api":format!("{base}/vod")}]});
+    let m3u_text = format!("#EXTM3U\n#EXTINF:-1 tvg-id=\"c1\",频道一\n{base}/live/1.m3u8\n");
+
+    state.lock().unwrap().files.extend([
+        ("/old/manifest.json".into(), json!({"name":"旧列表","plugins":[{"id":"fixture.dup","name":"HPP 重复源","version":"1.0.0","url":"dup.js"}]}).to_string()),
+        ("/old/dup.js".into(), hpp_code.into()),
+        ("/old-box.json".into(), box_cfg.to_string()),
+        ("/ive4/collection.json".into(), json!({
+            "format":"freetv-collection","version":1,"name":"ive4/free-tv-plugins",
+            "sources":[
+                {"type":"hpp","url":"hpp/manifest.json"},
+                {"type":"kazumi","url":"kazumi/rule.json"},
+                {"type":"tvbox","url":"tvbox/config.json"},
+                {"type":"m3u","url":"live/tv.m3u"},
+            ]
+        }).to_string()),
+        ("/ive4/hpp/manifest.json".into(), json!({"name":"聚合 HPP","plugins":[{"id":"fixture.dup","name":"HPP 重复源","version":"1.0.0","url":"dup.js"}]}).to_string()),
+        ("/ive4/hpp/dup.js".into(), hpp_code.into()),
+        ("/ive4/kazumi/rule.json".into(), kazumi_rule("1.1").to_string()),
+        ("/ive4/tvbox/config.json".into(), box_cfg.to_string()),
+        ("/ive4/live/tv.m3u".into(), m3u_text.clone()),
+    ]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+
+    // 1. Install earlier standalone/pasted plugins from other origins.
+    let old_hpp = manager.preview_import(ImportKind::Hpp, vec![format!("{base}/old/manifest.json")], "old-hpp").await.unwrap();
+    manager.apply_import(&old_hpp.token, keys(&old_hpp), false, false, "old-hpp-apply").await.unwrap();
+    manager.settings_set("fixture.dup", "tag".into(), json!("kept-value")).await.unwrap();
+
+    let old_kaz = manager.preview_import(ImportKind::Kazumi, vec![kazumi_rule("1.0").to_string()], "old-kaz").await.unwrap();
+    let old_kaz_id = old_kaz.items[0].id.clone();
+    manager.apply_import(&old_kaz.token, keys(&old_kaz), false, false, "old-kaz-apply").await.unwrap();
+
+    let old_box = manager.preview_import(ImportKind::TvBox, vec![format!("{base}/old-box.json")], "old-box").await.unwrap();
+    let old_box_id = old_box.items[0].id.clone();
+    manager.apply_import(&old_box.token, keys(&old_box), false, false, "old-box-apply").await.unwrap();
+    dispatch(&manager, "proxy.plugin.set".into(), json!({"id":old_box_id,"mode":"direct"})).await.unwrap();
+
+    let old_m3u = dispatch(
+        &manager,
+        "distribution.preview".into(),
+        json!({"kind":"m3u","content":m3u_text,"requestId":"old-m3u"}),
+    )
+    .await
+    .unwrap();
+    let old_m3u_id = old_m3u["items"][0]["id"].as_str().unwrap().to_owned();
+    let old_m3u_key = old_m3u["items"][0]["key"].as_str().unwrap().to_owned();
+    manager
+        .apply_import(
+            old_m3u["token"].as_str().unwrap(),
+            vec![old_m3u_key],
+            false,
+            false,
+            "old-m3u-apply",
+        )
+        .await
+        .unwrap();
+
+    // Add library favorites and playback progress under the old Kazumi and TVBox IDs.
+    manager.library.operation("put", &json!({
+        "pluginId": old_kaz_id,
+        "item": {"id":"k1","title":"旧番剧"},
+        "favorite": true,
+        "tracking": true
+    })).unwrap();
+    manager.library.operation("progress.set", &json!({
+        "pluginId": old_kaz_id, "mediaId": "k1", "episodeId": "ep1", "positionSec": 120.0
+    })).unwrap();
+    manager.library.operation("put", &json!({
+        "pluginId": old_box_id,
+        "item": {"id":"b1","title":"旧电影"},
+        "favorite": true
+    })).unwrap();
+
+    // 2. Preview & import the collection; verify duplicate matching + compare + replacement.
+    let preview = collection_preview(&manager, &collection_url, "ive4-preview").await.unwrap();
+    let rows = preview["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[1]["replacesId"], old_kaz_id);
+    assert_eq!(rows[1]["installedVersion"], "1.0.0");
+    assert_eq!(rows[2]["replacesId"], old_box_id);
+    assert_eq!(rows[3]["replacesId"], old_m3u_id);
+
+    let cmp = dispatch(&manager, "distribution.compare".into(), json!({
+        "token": preview["token"],
+        "key": rows[1]["key"],
+        "requestId": "cmp-kazumi-replace",
+    })).await.unwrap();
+    assert_eq!(cmp["installedVersion"], "1.0.0");
+    assert_eq!(cmp["candidateVersion"], "1.1.0");
+
+    let selected: Vec<String> = rows.iter().map(|r| r["key"].as_str().unwrap().to_owned()).collect();
+    let report = manager
+        .apply_import(preview["token"].as_str().unwrap(), selected, false, false, "ive4-apply")
+        .await
+        .unwrap();
+    assert!(report.items.iter().all(|item| item.error.is_none()));
+    assert_eq!(report.items[1].replaced_id.as_deref(), Some(old_kaz_id.as_str()));
+    assert_eq!(report.items[2].replaced_id.as_deref(), Some(old_box_id.as_str()));
+    assert_eq!(report.items[3].replaced_id.as_deref(), Some(old_m3u_id.as_str()));
+
+    let installed = manager.list().await;
+    assert_eq!(installed.len(), 4);
+    assert!(!installed.iter().any(|p| p.meta.id == old_kaz_id || p.meta.id == old_box_id || p.meta.id == old_m3u_id));
+    for plugin in &installed {
+        let origin = plugin.origin.as_ref().unwrap();
+        assert_eq!(origin.collection.as_deref(), Some(collection_url.as_str()));
+        assert_eq!(origin.collection_name.as_deref(), Some("ive4/free-tv-plugins"));
+    }
+    let new_hpp = installed.iter().find(|p| p.meta.id == "fixture.dup").unwrap();
+    assert_eq!(new_hpp.origin.as_ref().unwrap().manifest.as_deref(), Some(format!("{base}/ive4/hpp/manifest.json").as_str()));
+    assert_eq!(manager.settings_get("fixture.dup").await.unwrap()["tag"], "kept-value");
+
+    let new_box = installed.iter().find(|p| p.meta.id == report.items[2].id).unwrap();
+    assert_eq!(new_box.proxy_mode, hghub_hpp::proxy::PluginMode::Direct);
+
+    let new_kaz_id = &report.items[1].id;
+    let new_box_id = &report.items[2].id;
+    let entries = manager.library.operation("list", &json!({})).unwrap();
+    let entries = entries.as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().any(|e| e["pluginId"] == *new_kaz_id && e["favorite"] == true && e["tracking"] == true && e["lastProgress"]["positionSec"] == 120.0));
+    assert!(entries.iter().any(|e| e["pluginId"] == *new_box_id && e["favorite"] == true));
+    assert!(!entries.iter().any(|e| e["pluginId"] == old_kaz_id || e["pluginId"] == old_box_id));
+    server.abort();
+}

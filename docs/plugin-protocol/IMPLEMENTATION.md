@@ -13,7 +13,7 @@ FreeTV 使用独立标识 `com.freelove.player`，首次启动为空片库。旧
 
 代理访问：应用分别保存代理来源与默认选路。接口和宿主管理的媒体按所属插件选路，独立解析器使用自己的设置。Windows、macOS、Linux、Android（含 TV）、iOS 和 HarmonyOS 的应用构建均启用内置代理。内置 meow-rs 使用本地 `main` 分支 `0.31.0`（`f4b42810`），启用完整的出站协议与复用传输（Shadowsocks 含内置插件、ShadowsocksR、Trojan、VLESS 含 Vision 与加密、VMess、Hysteria/Hysteria2、TUIC、AnyTLS、SSH、Snell、WireGuard、Mieru、MASQUE、TrustTunnel、mux，`load-balance` 启用 `public-suffix`）及加密/HTTP2/QUIC DNS（`dns-encrypted`、`dns-doh-h2`、`dns-quic`）；仅继续禁用外部 Shadowsocks 插件子进程及守护进程级监听/TUN/外部控制面板。支持最高 8 MiB 的 Clash/Mihomo YAML（含 `proxy-providers`/`rule-providers` 及其私有目录路径约束、生命周期刷新、`type: auto` 自适应切换组、`url-test`/`fallback` 熔断故障转移及 `proxies` 通配符展开）和节点链接列表及其 Base64 编码（逐行容错跳过不支持的链接并自动对重名/保留名去重）；YAML 导入默认采用宽容模式（按配置 `strict` 字段或默认为 `false`，跳过单个不受支持的节点/规则并将 `select`/`fallback` 组内不可用占位节点排在可用节点之后），仅黑名单剥离守护进程监听/路由接口字段，完整保留 `global-client-fingerprint`、`hosts`、`geox-url`、传输并发与保活配置，接入 `dns.respect-rules` 隧道拨号，并将 Mihomo DNS 的 `#` 代理/H3 标签、`dhcp://`、IP 引导后备及无匹配 `rule-set:` 策略条目规整为内核语法。可固定节点（含活跃 provider 成员）也可自动换节点（含对冲拨号、被动质量观测与周期健康探测）。GEOIP、GEOSITE 和 IP-ASN 使用保存在应用私有目录的数据库，在配置需要时由内核从默认来源或配置镜像按需下载缺失的库，并在返回脱敏错误分类的同时向诊断日志写入脱敏摘要，区分地理规则库缺失、provider 路径越界、DNS 配置与协议支持错误。HTTPS 订阅直接以 Clash UA 读取并可添加、修改、更新和删除，保存后应用。订阅名称优先取下载文件名，缺少文件名时显示主机名。自动选路在当前连接阶段切换，播放出口发生变化时复用已有的请求失败恢复和共享刷新。旧设置升级时保留联网行为和已保存的自定义地址。[真实宿主回归](../developers/testing.md#代理与-android-release)与 `builtin_proxy_import`、`builtin_proxy_geo` 覆盖实际转发、单插件覆盖、重定向换路、主用节点故障、`type: auto` 通配符展开与对冲/熔断切换、隧道内 TLS 提前断开换节点、媒体刷新、Mihomo 加密/QUIC DNS 与含 SSH 的多协议导入、8 MiB 上限、`proxy-providers`/`rule-providers` 与越界拒绝、宽容 YAML/链接列表导入及 GeoIP/ASN/GeoSite 规则库缺失报错区分。各端的验收记录见[支持状态](../developers/status.md)。
 
-来源管理：插件中心按原始列表地址与导入类型归组，支持启用、禁用、无效筛选及分组检测。抽查最多三个不同样本，复用常规解析器与宿主媒体传输；媒体探测使用独立轻量通道，支持 Range 拒绝后自动降级普通 GET、伪装头 TS 同步包识别及加密密钥校验。未通过抽查（含超时、网络异常、403/5xx 或媒体不可读）直接判为无效并记录耗时与网络错误标记；支持仅重测无效项。在分类页（及直播、图文、信息流子页面）遇到报错或空内容时，可在「设为无效片源」旁点击「诊断」打开片源诊断弹窗（即时抽查来源、探测站点跳转、切换单插件代理、查看链路诊断与运行日志、复制 AI 提示词、回填修复及跳转插件详情），也可直接手动「设为无效片源」并立即撤销，无需预先运行抽查。搜索入口按单次输入、单插件已保存测试词、全局默认多词（默认 `的,a`）顺序回退；插件详情页可修改测试词进行单次测试或持久化保存。应用设置支持配置自动检测周期（默认 3 天，可关闭或调整），到期后自动巡检全部已启用片源（含已标无效项）并自动同步无效与恢复状态，遇到断网或代理大面积异常时自动熔断跳过标记。检测并发数默认 8（可设为 1–32），单源检测时限默认 12 秒（可设为 1–60 秒）。验证入口为 Rust `source_health` 和浏览器 `--source-management`。
+来源管理：插件中心按原始列表地址与导入类型归组，支持启用、禁用、无效筛选及分组检测。抽查最多三个不同样本，复用常规解析器与宿主媒体传输；媒体探测使用独立轻量通道，支持 Range 拒绝后自动降级普通 GET、伪装头 TS 同步包识别及加密密钥校验。未通过抽查（含超时、网络异常、403/5xx 或媒体不可读）直接判为无效并记录耗时与网络错误标记；支持仅重测无效项。在分类页（及直播、图文、信息流子页面）遇到报错或空内容时，可在「设为无效片源」旁点击「诊断」打开片源诊断弹窗（即时抽查来源、探测站点跳转、切换单插件代理、查看链路诊断与运行日志、复制 AI 提示词、回填修复及跳转插件详情），也可直接手动「设为无效片源」并立即撤销，无需预先运行抽查。搜索入口按单次输入、单插件已保存测试词、全局默认多词（默认 `的,a`）顺序回退；插件详情页可修改测试词进行单次测试或持久化保存。应用设置支持配置自动检测周期（默认 3 天，可关闭或调整），到期后自动巡检全部已启用片源（含已标无效项）并自动同步无效与恢复状态，遇到断网或代理大面积异常时自动熔断跳过标记。检测与批量导入并发数默认 8（可设为 1–32），单源检测时限默认 12 秒（可设为 1–60 秒）。验证入口为 Rust `source_health`、`distribution` 和浏览器 `--source-management`。
 
 偏好与本地片库：可设置启动页面、首页自动播放、首页来源和分类卡片列数。非首页启动和未手动开始的禁用自动播放首页不发起首页内容与播放请求。桌面窗口默认按显示器可用区域计算初始尺寸。开启「记住窗口位置和大小」后，应用保存普通窗口的位置、尺寸和最大化状态。Chromium 67 实测确认搜索封面比例、倍速按钮居中及点击修复。
 
@@ -24,9 +24,9 @@ FreeTV 使用独立标识 `com.freelove.player`，首次启动为空片库。旧
 | 层 | 实现 |
 | --- | --- |
 | 独立宿主 | `src-tauri/crates/hpp`，不依赖原短剧平台 API、凭据、媒体解密逻辑 |
-| 插件管理 | 原生多文件选择、粘贴、URL 和本地或远程列表默认按内容识别 FreeTV、TVBox、Kazumi 和 Miru。可逐行粘贴多个地址，预览后批量保存远程列表订阅，保留各列表识别出的类型。确认选项后在后台导入，插件中心显示每项进度，结束时 Toast 汇报结果并更新已安装列表。安装失败项可使用临时令牌在后台重试，累计结果按原条目更新。元信息、版本及来源校验，降级显式选择，启停、初始化重试、移除、索引恢复 |
-| 插件来源聚合 | 自动读取 HTTPS 清单、GitHub 仓库首页和 `owner/repo` 简写，按子来源展开 HPP、TVBox、Kazumi、Miru，支持按 ID 选装与来源级错误隔离。每个清单保存为一条本机订阅，单项更新沿用子来源。Rust 回归覆盖仓库简写、来源身份、重定向、限制、取消、重复 ID、刷新和 WebDAV v3 本机订阅保留。Windows Chrome 与真实 Rust/QuickJS 联调验证分组、互斥选择和刷新默认选择。原生界面待设备验收。详见[聚合清单协议](01-plugin-file.md#34-插件来源聚合清单) |
-| 插件组启停 | 按导入类型和列表地址归组。关闭整组时停用各成员并释放会话。单项开关保存在插件索引，重新开启整组时恢复。覆盖重启、更新和导入到已关闭的组 |
+| 插件管理 | 原生多文件选择、粘贴、URL 和本地或远程列表默认按内容识别 FreeTV、TVBox、Kazumi 和 Miru。可逐行粘贴多个地址，预览后批量保存远程列表订阅，保留各列表识别出的类型。确认选项后在后台导入，插件中心显示每项进度，结束时 Toast 汇报结果并更新已安装列表。安装失败项可使用临时令牌在后台重试，累计结果按原条目更新。元信息、版本及来源校验，预览标识版本关系与本机健康摘要，按条目放行降级，未确认降级在结果页独立闭环确认或忽略，提供静态差异对比（`distribution.compare`）与独立沙箱隔离试测（`distribution.probeCompare`），降级前强制保存快照并支持结果页就地抽查与一键回退，启停、初始化重试、移除、索引恢复。验证入口为 Rust `distribution` 与浏览器 `--import-auto` |
+| 插件来源聚合 | 自动读取 HTTPS 清单、GitHub 仓库首页和 `owner/repo` 简写，按子来源展开 HPP、TVBox、Kazumi、Miru 与 M3U，支持按 ID 选装与来源级错误隔离。每个清单保存为一条本机订阅；已安装成员统一归入同一个 `聚合` 分组进行启停、检测与更新，保留各自的格式标签，更新时优先沿用聚合子来源（忽略残留 `meta.updateUrl`）并保持聚合归属；同时支持跨地址识别并替代本地原有的同规则 Kazumi、同站点 TVBox 与同频道 M3U，自动迁移设置、代理、修复规则与本地片库收藏/追更/进度并移除旧条目。Rust 回归覆盖仓库简写、来源身份、重定向、限制、取消、重复 ID、统一分组启停、残留 `updateUrl` 优先级、跨地址替代与片库迁移、刷新和 WebDAV v3 本机订阅保留。Windows Chrome 与真实 Rust/QuickJS 联调验证分组、互斥选择和刷新默认选择。原生界面待设备验收。详见[聚合清单协议](01-plugin-file.md#34-插件来源聚合清单) |
+| 插件组启停 | 按所属聚合清单或导入类型与列表地址归组。关闭整组时停用各成员并释放会话。单项开关保存在插件索引，重新开启整组时恢复。覆盖重启、更新和导入到已关闭的组 |
 | WebDAV 配置同步 | 默认坚果云目录可在测试连接时创建。v3 使用 Gzip 压缩和密码加密，包含插件文件、全部已保存设置、线路、自定义站点与自动调整设置、来源和可同步的订阅。聚合订阅保存在本机。支持合并、条件覆盖、一键拉取、自动安装缺失插件和应用配置，兼容旧 JSON 和 Gzip。测试连接成功后记住本机凭据。本地 WebDAV 夹具覆盖无引号版本标识、并发冲突、备份密码和 v1 至 v3 的缺失插件恢复，Windows 凭据管理器已验证保存与恢复 |
 | 打开媒体 | 由宿主识别网络视频或 HLS，按原生选择授权访问本地视频。磁力或种子复用 BT 会话 |
 | M3U 直播列表 | 导入地址、文件或文本，提供直播分组和频道，远程列表可订阅刷新。真实宿主回归覆盖 HLS 识别和刷新时的频道 ID。Chromium 联调验证切台和两种播放格式 |
@@ -423,6 +423,13 @@ exFAT 工作目录不支持硬链接；如 MSVC 报增量缓存调试信息损�
 - 并行续播与适配器详情复用：「继续观看」入口不阻塞等待 `media.getDetail`，详情页内存缓存延长至 5 分钟；TVBox（非 spider）与 Kazumi 对同一作品保留 60 秒 / 最多 8 条详情缓存，正常 `play` 复用最近一次 `getDetail` 或 `resolvePlayback` 结果，`reason: "refresh"` 强制回源刷新并绕过 HTTP 缓存。
 - 多级缓存与秒开优化（L1 内存 / L2 磁盘快照 / L3 HTTP 与媒体环缓）：`ipc::dispatch_inner` 装箱重型异步分支以消除 Windows 调试栈溢出；`Route::persistent_key` 分离重启持久代理键与运行期路径指纹，使 `auto` 代理下公开内容快照可跨重启复用（在途写操作仍校对运行时 `proxy_fingerprint`）；`Kind::Content` 上限扩至 32 MiB，支持 `media.getDetail` / `media.listEpisodes`（10 分钟）、`search.search` 首屏与首页/分类列表（5 分钟）、`search.trending` / `search.getFilters`（15 分钟）、`catalog.getCategories` / `catalog.getFilters`（30 分钟）的按方法磁盘新鲜度，并通过 `content.snapshot { withMeta: true }` 支持「L1 命中直返 → L2 新鲜提权直返 → L2 过期先展示再后台刷新」。前端卡片点击统一透传 `MediaItem` 预填，`PluginMediaDetail` 在命中 L2 详情时立即可交互选集与起播；分类目录与首屏分页、搜索结果（含 L1 即刻就绪与过期回退保留）及筛选优先读缓渲染；`search.suggest` 保持仅 60 秒 L1 内存缓存。
 - 新增回归：`tests/proxy_failover.rs` 验证自动选路按出口隔离 HTTP/HLS/视频缓存、停泊会话 HLS/MP4 环形复用、`no-cache` 旁路、`media.activity` 边界与 `auto` 代理内容快照跨重启复用；`tests/disk_cache.rs` 验证搜索/详情快照新鲜度与私有内容隔离；`tests/distribution.rs` 验证 TVBox/Kazumi 详情复用与刷新旁路；`scripts/test-recent-session.mjs` 与 `scripts/test-multilevel-cache.mjs` 验证前端停泊生命周期及多级缓存 L1/L2 SWR 流程。
+
+## 2026-12-12 按视频类型分类浏览
+
+- 设置与模式切换：`Preferences.categoryMode`（默认 `"source"` 保留原「按片源」单源视图，可在「设置 → 外观 → 分类方式」切为 `"type"`「按视频类型」视图并持久化）。
+- 目录快照复用与增量扫描：`source_health.rs` 在来源抽查读取 `catalog.getCategories` 时同步保存 L2 内容快照；`useCategoryDirectoryIndex` 优先水合本地 L1/L2 目录快照，无任何本地目录索引时自动按受控并发扫描首批最多 8 个片源，其余未建档来源通过顶部「扫描目录」按设置并发补齐。
+- 多层分类识别与跨源聚合：`categoryTaxonomy.ts` 结合来源能力（`live`/`feed`/`articles`、Kazumi）、站点指纹（识别不含“短剧”字样的纯短剧站及纯动漫站）、通用栏目词典与二级子题材提取、被动样本特征推断以及敏感栏目隔离（未开启「显示成人内容」时默认过滤）；`useTypeFeed` 分波次并发拉取 `catalog.list` 并复用 `SearchIndex` 合并同名同年份作品，支持跨源栏目查找、来源筛选/移出聚合、手动调整与脱敏 AI 批量 JSON 回填。
+- 验证边界：单元测试 `tests/category-taxonomy.test.mjs`、Rust `tests/source_health.rs`、Chromium/QuickJS `--type-category` 与既有 `--browsing`/`--preferences` 回归、`pnpm build`、`pnpm docs:build` 与 `pnpm docs:test` 覆盖（真实移动与电视设备交互待验收）。
 
 ## 引擎补丁
 

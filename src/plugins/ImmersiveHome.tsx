@@ -197,7 +197,7 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
             <GlassButton material="clear" size="md" optics={FREETV_MEDIA_OPTICS} className="!text-white" onClick={available.length ? settings : manage}>{available.length ? "选择片源" : "添加片源"}</GlassButton>
           </>}
       </div>}
-    {!!Object.keys(errors).length&&<details className="hpp-home-errors"><summary>{Object.keys(errors).length} 个片源暂不可用</summary>{Object.values(errors).map(e=><Notice key={e} error={e}/>)}<Button size="sm" onClick={()=>void load()}>重试片源</Button></details>}
+    {!!Object.keys(errors).length&&<details className="hpp-home-errors"><summary>{Object.keys(errors).length} 个片源暂不可用</summary>{Object.values(errors).map(e=><Notice key={e} error={e}/>)}<Button size="sm" onClick={()=>void load()}>重试</Button></details>}
   </div>;
 }
 
@@ -245,8 +245,8 @@ export function SourcePicker({ opening, plugins, close, manage }: { opening: Sou
           : <p className="hpp-muted">还没有可播放的片源。</p>)}
         <footer>
           <Button onClick={() => { dismiss(); manage(); }}>管理插件</Button>
-          <Button onClick={() => { setMode("multiple"); setIds([]); }}>清空选择</Button>
-          <Button variant="primary" onClick={event => { setPrefs({ homeMode: mode, homeIds: ids }); dismiss(event.detail > 0); }}>保存选择</Button>
+          <Button onClick={() => { setMode("multiple"); setIds([]); }}>清空</Button>
+          <Button variant="primary" onClick={event => { setPrefs({ homeMode: mode, homeIds: ids }); dismiss(event.detail > 0); }}>保存</Button>
         </footer>
       </div>
     </GlassCard>

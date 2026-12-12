@@ -101,12 +101,12 @@ export default function DownloadsPage({ active, onBack }: { active: boolean; onB
         {item.error && <p role="alert">{item.error}</p>}
         <div className="hpp-header-tools">
           {(item.state === "running" || item.state === "queued") &&
-            <Button size="sm" disabled={!!working} onClick={() => void operate("pause", item)}>暂停下载</Button>}
+            <Button size="sm" disabled={!!working} onClick={() => void operate("pause", item)}>暂停</Button>}
           {(item.state === "paused" || item.state === "failed") &&
-            <Button size="sm" disabled={!!working} onClick={() => void operate("resume", item)}>继续下载</Button>}
+            <Button size="sm" disabled={!!working} onClick={() => void operate("resume", item)}>继续</Button>}
           {item.state === "complete" &&
-            <Button size="sm" disabled={!!working} onClick={() => void operate("open", item)}>离线观看</Button>}
-          <Button size="sm" disabled={!!working} onClick={() => void operate("remove", item)}>删除下载</Button>
+            <Button size="sm" disabled={!!working} onClick={() => void operate("open", item)}>播放</Button>}
+          <Button size="sm" disabled={!!working} onClick={() => void operate("remove", item)}>删除</Button>
         </div>
       </li>)}
     </ul>

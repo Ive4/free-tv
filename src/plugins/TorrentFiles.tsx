@@ -16,6 +16,6 @@ export default function TorrentFiles({ files, busy, onChoose, onCancel }: {
         </Button>
       </li>)}
     </ul>
-    <Button size="sm" onClick={onCancel}>取消选文件</Button>
+    <Button size="sm" onClick={onCancel}>取消</Button>
   </section>;
 }

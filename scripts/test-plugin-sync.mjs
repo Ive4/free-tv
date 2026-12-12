@@ -107,7 +107,7 @@ export async function testPluginSync({ page, dispatch, root, report }) {
     await panel.getByLabel("WebDAV 密码").fill("wrong");
     await panel.getByRole("button", { name: "测试连接" }).click();
     await panel.getByRole("alert").waitFor();
-    assert.equal(await panel.getByRole("button", { name: "上传完整备份" }).isEnabled(), false);
+    assert.equal(await panel.getByRole("button", { name: "上传备份" }).isEnabled(), false);
     await panel.getByLabel("WebDAV 密码").fill("fixture");
     await panel.getByRole("button", { name: "测试连接" }).click();
     await panel.getByText("连接成功", { exact: true }).waitFor();
@@ -115,7 +115,7 @@ export async function testPluginSync({ page, dispatch, root, report }) {
 
     const password = panel.getByLabel("备份密码", { exact: true });
     const passphrase = "browser backup passphrase";
-    const upload = panel.getByRole("button", { name: "上传完整备份" });
+    const upload = panel.getByRole("button", { name: "上传备份" });
     const confirm = panel.getByRole("button", { name: "确认上传" });
     const cancel = panel.getByRole("button", { name: "取消" });
     assert.equal(await upload.isEnabled(), false);
@@ -153,7 +153,7 @@ export async function testPluginSync({ page, dispatch, root, report }) {
     await openSync.click();
     await panel.getByRole("button", { name: "测试连接" }).click();
     await panel.getByText("连接成功", { exact: true }).waitFor();
-    const pull = panel.getByRole("button", { name: "拉取并同步到本机" });
+    const pull = panel.getByRole("button", { name: "拉取同步" });
     assert.equal((await dispatch({ action: "updates.state", params: {} })).value.subscriptions.length, 0);
     const preferences = await page.evaluate(() => JSON.parse(localStorage.getItem("hpp.preferences")));
     await password.fill("wrong backup passphrase");

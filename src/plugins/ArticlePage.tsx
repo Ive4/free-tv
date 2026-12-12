@@ -33,12 +33,12 @@ export function ArticleList({ plugin, onBack, open, manage }: { plugin: Installe
       {busy && <LoadingStatus>正在读取图文…</LoadingStatus>}
       {!busy && page && !page.items.length && <p className="cinema-content-state">暂无图文</p>}
       <div className="cinema-content-actions">
-        {error && <Button size="sm" onClick={() => void load()}>重试图文</Button>}
+        {error && <Button size="sm" onClick={() => void load()}>重试</Button>}
         {!plugin.sourceInvalid && (error || (!busy && page && !page.items.length)) && <>
           <Button size="sm" disabled={marking} onClick={() => setDiagnosis({ scene: "图文", error: error || "暂无图文", onRetry: () => void load() })}>诊断</Button>
-          <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>
+          <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效</Button>
         </>}
-        {page?.next && <Button size="sm" loading={busy && !!page} onClick={() => void load(page.next || undefined)}>更多图文</Button>}
+        {page?.next && <Button size="sm" loading={busy && !!page} onClick={() => void load(page.next || undefined)}>加载更多</Button>}
       </div>
     </div>
     {diagnosis && (
@@ -73,8 +73,8 @@ export default function ArticlePage({ plugin, articleId, onBack, openMedia, acti
       {detail.contentHtml !== undefined ? <ArticleHtml plugin={plugin} html={detail.contentHtml}/> : <p className="hpp-article-text">{detail.contentText || detail.summary}</p>}
       {play && <ContentPlayer plugin={plugin} action="article.prepare" contentId={articleId} active={active}/>}
       <div className="cinema-content-actions">
-        {!play && !!detail.streams?.length && <Button variant="primary" size="sm" onClick={() => setPlay(true)}>播放文内视频</Button>}
-        {detail.mediaId && plugin.methods.includes("media.getDetail") && <Button size="sm" onClick={() => openMedia(detail.mediaId!)}>查看关联作品</Button>}
+        {!play && !!detail.streams?.length && <Button variant="primary" size="sm" onClick={() => setPlay(true)}>播放视频</Button>}
+        {detail.mediaId && plugin.methods.includes("media.getDetail") && <Button size="sm" onClick={() => openMedia(detail.mediaId!)}>关联作品</Button>}
       </div>
       {active && <><MediaInteractions plugin={plugin} detail={detail} kind="article"/><CommentsPanel plugin={plugin} articleId={articleId}/></>}
     </article>}</div>

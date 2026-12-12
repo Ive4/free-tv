@@ -6,6 +6,7 @@ import type { HandoffStart } from "./remote/playbackHandoff";
 import type { MediaItem } from "./plugins/protocol";
 import type { SourceStart } from "./plugins/sourceMatching";
 import type { RemoteImport } from "./plugins/PluginDistribution";
+import type { CategoryLaunchTarget, SearchLaunchTarget } from "./plugins/detailCategory";
 export type Tab = "home" | "category" | "search" | "profile";
 export type Theme = "dark" | "light";
 export const NAV_SIZES = {
@@ -35,6 +36,8 @@ function useApplication() {
   const [desktopTvMode, setDesktopTvMode] = useState(() => !isMobile && read<boolean>("hpp.desktopTvMode", false) === true);
   const isTv = isAndroidTv;
   const [tab, setTabRaw] = useState<Tab>(startPage), [stack, setStack] = useState<Page[]>([]);
+  const [categoryLaunch, setCategoryLaunch] = useState<CategoryLaunchTarget | null>(null);
+  const [searchLaunch, setSearchLaunch] = useState<SearchLaunchTarget | null>(null);
   const [muteOnStartup, setMuteOnStartup] = useState(() => read<boolean>("hpp.startMuted", false) === true);
   const [volume, setVolume] = useState(() => { const v = read("hpp.volume", 0.7); return typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.7; });
   const [watching, setWatching] = useState(false);
@@ -77,7 +80,26 @@ function useApplication() {
     try { updateRememberWindow(await invoke<boolean>("window_remember_set", { remember })); }
     finally { setWindowPreferencePending(false); }
   }, []);
-  const setTab = useCallback((tab: Tab) => { setTabRaw(tab); setStack([]); }, []);
+  const setTab = useCallback((tab: Tab) => {
+    setCategoryLaunch(null);
+    setSearchLaunch(null);
+    setTabRaw(tab);
+    setStack([]);
+  }, []);
+  const openCategory = useCallback((target: CategoryLaunchTarget) => {
+    setSearchLaunch(null);
+    setCategoryLaunch(target);
+    setTabRaw("category");
+    setStack([]);
+  }, []);
+  const clearCategoryLaunch = useCallback(() => setCategoryLaunch(null), []);
+  const openSearch = useCallback((query: string) => {
+    setCategoryLaunch(null);
+    setSearchLaunch({ query, nonce: crypto.randomUUID() });
+    setTabRaw("search");
+    setStack([]);
+  }, []);
+  const clearSearchLaunch = useCallback(() => setSearchLaunch(null), []);
   const openSettings = useCallback(() => setStack(pages => {
     const index = pages.findIndex(page => page.kind === "settings");
     if (index < 0) return [...pages, { kind: "settings", key: crypto.randomUUID() }];
@@ -91,7 +113,7 @@ function useApplication() {
   const push = useCallback((p: PageInput) => setStack(old => [...old, { ...p, key: crypto.randomUUID() }]), []);
   const replace = useCallback((p: PageInput) => setStack(old => [...old.slice(0, -1), { ...p, key: crypto.randomUUID() }]), []);
   const pop = useCallback(() => setStack(old => old.slice(0, -1)), []);
-  return { watching, setWatching, platform, isTv, desktopTvMode, setDesktopTvMode, theme, setTheme, motionLevel, setMotionLevel, navSize, setNavSize, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, openSettings, openPluginImport, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, rememberWindow, setRememberWindow, windowPreferencePending, error };
+  return { watching, setWatching, platform, isTv, desktopTvMode, setDesktopTvMode, theme, setTheme, motionLevel, setMotionLevel, navSize, setNavSize, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, openCategory, categoryLaunch, clearCategoryLaunch, openSearch, searchLaunch, clearSearchLaunch, openSettings, openPluginImport, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, rememberWindow, setRememberWindow, windowPreferencePending, error };
 }
 const Context = createContext<ReturnType<typeof useApplication>>(null!);
 export const useStore = () => useContext(Context);

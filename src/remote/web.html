@@ -35,7 +35,7 @@ SOFTWARE.
     <header><h1>手机遥控</h1><button id="disconnect" type="button" hidden>断开</button></header>
     <p id="status" role="status">正在连接电视…</p>
     <form id="connect" hidden>
-      <button type="submit" class="primary">连接电视</button>
+      <button type="submit" class="primary">连接</button>
     </form>
     <form id="takeover" hidden role="alertdialog" aria-labelledby="takeover-title" aria-describedby="takeover-help">
       <h2 id="takeover-title">电视已有客户端连接</h2>
@@ -58,7 +58,7 @@ SOFTWARE.
         <div id="episode-picker" hidden>
           <select id="episode-page" aria-label="分集范围" hidden></select>
           <fieldset id="episode-choices" aria-label="分集"></fieldset>
-          <button type="button" id="load-episodes" hidden>加载更多分集</button>
+          <button type="button" id="load-episodes" hidden>加载更多</button>
         </div>
       </section>
       <div class="remote-navigation" role="group" aria-label="手动遥控">
@@ -89,7 +89,7 @@ SOFTWARE.
             <textarea id="import-addresses" rows="4" placeholder="每行一个 HTTP 或 HTTPS 地址" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="import-help"></textarea>
             <p id="import-help">局域网网页只发送公开地址。请在电视上读取并确认导入。</p>
             <label class="public"><input id="import-public" type="checkbox">这些地址可公开分享</label>
-            <div class="row"><button id="send-sources" type="submit" class="primary" disabled>发送地址到电视</button></div>
+            <div class="row"><button id="send-sources" type="submit" class="primary" disabled>发送地址</button></div>
           </form>
         </details>
         <details id="app-transfer" hidden>
@@ -98,7 +98,7 @@ SOFTWARE.
             <p>选择手机上的插件，发送后在电视上确认导入。</p>
             <label class="public" hidden><input id="transfer-all" type="checkbox">全选</label>
             <div id="transfer-list" role="group" aria-label="已安装插件"></div>
-            <div class="row"><button id="send-plugins" type="submit" class="primary" disabled>发送所选插件</button></div>
+            <div class="row"><button id="send-plugins" type="submit" class="primary" disabled>发送插件</button></div>
           </form>
         </details>
         <details>
@@ -111,7 +111,7 @@ SOFTWARE.
             <label class="public"><input id="public" type="checkbox">此内容可公开分享</label>
             <div class="row">
               <button id="bind" type="button" hidden>改填当前字段</button>
-              <button id="send-text" type="submit" class="primary" disabled>发送到电视</button>
+              <button id="send-text" type="submit" class="primary" disabled>发送</button>
             </div>
           </form>
         </details>

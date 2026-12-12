@@ -9,7 +9,7 @@ export default function PluginListFeedback({ state, retry, media = false }: {
 }) {
   if (state.kind === "failed") return <>
     <p role="alert" className="hpp-error">插件列表加载失败 · {state.error}</p>
-    <Button size="sm" onClick={() => void retry()}>重新加载插件</Button>
+    <Button size="sm" onClick={() => void retry()}>重试</Button>
   </>;
   return <LoadingStatus media={media}>正在加载插件…</LoadingStatus>;
 }

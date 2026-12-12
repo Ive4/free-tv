@@ -176,17 +176,58 @@ async fn dispatch_inner(
             };
             json!(Box::pin(manager.preview_input(mode, input, text(p, "requestId")?)).await?)
         }
-        "distribution.apply" => json!(
-            Box::pin(manager.apply_import(
+        "distribution.apply" => {
+            let allow_downgrade_keys: std::collections::HashSet<String> = match p.get("allowDowngradeKeys") {
+                None | Some(Value::Null) => std::collections::HashSet::new(),
+                Some(value) => serde_json::from_value(value.clone())
+                    .map_err(|_| PluginError::invalid("allowDowngradeKeys 必须为字符串数组"))?,
+            };
+            json!(
+                Box::pin(manager.apply_import_with_options(
+                    text(p, "token")?,
+                    serde_json::from_value(p["selected"].clone())
+                        .map_err(|_| PluginError::invalid("缺少 selected 数组"))?,
+                    p["allowDowngrade"].as_bool().unwrap_or(false),
+                    allow_downgrade_keys,
+                    p["installOnly"].as_bool().unwrap_or(false),
+                    p["preserveUnselected"].as_bool().unwrap_or(false),
+                    p["concurrency"]
+                        .as_u64()
+                        .map(|value| value.clamp(1, 32) as usize)
+                        .unwrap_or(8),
+                    text(p, "requestId")?
+                ))
+                .await?
+            )
+        }
+        "distribution.compare" => json!(
+            Box::pin(manager.compare_import(
                 text(p, "token")?,
-                serde_json::from_value(p["selected"].clone())
-                    .map_err(|_| PluginError::invalid("缺少 selected 数组"))?,
-                p["allowDowngrade"].as_bool().unwrap_or(false),
-                p["installOnly"].as_bool().unwrap_or(false),
+                text(p, "key")?,
                 text(p, "requestId")?
             ))
             .await?
         ),
+        "distribution.probeCompare" => {
+            let query = p.get("query").and_then(|v| (!v.is_null()).then_some(v)).map(|value| {
+                value.as_str().ok_or_else(|| PluginError::invalid("检测片名必须是文本"))
+            }).transpose()?;
+            let timeout_sec = p.get("timeoutSec").and_then(|v| (!v.is_null()).then_some(v)).map(|value| {
+                value.as_u64().filter(|seconds| (1..=60).contains(seconds))
+                    .ok_or_else(|| PluginError::invalid("检测超时必须为 1 至 60 秒的整数"))
+            }).transpose()?;
+            json!(
+                Box::pin(manager.probe_compare_import(
+                    text(p, "token")?,
+                    text(p, "key")?,
+                    query,
+                    timeout_sec,
+                    p["recheckInstalled"].as_bool().unwrap_or(false),
+                    text(p, "requestId")?
+                ))
+                .await?
+            )
+        }
         "distribution.progress" => json!(manager.import_progress(text(p, "requestId")?)),
         "distribution.discard" => {
             manager.discard_import(text(p, "token")?);

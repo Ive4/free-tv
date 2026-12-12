@@ -112,13 +112,71 @@ export interface RepairApplyResult {
   summary: string;
   plugin: InstalledPlugin;
 }
+export type VersionRelation = "new" | "upgrade" | "same" | "downgrade";
+export interface InstalledSummary {
+  version: string;
+  status: InstalledPlugin["status"];
+  enabled: boolean;
+  sourceInvalid: boolean;
+  sourceCheck?: SourceCheck;
+  originLocation?: string;
+  sameOrigin: boolean;
+  hasSiteOverride: boolean;
+  hasDetectedSiteChange: boolean;
+  imageRuleCount: number;
+  hasImageFailure: boolean;
+  canRestore: boolean;
+  sameCode?: boolean;
+}
+export interface ImportComparison {
+  id: string;
+  name: string;
+  candidateVersion: string;
+  installedVersion: string;
+  versionRelation: VersionRelation;
+  sameCode: boolean;
+  codeSizeInstalled: number;
+  codeSizeCandidate: number;
+  installed: InstalledSummary;
+  candidateOrigin: string;
+  recommendation: "keep" | "consider" | "neutral";
+  reasons: string[];
+  metaChanges: { field: string; label: string; installed: string; candidate: string }[];
+  hostChanges: { added: string[]; removed: string[]; commonCount: number };
+  diff: {
+    minified: boolean;
+    addedLines: number;
+    removedLines: number;
+    truncated: boolean;
+    lines: { kind: "context" | "add" | "remove"; text: string }[];
+  };
+}
+export interface ProbeSideCheck {
+  version: string;
+  status: InstalledPlugin["status"];
+  check?: SourceCheck;
+  error?: PluginFailure;
+  methods?: string[];
+  matches?: string[];
+  durationMs: number;
+}
+export interface ProbeCompareResult {
+  id: string;
+  name: string;
+  kind: "source" | "resolver";
+  installed: ProbeSideCheck;
+  candidate: ProbeSideCheck;
+  verdict: "prefer_candidate" | "prefer_installed" | "tie" | "inconclusive";
+  verdictMessage: string;
+  sandboxNote: string;
+}
 export interface InstalledPlugin {
   meta: PluginMeta; enabled: boolean; source?: string; status: "ready" | "unloaded" | "failed" | "incompatible" | "disabled";
   configuredEnabled?: boolean; groupEnabled?: boolean;
   methods: string[]; error?: PluginFailure; endpoint: { id: string; label?: string; url: string } | null;
   siteBaseUrl?: string; siteOverride?: SiteOverride; siteAutoAdjust?: boolean; detectedSiteChange?: DetectedSiteChange;
   revision: string;
-  origin?: { kind: string; location: string; manifest?: string; manifestName?: string }; canRestore?: boolean;
+  origin?: { kind: string; location: string; manifest?: string; manifestName?: string; collection?: string; collectionName?: string }; canRestore?: boolean;
   sourceCheck?: SourceCheck;
   sourceCheckQuery?: string;
   sourceInvalid?: boolean;

@@ -107,7 +107,7 @@ export async function testLibrarySync({ page, browser, connectPage, dispatch, ro
       await target.getByRole("navigation", { name:"主导航" }).getByRole("button", { name:"设置",exact:true }).click();
       await target.getByText("WebDAV 片库同步", { exact:true }).click();
       await target.getByLabel("片库同步密码").fill(password);
-      await target.getByRole("button", { name:"启用同步",exact:true }).click();
+      await target.getByRole("button", { name:"启用",exact:true }).click();
       await target.getByRole("status").filter({ hasText:"上次成功" }).waitFor();
     };
     await enable(page);
@@ -119,7 +119,7 @@ export async function testLibrarySync({ page, browser, connectPage, dispatch, ro
     offline = true;
     const card = page.locator(".hpp-local-entry").filter({ hasText:item.title });
     await card.locator("summary").click();
-    await card.getByRole("button", {name:"取消本地收藏",exact:true}).click();
+    await card.getByRole("button", {name:"取消收藏",exact:true}).click();
     await card.waitFor({ state:"detached" });
     await op(secondDispatch, "library.tracking.sync", {
       pluginId:identity.pluginId,item,enable:true,playlistId:"main",episodes:[{id:"ep",index:1,label:"第一集"}],

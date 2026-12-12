@@ -387,6 +387,157 @@ impl Library {
         Ok(LibrarySyncReport { last_success_at, changed })
     }
 
+    pub(crate) fn migrate_plugin(&self, from_id: &str, to_id: &str) -> Result<bool> {
+        if from_id == to_id || from_id.is_empty() || to_id.is_empty() {
+            return Ok(false);
+        }
+        let mut lock = self
+            .data
+            .lock()
+            .map_err(|_| PluginError::internal("片库锁不可用"))?;
+        let mut data = lock.clone();
+        let mut changed = false;
+
+        let rekey_owner = |owner_key: &str| -> Option<(String, String)> {
+            let (plugin, media): (String, String) = serde_json::from_str(owner_key).ok()?;
+            (plugin == from_id).then(|| (key(&[to_id, &media]), media))
+        };
+
+        let old_entries: Vec<(String, Value)> = data
+            .entries
+            .iter()
+            .filter_map(|(k, v)| rekey_owner(k).map(|_| (k.clone(), v.clone())))
+            .collect();
+        for (old_key, mut old_entry) in old_entries {
+            let Some((new_key, _)) = rekey_owner(&old_key) else { continue };
+            changed = true;
+            data.entries.remove(&old_key);
+            old_entry["pluginId"] = json!(to_id);
+            if let Some(last) = old_entry.get_mut("lastProgress").and_then(Value::as_object_mut) {
+                last.insert("pluginId".into(), json!(to_id));
+            }
+            let had_fav = old_entry["favorite"] == true;
+            let had_track = old_entry["tracking"] == true;
+            match data.entries.get_mut(&new_key) {
+                Some(existing) => {
+                    if old_entry["updatedAt"].as_u64().unwrap_or(0)
+                        > existing["updatedAt"].as_u64().unwrap_or(0)
+                    {
+                        existing["item"] = old_entry["item"].clone();
+                        existing["updatedAt"] = old_entry["updatedAt"].clone();
+                        if old_entry.get("lastProgress").is_some() {
+                            existing["lastProgress"] = old_entry["lastProgress"].clone();
+                        }
+                    }
+                    if had_fav {
+                        existing["favorite"] = json!(true);
+                    }
+                    if had_track {
+                        existing["tracking"] = json!(true);
+                    }
+                }
+                None => {
+                    data.entries.insert(new_key.clone(), old_entry);
+                }
+            }
+            if had_fav {
+                data.edit_flag(&new_key, LibraryFlag::Favorite);
+            }
+            if had_track {
+                data.edit_flag(&new_key, LibraryFlag::Tracking);
+            }
+            if data.sync.favorites.contains_key(&old_key) {
+                data.edit_flag(&old_key, LibraryFlag::Favorite);
+            }
+            if data.sync.following.contains_key(&old_key) {
+                data.edit_flag(&old_key, LibraryFlag::Tracking);
+            }
+        }
+
+        let old_progress: Vec<(String, Value)> = data
+            .progress
+            .iter()
+            .filter_map(|(k, v)| {
+                let (plugin, _, _, _) = history_identity(k).ok()?;
+                (plugin == from_id).then(|| (k.clone(), v.clone()))
+            })
+            .collect();
+        for (old_pkey, mut record) in old_progress {
+            let Ok((_, media, playlist, episode)) = history_identity(&old_pkey) else {
+                continue;
+            };
+            changed = true;
+            data.progress.remove(&old_pkey);
+            let new_pkey =
+                serde_json::to_string(&json!([to_id, media, playlist, episode])).unwrap();
+            record["pluginId"] = json!(to_id);
+            let replace = data.progress.get(&new_pkey).is_none_or(|existing| {
+                record["at"].as_u64().unwrap_or(0) >= existing["at"].as_u64().unwrap_or(0)
+            });
+            if replace {
+                data.progress.insert(new_pkey.clone(), record);
+            }
+            data.edit_history(new_pkey);
+            if data.sync.history.contains_key(&old_pkey) {
+                data.edit_history(old_pkey);
+            }
+        }
+
+        let old_tracking: Vec<(String, TrackedEpisodes)> = data
+            .tracking
+            .iter()
+            .filter_map(|(k, v)| rekey_owner(k).map(|_| (k.clone(), v.clone())))
+            .collect();
+        for (old_key, state) in old_tracking {
+            let Some((new_key, _)) = rekey_owner(&old_key) else { continue };
+            changed = true;
+            data.tracking.remove(&old_key);
+            match data.tracking.get_mut(&new_key) {
+                Some(existing) => existing.merge(&state),
+                None => {
+                    data.tracking.insert(new_key.clone(), state);
+                }
+            }
+            if let (Some(state), Some(entry)) =
+                (data.tracking.get(&new_key), data.entries.get_mut(&new_key))
+            {
+                state.write_badge(entry);
+            }
+        }
+
+        let mut next_associations = BTreeMap::new();
+        let mut assoc_changed = false;
+        for (k, group) in &data.associations {
+            let new_k = rekey_owner(k).map_or_else(|| k.clone(), |(nk, _)| {
+                assoc_changed = true;
+                nk
+            });
+            let mut new_group = BTreeSet::new();
+            for member in group {
+                if let Some((nm, _)) = rekey_owner(member) {
+                    assoc_changed = true;
+                    new_group.insert(nm);
+                } else {
+                    new_group.insert(member.clone());
+                }
+            }
+            next_associations
+                .entry(new_k)
+                .and_modify(|existing: &mut BTreeSet<String>| existing.extend(new_group.clone()))
+                .or_insert(new_group);
+        }
+        if assoc_changed {
+            changed = true;
+            data.associations = next_associations;
+        }
+
+        if changed {
+            atomic_write(&self.path, &serde_json::to_vec(&data).unwrap())?;
+            *lock = data;
+        }
+        Ok(changed)
+    }
+
     pub fn operation(&self, action: &str, p: &Value) -> Result<Value> {
         let mut lock = self
             .data

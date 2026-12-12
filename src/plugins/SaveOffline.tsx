@@ -24,7 +24,7 @@ export default function SaveOffline({ media, title, trackSelection }: {
     }
   }
   return <div>
-    <Button size="sm" disabled={busy} onClick={() => void save()}>保存离线</Button>
+    <Button size="sm" disabled={busy} onClick={() => void save()}>离线下载</Button>
     {message && <p role="status">{message}</p>}
   </div>;
 }

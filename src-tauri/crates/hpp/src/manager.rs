@@ -21,6 +21,8 @@ use std::{
 mod distribution;
 #[path = "distribution_collection.rs"]
 mod distribution_collection;
+#[path = "distribution_compare.rs"]
+mod distribution_compare;
 #[path = "content_snapshot.rs"]
 mod content_snapshot;
 #[path = "endpoints.rs"]
@@ -34,12 +36,24 @@ mod source_health;
 #[path = "updater.rs"]
 mod updater;
 pub use distribution::{
-    DocumentReader, ImportKind, ImportPreview, ImportReport, ImportSourceGroup, PluginOrigin,
-    PluginTransferFile, SubscriptionKind, UpdateCheck,
+    DocumentReader, ImportDowngradePending, ImportKind, ImportPreview, ImportReport,
+    ImportSourceGroup, InstalledSummary, PluginOrigin, PluginTransferFile, SubscriptionKind,
+    UpdateCheck, VersionRelation,
 };
+pub use distribution_compare::{ImportComparison, ProbeCompareResult};
 pub(crate) use distribution::{ImportInput, PreviewMode};
 pub use source_health::{AvailabilityChange, SourceCheck, SourceCheckUpdate, SourceTarget};
 pub use updater::{Subscription, UpdatePolicy, UpdateState};
+
+struct StagedInstall {
+    guard: tokio::sync::OwnedMutexGuard<Installed>,
+    can_restore: bool,
+    existing: Option<Arc<tokio::sync::Mutex<Installed>>>,
+    old_code: Option<Vec<u8>>,
+    file: PathBuf,
+    id: String,
+    replaced_id: Option<String>,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Discovery {
@@ -868,6 +882,68 @@ impl PluginManager {
         }
         let _ = self.save().await;
     }
+    pub(crate) fn media_capabilities_snapshot(&self) -> crate::capabilities::MediaCapabilities {
+        self.media_capabilities.lock().unwrap().clone()
+    }
+    pub(crate) async fn stop_all_workers_and_wait(&self) {
+        let list = self
+            .plugins
+            .read()
+            .await
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for plugin in list {
+            let worker = plugin.lock().await.worker.take();
+            if let Some(worker) = worker {
+                let _ = worker.stop_and_wait().await;
+            }
+        }
+    }
+    pub(crate) async fn install_sandbox_plugin(
+        &self,
+        code: String,
+        source: Option<String>,
+        origin: Option<PluginOrigin>,
+        proxy_mode: crate::proxy::PluginMode,
+        enabled: bool,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<PluginInfo> {
+        let _mutation = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+            guard = self.mutation.lock() => guard,
+        };
+        let copy = code.clone();
+        let meta = tokio::task::spawn_blocking(move || runtime::inspect(&copy))
+            .await
+            .map_err(|_| PluginError::internal("插件检查失败"))??;
+        let mut staged = self
+            .stage_install_locked(
+                code,
+                meta,
+                source,
+                origin,
+                true,
+                Some(enabled),
+                None,
+                None,
+                false,
+                false,
+                false,
+                cancel,
+            )
+            .await?;
+        staged.guard.entry.proxy_mode = proxy_mode;
+        staged.guard.network.set_proxy_mode(proxy_mode);
+        if enabled {
+            self.initialize_if_needed(&mut staged.guard).await;
+        }
+        let info = self.info(&staged.guard);
+        drop(staged.guard);
+        self.save().await?;
+        Ok(info)
+    }
     pub async fn import_code(
         &self,
         code: String,
@@ -889,6 +965,8 @@ impl PluginManager {
             location: source.clone().unwrap_or_else(|| "粘贴的内容".into()),
             manifest: None,
             manifest_name: None,
+            collection: None,
+            collection_name: None,
         });
         self.install_code(
             code,
@@ -958,7 +1036,7 @@ impl PluginManager {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn install_code_locked_with_backup(
+    pub(crate) async fn install_staged_for_batch(
         &self,
         code: String,
         meta: Meta,
@@ -967,14 +1045,68 @@ impl PluginManager {
         allow_downgrade: bool,
         enabled: Option<bool>,
         expected_revision: Option<&str>,
+        replaces_id: Option<&str>,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<(PluginInfo, Option<String>)> {
+        let mut staged = {
+            let _mutation = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                guard = self.mutation.lock() => guard,
+            };
+            self.stage_install_locked(
+                code,
+                meta,
+                source,
+                origin,
+                allow_downgrade,
+                enabled,
+                expected_revision,
+                replaces_id,
+                false,
+                false,
+                false,
+                cancel,
+            )
+            .await?
+        };
+        let replaced_id = staged.replaced_id.take();
+        self.initialize_if_needed(&mut staged.guard).await;
+        let mut info = self.info(&staged.guard);
+        info.can_restore = staged.can_restore;
+        Ok((info, replaced_id))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn stage_install_locked(
+        &self,
+        code: String,
+        meta: Meta,
+        source: Option<String>,
+        origin: Option<PluginOrigin>,
+        allow_downgrade: bool,
+        enabled: Option<bool>,
+        expected_revision: Option<&str>,
+        replaces_id: Option<&str>,
         restoring: bool,
         force_backup: bool,
+        track_rollback: bool,
         cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<PluginInfo> {
+    ) -> Result<StagedInstall> {
         if cancel.is_cancelled() {
             return Err(PluginError::cancelled());
         }
-        let existing = self.plugins.read().await.get(&meta.id).cloned();
+        let existing_same = self.plugins.read().await.get(&meta.id).cloned();
+        let replaced_target = if existing_same.is_none() {
+            replaces_id
+                .filter(|old_id| *old_id != meta.id)
+                .and_then(|old_id| {
+                    let plugins = self.plugins.try_read().ok()?;
+                    plugins.get(old_id).cloned().map(|p| (old_id.to_owned(), p))
+                })
+        } else {
+            None
+        };
         let mut settings = BTreeMap::new();
         let mut endpoint = Value::Null;
         let mut site_override = None;
@@ -987,15 +1119,30 @@ impl PluginManager {
         let mut image_rules = Vec::new();
         let mut previous = None;
         let previous_file = self.root.join(&meta.id).join("plugin.previous.json");
+        let existing = existing_same.clone().or_else(|| replaced_target.as_ref().map(|(_, p)| p.clone()));
+        let existing_id = if existing_same.is_some() {
+            meta.id.as_str()
+        } else if let Some((old_id, _)) = &replaced_target {
+            old_id.as_str()
+        } else {
+            meta.id.as_str()
+        };
         if let Some(p) = &existing {
             let p = p.lock().await;
             if expected_revision.is_some_and(|r| r != p.revision) {
                 return Err(PluginError::invalid("插件已变化，请重新检查更新"));
             }
-            if model::version(&meta.version)? < model::version(&p.entry.meta.version)?
-                && !allow_downgrade
-            {
-                return Err(PluginError::invalid("该版本更低；确认降级后再导入"));
+            let candidate_ver = model::version(&meta.version)?;
+            let installed_ver = model::version(&p.entry.meta.version)?;
+            let is_downgrade = candidate_ver < installed_ver;
+            if is_downgrade && !allow_downgrade {
+                let mut err = PluginError::invalid("该版本更低；确认降级后再导入");
+                err.details = Some(json!({
+                    "reason": "downgrade",
+                    "installedVersion": p.entry.meta.version,
+                    "candidateVersion": meta.version,
+                }));
+                return Err(err);
             }
             settings = p.entry.settings.clone();
             endpoint = p.entry.endpoint.clone();
@@ -1007,11 +1154,20 @@ impl PluginManager {
             source_check_query = p.entry.source_check_query.clone();
             proxy_mode = p.entry.proxy_mode;
             image_rules = p.entry.image_rules.clone();
-            if !restoring && (p.entry.usable || (force_backup && !previous_file.exists())) {
-                previous = Some(distribution::Snapshot {
-                    code: std::fs::read_to_string(self.root.join(&meta.id).join("plugin.js"))?,
-                    entry: p.entry.clone(),
-                });
+            if existing_same.is_some() {
+                let healthy = p.error.is_none()
+                    && p.source_error.is_none()
+                    && p.worker.as_ref().and_then(Worker::fault).is_none();
+                let should_backup = !restoring
+                    && (p.entry.usable
+                        || (is_downgrade && healthy)
+                        || ((force_backup || is_downgrade) && !previous_file.exists()));
+                if should_backup {
+                    previous = Some(distribution::Snapshot {
+                        code: std::fs::read_to_string(self.root.join(existing_id).join("plugin.js"))?,
+                        entry: p.entry.clone(),
+                    });
+                }
             }
         } else if expected_revision.is_some() {
             return Err(PluginError::invalid("插件已移除，请重新导入"));
@@ -1036,6 +1192,16 @@ impl PluginManager {
         }
         let dir = self.root.join(&meta.id);
         std::fs::create_dir_all(&dir)?;
+        if let Some((old_id, _)) = &replaced_target {
+            let old_dir = self.root.join(old_id);
+            for file_name in ["store.json", "cookies.json"] {
+                let from = old_dir.join(file_name);
+                let to = dir.join(file_name);
+                if from.exists() && !to.exists() {
+                    let _ = std::fs::copy(&from, &to);
+                }
+            }
+        }
         let file = dir.join("plugin.js");
         if let Some(previous) = previous {
             atomic_write(
@@ -1046,7 +1212,7 @@ impl PluginManager {
         }
         // Keep stale references from reinitializing against a replaced file. Wait for the old
         // thread to finish before reopening storage/cookies, so final writes are visible.
-        let old_code = std::fs::read(&file).ok();
+        let old_code = track_rollback.then(|| std::fs::read(&file).ok()).flatten();
         let mut entry = IndexEntry {
             meta: meta.clone(),
             enabled: enabled.unwrap_or(was_enabled),
@@ -1088,8 +1254,10 @@ impl PluginManager {
             code_digest,
             &code,
         )?;
-        if let Some(old) = old_guard.as_ref() {
-            p.store = old.store.clone();
+        if existing_same.is_some() {
+            if let Some(old) = old_guard.as_ref() {
+                p.store = old.store.clone();
+            }
         }
         if cancel.is_cancelled() {
             return Err(PluginError::cancelled());
@@ -1099,29 +1267,88 @@ impl PluginManager {
             old.retired = true;
         }
         drop(old_guard);
-        self.sessions.release_plugin(&meta.id);
+        let mut migrated_from = None;
+        if let Some((old_id, _)) = &replaced_target {
+            self.sessions.release_plugin(old_id);
+            self.plugins.write().await.remove(old_id);
+            self.library.migrate_plugin(old_id, &meta.id)?;
+            if let (Ok(target), Ok(root)) = (self.root.join(old_id).canonicalize(), self.root.canonicalize()) {
+                if target.parent() == Some(root.as_path()) {
+                    let _ = std::fs::remove_dir_all(target);
+                }
+            }
+            self.disk_cache.remove_provider(old_id);
+            self.sessions.remove_provider_cache(old_id);
+            self.image_diagnostics.clear(old_id);
+            let _ = self.dismiss_update(old_id);
+            migrated_from = Some(old_id.clone());
+        } else {
+            self.sessions.release_plugin(&meta.id);
+        }
         self.image_diagnostics.clear(&meta.id);
-        self.initialize_if_needed(&mut p).await;
-        let mut info = self.info(&p);
-        info.can_restore = dir.join("plugin.previous.json").exists();
-        self.plugins
-            .write()
-            .await
-            .insert(meta.id.clone(), Arc::new(tokio::sync::Mutex::new(p)));
+        let can_restore = dir.join("plugin.previous.json").exists();
+        let plugin = Arc::new(tokio::sync::Mutex::new(p));
+        let guard = plugin.clone().lock_owned().await;
+        self.plugins.write().await.insert(meta.id.clone(), plugin);
+        Ok(StagedInstall {
+            guard,
+            can_restore,
+            existing: existing_same,
+            old_code,
+            file,
+            id: meta.id,
+            replaced_id: migrated_from,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn install_code_locked_with_backup(
+        &self,
+        code: String,
+        meta: Meta,
+        source: Option<String>,
+        origin: Option<PluginOrigin>,
+        allow_downgrade: bool,
+        enabled: Option<bool>,
+        expected_revision: Option<&str>,
+        restoring: bool,
+        force_backup: bool,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<PluginInfo> {
+        let mut staged = self
+            .stage_install_locked(
+                code,
+                meta,
+                source,
+                origin,
+                allow_downgrade,
+                enabled,
+                expected_revision,
+                None,
+                restoring,
+                force_backup,
+                true,
+                cancel,
+            )
+            .await?;
+        self.initialize_if_needed(&mut staged.guard).await;
+        let mut info = self.info(&staged.guard);
+        info.can_restore = staged.can_restore;
+        drop(staged.guard);
         if let Err(e) = self.save().await {
-            if let Some(new) = self.plugins.write().await.remove(&meta.id) {
+            if let Some(new) = self.plugins.write().await.remove(&staged.id) {
                 if let Some(w) = new.lock().await.worker.take() {
                     w.stop();
                 }
             }
-            if let Some(bytes) = old_code {
-                atomic_write(&file, &bytes)?;
+            if let Some(bytes) = staged.old_code {
+                atomic_write(&staged.file, &bytes)?;
             } else {
-                let _ = std::fs::remove_file(&file);
+                let _ = std::fs::remove_file(&staged.file);
             }
-            if let Some(old) = existing {
+            if let Some(old) = staged.existing {
                 old.lock().await.retired = false;
-                self.plugins.write().await.insert(meta.id, old);
+                self.plugins.write().await.insert(staged.id, old);
             }
             return Err(e);
         }

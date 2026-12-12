@@ -48,7 +48,7 @@
 }
 .cinema-home-empty h1 { font-size: var(--hg-page-title-size); font-weight: 650; line-height: 1.2; }
 .cinema-history h2 { font-size: clamp(18px, 2vw, 24px); font-weight: 650; }
-.cinema-home-empty button:not([data-glass-host]), .cinema-hero-controls .cinema-actions button:not([data-glass-host]), .cinema-pager button:not([data-glass-host]) {
+.cinema-home-empty button:not([data-glass-host]):not(.player-control), .cinema-hero-controls .cinema-actions button:not([data-glass-host]):not(.player-control), .cinema-pager button:not([data-glass-host]) {
   position: relative;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-width: 44px; min-height: 44px; padding: 0 15px; color: #fafafa;

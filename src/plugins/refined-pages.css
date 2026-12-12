@@ -75,8 +75,8 @@
 .refined-search .search-scope-sources label:has(:focus-visible),
 :is([data-tv], [data-desktop-tv][data-input=keyboard]) .refined-search .search-scope-sources label:focus-within { background: var(--p-hover); color: var(--p-on); }
 .refined-search .search-scope-sources input:focus { outline: none !important; }
-.refined-search .refined-scope .browse-filters { gap: 8px; margin: 0; padding-top: 12px; border-top: 1px solid var(--surface-border); }
-.refined-search .refined-scope .browse-filters :is(label, button) { max-width: 100%; overflow-wrap: anywhere; }
+.refined-search .refined-scope .browse-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 12px 0 0; border-top: 1px solid var(--surface-border); background: transparent; border-radius: 0; }
+.refined-search .refined-scope .browse-filters button { max-width: 100%; overflow-wrap: anywhere; }
 .refined-search .search-scope-manage { justify-self: start; min-height: 36px; font-size: 13px; }
 .refined-search-idle {display:grid;grid-template-columns:minmax(0,1.4fr) minmax(240px,1fr);gap:24px;align-items:start}
 .refined-search-recents {display:grid;gap:16px}
@@ -153,7 +153,7 @@
 .refined-page .hpp-preview-strip {gap:14px}
 .refined-page .hpp-preview-strip .hpp-media-card {flex:0 0 140px}
 .refined-page .hpp-preview-strip .hpp-poster {aspect-ratio:2/3}
-.refined-page .hpp-category-tree,.refined-page .browse-filters {padding:12px;background:var(--p-s1);border-radius:var(--r-lg)}
+.refined-page .hpp-category-tree {padding:12px;background:var(--p-s1);border-radius:var(--r-lg)}
 .refined-page .hpp-plugin-group>h2 {font-size:13px;color:var(--p-dim);margin:12px 12px 8px}
 .refined-page .hpp-installed {display:block;padding:4px;background:var(--p-s1);border:1px solid var(--surface-border);border-radius:var(--r-lg)}
 .refined-page .hpp-installed:empty {display:none}
@@ -411,7 +411,7 @@
 .refined-mobile.refined-search .refined-search-scroll {padding:8px 16px 24px}
 .refined-mobile.refined-search .refined-scope-segments > .hg-segment,
 .refined-mobile.refined-search .search-scope-sources label,
-.refined-mobile.refined-search .refined-scope .browse-filters :is(label, button),
+.refined-mobile.refined-search .refined-scope .browse-filters button,
 .refined-mobile.refined-search .search-scope-manage {
   min-height: 44px;
 }

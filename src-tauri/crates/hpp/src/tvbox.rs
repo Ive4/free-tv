@@ -184,6 +184,28 @@ impl Site {
             include_str!("tvbox.js")
         )
     }
+
+    pub(crate) fn duplicate_match_tier(&self, other: &Self, new_name: &str, old_name: &str) -> u8 {
+        match (&self.spider, &other.spider) {
+            (Some(s), Some(os)) => {
+                if s.key == os.key && s.ext == os.ext {
+                    2
+                } else if s.key == os.key && (self.api == other.api || old_name == new_name) {
+                    1
+                } else {
+                    0
+                }
+            }
+            (None, None) => {
+                if self.xml == other.xml && self.api == other.api {
+                    2
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        }
+    }
 }
 
 pub(crate) fn source_id(location: &str, key: &str) -> String {
@@ -239,6 +261,8 @@ struct Video {
     remarks: String,
     #[serde(rename(deserialize = "year", serialize = "vod_year"))]
     year: String,
+    #[serde(rename(deserialize = "type", serialize = "type_name"))]
+    type_name: String,
     #[serde(rename(deserialize = "dl", serialize = "lines"))]
     downloads: DownloadList,
 }

@@ -22,7 +22,7 @@ export async function testResolverPreferences({ page, dispatch, base, output, re
   assert((await dispatch({ action: "import", params: { code: `export const meta={id:"${failingId}",name:"记忆解析器失败",version:"1.0.0",protocol:1,kind:"resolver",matches:["playback-a.example"]};export default hg=>({resolver:{resolve(){throw new hg.PluginError("NETWORK","虚构解析失败");}}});` } })).ok);
   const preferences = async () => { const result = await dispatch({ action: "resolver.preferences.get", params: {} }); assert(result.ok); return result.value; };
   const chooser = page.getByRole("region", { name: "解析器选择", exact: true });
-  const choose = name => chooser.getByRole("button", { name: `使用解析器 · ${name}`, exact: true });
+  const choose = name => chooser.getByRole("button", { name, exact: true });
   const selected = async name => { await choose(name).and(page.locator(".selected")).waitFor(); assert.match(await choose(name).getAttribute("class"), /selected/); };
   const playing = () => page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.3);
   const openDetail = async () => {
@@ -85,7 +85,7 @@ export async function testResolverPreferences({ page, dispatch, base, output, re
   await page.waitForFunction(() => !document.querySelector('.hpp-resolver-preferences')?.textContent.includes("playback-a.example"));
   assert.deepEqual(await preferences(), { "playback-b.example": ids[1] });
   await page.screenshot({ path: join(output, "resolver-preference-settings.png") });
-  await settings.getByRole("button", { name: "清空解析器偏好", exact: true }).click();
+  await settings.getByRole("button", { name: "清空", exact: true }).click();
   await settings.getByText(/暂无记住的站点/).waitFor(); assert.deepEqual(await preferences(), {});
   await page.reload(); await openSettings(page);
   await settings.locator('summary').click();

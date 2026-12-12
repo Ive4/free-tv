@@ -80,6 +80,7 @@ export default function RepairBackfillForm({
   const [repairInput, setRepairInput] = useState("");
   const [preview, setPreview] = useState<RepairPreviewResult | null>(null);
   const [allowDowngrade, setAllowDowngrade] = useState(false);
+  const [downgradePrompt, setDowngradePrompt] = useState<string | null>(null);
 
   useEffect(() => {
     if (autoFocus) textareaRef.current?.focus();
@@ -95,6 +96,7 @@ export default function RepairBackfillForm({
         input: repairInput,
       });
       setPreview(res);
+      setDowngradePrompt(null);
     } catch (failure) {
       setPreview(null);
       if (!isCancelledPluginError(failure)) onError(pluginError(failure));
@@ -117,9 +119,18 @@ export default function RepairBackfillForm({
       setRepairInput("");
       setPreview(null);
       setAllowDowngrade(false);
+      setDowngradePrompt(null);
       await onApplied(res);
     } catch (failure) {
-      if (!isCancelledPluginError(failure)) onError(pluginError(failure));
+      if (!isCancelledPluginError(failure)) {
+        const details = (failure as { details?: { reason?: unknown; installedVersion?: unknown; candidateVersion?: unknown } } | null)?.details;
+        if (details?.reason === "downgrade") {
+          const cand = typeof details.candidateVersion === "string" ? `v${details.candidateVersion}` : "目标版本";
+          const inst = typeof details.installedVersion === "string" ? `v${details.installedVersion}` : "当前版本";
+          setDowngradePrompt(`${cand} 低于 ${inst}，请勾选下方确认降级后再点「应用」`);
+        }
+        onError(pluginError(failure));
+      }
     } finally {
       onPendingOp(null);
     }
@@ -134,6 +145,7 @@ export default function RepairBackfillForm({
       const restored = await request<InstalledPlugin>("restore", { id: plugin.meta.id });
       setPreview(null);
       setAllowDowngrade(false);
+      setDowngradePrompt(null);
       await onRestored(restored);
     } catch (failure) {
       if (!isCancelledPluginError(failure)) onError(pluginError(failure));
@@ -155,6 +167,7 @@ export default function RepairBackfillForm({
         onChange={event => {
           setRepairInput(event.target.value);
           setPreview(null);
+          setDowngradePrompt(null);
         }}
       />
       <div className="plugin-repair-actions">
@@ -164,7 +177,7 @@ export default function RepairBackfillForm({
           disabled={busy || !repairInput.trim()}
           onClick={() => void handlePreview()}
         >
-          解析预览
+          预览
         </Button>
         <Button
           variant="primary"
@@ -173,7 +186,7 @@ export default function RepairBackfillForm({
           disabled={busy || !repairInput.trim()}
           onClick={() => void handleApply()}
         >
-          应用修复
+          应用
         </Button>
         {plugin.canRestore && (
           <Button
@@ -183,7 +196,7 @@ export default function RepairBackfillForm({
             onClick={() => void handleRestore()}
           >
             {pendingOp !== "restore" && <IRefresh size={14} />}
-            恢复上一版本
+            恢复旧版
           </Button>
         )}
       </div>
@@ -213,6 +226,21 @@ export default function RepairBackfillForm({
               <span>允许降级版本</span>
             </label>
           )}
+        </div>
+      )}
+      {!preview && downgradePrompt && (
+        <div className="plugin-repair-preview" role="status">
+          <p className="plugin-repair-warning">{downgradePrompt}</p>
+          <label className="plugin-repair-downgrade">
+            <Checkbox
+              size="sm"
+              theme={theme}
+              checked={allowDowngrade}
+              disabled={busy}
+              onChange={setAllowDowngrade}
+            />
+            <span>允许降级版本</span>
+          </label>
         </div>
       )}
       {inlineError && (

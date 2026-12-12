@@ -18,6 +18,7 @@ import { pendingUpdates, type UpdatePolicy } from "./updateClient";
 import { DEFAULT_SOURCE_CHECK_QUERY, MAX_SOURCE_CHECK_CONCURRENCY, MAX_SOURCE_CHECK_TIMEOUT, SOURCE_CHECK_AUTO_DAYS_OPTIONS } from "./useSourceChecks";
 import { Setting } from "./Setting";
 import { LibrarySyncSetting } from "./LibrarySync";
+import { phoneCommand, type Devices } from "../remote/phoneClient";
 import { GlassInput } from "../components/liquid-glass/glass-input";
 import { useGlassPreferences } from "../components/liquidGlassSupport";
 import "./cinema-management.css";
@@ -32,10 +33,23 @@ export default function ApplicationSettings({ managePlugins, setDesktopTvMode, c
   useGlassPreferences();
   const app = useStore(), host = useHost(), [error, setError] = useState("");
   const [picker, setPicker] = useState<SourcePickerOpening>(null);
+  const [smartEnabled, setSmartEnabled] = useState<boolean | null>(null);
   const available = playbackSources(host.discoverySources), selected = available.filter(p => host.prefs.homeIds.includes(p.meta.id));
   const request = usePluginRequests(), [resolverPrefs, setResolverPrefs] = useState<Record<string, string>>({}), [clearingKey, setClearingKey] = useState<string | null>(null);
   const clearing = clearingKey !== null;
   useEffect(() => { let live = true; void request<Record<string, string>>("resolver.preferences.get").then(p => { if (live) setResolverPrefs(p); }).catch(e => { if (live) setError(pluginError(e)); }); return () => { live = false; }; }, [request]);
+  useEffect(() => {
+    if (!isMobile || app.isTv || !active) return;
+    let live = true;
+    const refresh = () => {
+      void phoneCommand<Devices>({ kind: "list", refresh: false }).then(value => {
+        if (live) setSmartEnabled(value.smart);
+      }).catch(() => {});
+    };
+    refresh();
+    window.addEventListener("hghub.remoteCapabilities", refresh);
+    return () => { live = false; window.removeEventListener("hghub.remoteCapabilities", refresh); };
+  }, [app.isTv, active]);
   const updates = pendingUpdates(host.updates).length;
   const clearResolver = async (site?: string) => {
     setClearingKey(site ? `site:${site}` : "all"); setError("");
@@ -112,6 +126,13 @@ export default function ApplicationSettings({ managePlugins, setDesktopTvMode, c
           </GlassNativeSelect>
         </Setting>
         <Setting icon={<IGrid size={16}/>} title="每行卡片数"><GlassNativeSelect className="settings-select" aria-label="每行卡片数" value={app.cardColumns} onChange={e=>app.setCardColumns(Number(e.target.value))}><option value={0}>自动</option>{[4,5,6,7,8].map(n=><option value={n} key={n}>{n}</option>)}</GlassNativeSelect></Setting>
+        <Setting icon={<ILayers size={16}/>} title="分类方式">
+          <GlassNativeSelect className="settings-select" aria-label="分类方式" value={host.prefs.categoryMode}
+            onChange={e => host.setPrefs({ categoryMode: e.target.value === "type" ? "type" : "source" })}>
+            <option value="source">按片源</option>
+            <option value="type">按视频类型</option>
+          </GlassNativeSelect>
+        </Setting>
         <Setting icon={<IHome size={16}/>} title="启动后打开"><GlassNativeSelect className="settings-select" aria-label="启动后打开" value={app.startPage} onChange={e=>app.setStartPage(e.target.value as Tab)}><option value="home">首页</option><option value="search">搜索</option><option value="category">分类</option><option value="profile">我的</option></GlassNativeSelect></Setting>
         {!isMobile&&<Setting icon={<ISquare size={16}/>} title="记住窗口位置和大小" description="下次启动恢复上次关闭时的窗口">
           <Toggle label="记住窗口位置和大小" on={app.rememberWindow === true} disabled={app.rememberWindow === null || app.windowPreferencePending}
@@ -142,9 +163,9 @@ export default function ApplicationSettings({ managePlugins, setDesktopTvMode, c
       </Section>
       <Section title="插件与内容">
         <Setting icon={<IPlayF size={16}/>} title="媒体文件与地址">
-          <Button className="settings-action" onClick={() => app.push({kind:"openMedia"})}>打开媒体</Button>
+          <Button className="settings-action" onClick={() => app.push({kind:"openMedia"})}>打开</Button>
         </Setting>
-        <Setting icon={<ILayers size={16}/>} title="检测并发数" description="同时检测的插件数量。下次检测时生效。">
+        <Setting icon={<ILayers size={16}/>} title="检测并发数" description="同时检测或批量导入的插件数量。下次执行时生效。">
           <GlassNativeSelect className="settings-select" aria-label="检测并发数" value={host.prefs.sourceCheckConcurrency}
             onChange={event => host.setPrefs({ sourceCheckConcurrency: Number(event.target.value) })}>
             {Array.from({ length: MAX_SOURCE_CHECK_CONCURRENCY }, (_, index) => <option key={index + 1}>{index + 1}</option>)}
@@ -190,7 +211,7 @@ export default function ApplicationSettings({ managePlugins, setDesktopTvMode, c
               <Button className="settings-action shrink-0" aria-label={`忘记 ${site} 的解析器`} loading={clearingKey === `site:${site}`} disabled={clearing} onClick={()=>void clearResolver(site)}>忘记</Button>
             </div>)}
             {!Object.keys(resolverPrefs).length && <p>暂无记住的站点。</p>}
-            <Button className="settings-action self-end" loading={clearingKey === "all"} disabled={clearing || !Object.keys(resolverPrefs).length} onClick={()=>void clearResolver()}>清空解析器偏好</Button>
+            <Button className="settings-action self-end" loading={clearingKey === "all"} disabled={clearing || !Object.keys(resolverPrefs).length} onClick={()=>void clearResolver()}>清空</Button>
           </div>
         </details>
       </Section>
@@ -210,6 +231,13 @@ export default function ApplicationSettings({ managePlugins, setDesktopTvMode, c
       <Section title="存储">
         <CacheSettingsEntry/>
       </Section>
+      {isMobile && !app.isTv && <Section title="智能">
+        <button type="button" className="settings-entry" onClick={() => app.push({ kind: "remoteSmart" })}>
+          <Setting icon={<ISparkF size={16}/>} title="智能服务" description={smartEnabled === null ? "语音指令与离线语音" : smartEnabled ? "已开启" : "已关闭"}>
+            <IChevR size={16}/>
+          </Setting>
+        </button>
+      </Section>}
       <Section title="关于"><Setting icon={<IInfo size={16}/>} title={`FreeTV ${APP_VERSION}`} description="由用户自行导入内容源与解析器的插件视频播放器"/><AppUpdateSetting/></Section>
     </div></div>
     <SourcePicker opening={picker} plugins={available} close={()=>setPicker(null)} manage={managePlugins}/>
@@ -252,7 +280,7 @@ function AppUpdateSetting() {
   return <div>
     <Setting icon={<IRefresh size={16}/>} title="应用更新" description={<span role="status">{message}</span>}>
       <div className="flex flex-col items-stretch gap-2">
-        {release?.available && <Button className="settings-action" variant="primary" loading={opening} disabled={checking} onClick={() => void open()}>{opening ? "正在打开…" : "前往下载"}</Button>}
+        {release?.available && <Button className="settings-action" variant="primary" loading={opening} disabled={checking} onClick={() => void open()}>{opening ? "打开中…" : "去下载"}</Button>}
         <Button className="settings-action" loading={checking} disabled={opening} onClick={() => void check()}>{checking ? "检查中…" : release ? "重新检查" : "检查更新"}</Button>
       </div>
     </Setting>

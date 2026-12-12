@@ -77,43 +77,38 @@
   position: absolute;
   right: 8px;
   top: 8px;
-  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
-.hg-titlebar > .win-caption-buttons:not([data-glass-host]) {
-  overflow: hidden;
-  border: 1px solid var(--surface-border);
-  background: var(--hg-quiet-button-glass);
-  box-shadow: var(--hg-quiet-button-rim);
-}
-
-.hg-titlebar-overlay > .win-caption-buttons:not([data-glass-host]) {
-  border-radius: 999px;
-  overflow: hidden;
-  border: 1px solid var(--hg-media-edge);
-  background: var(--hg-media-glass);
-  box-shadow: var(--hg-media-rim);
-  -webkit-backdrop-filter: var(--hg-button-blur);
-  backdrop-filter: var(--hg-button-blur);
-}
 .hg-titlebar-overlay > .win-caption-buttons button,
-.hg-watch-window-actions button { color: rgba(255, 255, 255, .92); }
-.win-root .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button:not(.win-close):hover,
-.win-root .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button:not(.win-close):focus-visible,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button:not(.win-close):focus,
-.win-root .hg-watch-window-actions[data-glass-host] button:not(.win-close):hover,
-.win-root .hg-watch-window-actions[data-glass-host] button:not(.win-close):focus-visible,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-watch-window-actions[data-glass-host] button:not(.win-close):focus {
+.hg-watch-window-actions button {
+  color: rgba(255, 255, 255, .86);
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .55));
+}
+.win-root .hg-titlebar-overlay > .win-caption-buttons button:not(.win-close):hover,
+.win-root .hg-watch-window-actions button:not(.win-close):hover {
+  background: transparent;
+  color: #fff;
+}
+.win-root .hg-titlebar-overlay > .win-caption-buttons button:not(.win-close):focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-titlebar-overlay > .win-caption-buttons button:not(.win-close):focus,
+.win-root .hg-watch-window-actions button:not(.win-close):focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-watch-window-actions button:not(.win-close):focus {
   background: rgba(255, 255, 255, .18);
   color: #fff;
 }
-.win-root .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button.win-close:hover,
-.win-root .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button.win-close:focus-visible,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-titlebar-overlay > .win-caption-buttons[data-glass-host] button.win-close:focus,
-.win-root .hg-watch-window-actions[data-glass-host] button.win-close:hover,
-.win-root .hg-watch-window-actions[data-glass-host] button.win-close:focus-visible,
-:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-watch-window-actions[data-glass-host] button.win-close:focus {
-  background: rgba(229, 57, 53, .9);
+.win-root .hg-titlebar-overlay > .win-caption-buttons button.win-close:hover,
+.win-root .hg-watch-window-actions button.win-close:hover {
+  background: transparent;
+  color: #ff8080;
+}
+.win-root .hg-titlebar-overlay > .win-caption-buttons button.win-close:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-titlebar-overlay > .win-caption-buttons button.win-close:focus,
+.win-root .hg-watch-window-actions button.win-close:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-watch-window-actions button.win-close:focus {
+  background: rgba(229, 57, 53, .88);
   color: #fff;
 }
 

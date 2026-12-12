@@ -3,37 +3,25 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isAndroidTv } from "../environment";
 import { useStore, type Tab } from "../store";
 import { IPin, IClose, IGrid, IHome, IUser, IMinus, IRestore, ISearch, ISettings, ISquare } from "../icons";
-import { GlassButtonGroup, GlassButtonGroupItem } from "./liquid-glass/glass-button-group";
 import { GlassLayer } from "./liquid-glass/glass-layer";
 import { GlassLens } from "./liquid-glass/glass-lens";
-import { FREETV_DOCK_OPTICS, FREETV_MEDIA_OPTICS, FREETV_PANEL_OPTICS, useGlassPreferences } from "./liquidGlassSupport";
+import { FREETV_DOCK_OPTICS, FREETV_MEDIA_OPTICS, useGlassPreferences } from "./liquidGlassSupport";
 
 const appWindow = () => getCurrentWindow();
 
 export function PlaybackWindowActions() {
   const { platform, desktopTvMode } = useStore();
-  const isTv = isAndroidTv;
   const [pinned, setPinned] = useState(false), [pending, setPending] = useState(false), [error, setError] = useState("");
   useEffect(() => { let live = true; void appWindow().isAlwaysOnTop().then(v => { if(live) setPinned(v); }).catch(()=>{}); return()=>{live=false;}; }, []);
   const togglePin = async () => { setPending(true); setError(""); try { await appWindow().setAlwaysOnTop(!pinned); setPinned(!pinned); } catch { setError("窗口置顶设置失败，请重试"); } finally { setPending(false); } };
-  if (isTv || desktopTvMode) {
-    return <div className="win-caption-buttons hg-watch-window-actions" data-tv-local={desktopTvMode || undefined}>
-      {error&&<span role="status" className="hg-window-error">{error}</span>}
-      <button aria-label={pinned?"取消窗口置顶":"窗口置顶"} aria-pressed={pinned} disabled={pending} onClick={()=>void togglePin()}><IPin size={17}/></button>
-      {platform !== "macos" && <>
-      <button aria-label="最小化" onClick={() => appWindow().minimize().catch(() => {})}><IMinus size={16}/></button>
-      <button aria-label="最大化或还原" onClick={() => appWindow().toggleMaximize().catch(() => {})}><ISquare size={14}/></button>
-      <button className="win-close" aria-label="关闭窗口" onClick={() => appWindow().close().catch(() => {})}><IClose size={17}/></button></>}
-    </div>;
-  }
-  return <GlassButtonGroup material="clear" size="sm" optics={FREETV_MEDIA_OPTICS} className="win-caption-buttons hg-watch-window-actions">
+  return <div className="win-caption-buttons hg-watch-window-actions" data-tv-local={desktopTvMode || undefined}>
     {error&&<span role="status" className="hg-window-error">{error}</span>}
-    <GlassButtonGroupItem className="w-8 !px-0" aria-label={pinned?"取消窗口置顶":"窗口置顶"} aria-pressed={pinned} disabled={pending} focusableWhenDisabled={false} onClick={()=>void togglePin()}><IPin size={17}/></GlassButtonGroupItem>
+    <button type="button" aria-label={pinned?"取消窗口置顶":"窗口置顶"} aria-pressed={pinned} disabled={pending} onClick={()=>void togglePin()}><IPin size={17}/></button>
     {platform !== "macos" && <>
-    <GlassButtonGroupItem className="w-8 !px-0" aria-label="最小化" onClick={() => appWindow().minimize().catch(() => {})}><IMinus size={16}/></GlassButtonGroupItem>
-    <GlassButtonGroupItem className="w-8 !px-0" aria-label="最大化或还原" onClick={() => appWindow().toggleMaximize().catch(() => {})}><ISquare size={14}/></GlassButtonGroupItem>
-    <GlassButtonGroupItem className="win-close w-8 !px-0" aria-label="关闭窗口" onClick={() => appWindow().close().catch(() => {})}><IClose size={17}/></GlassButtonGroupItem></>}
-  </GlassButtonGroup>;
+    <button type="button" aria-label="最小化" onClick={() => appWindow().minimize().catch(() => {})}><IMinus size={16}/></button>
+    <button type="button" aria-label="最大化或还原" onClick={() => appWindow().toggleMaximize().catch(() => {})}><ISquare size={14}/></button>
+    <button type="button" className="win-close" aria-label="关闭窗口" onClick={() => appWindow().close().catch(() => {})}><IClose size={17}/></button></>}
+  </div>;
 }
 
 export function DesktopTitleBar() {
@@ -65,23 +53,15 @@ export function DesktopTitleBar() {
       onDoubleClick={isTv ? undefined : (e) => { if (!(e.target as HTMLElement).closest("button")) appWindow().toggleMaximize().catch(() => {}); }}>
       {showNavigation && <MainNavigation/>}
       {/* macOS 用系统自带的红绿灯（titleBarStyle: Overlay），不画自绘按钮 */}
-      {!isTv && platform !== "macos" && (desktopTvMode ? (
+      {!isTv && platform !== "macos" && (
         <div className="win-caption-buttons" data-tv-local={desktopTvMode || undefined}>
-          <button aria-label="最小化" onClick={() => appWindow().minimize().catch(() => {})}><IMinus size={15} strokeWidth={1.5} /></button>
-          <button aria-label={maxed ? "还原" : "最大化"} onClick={() => appWindow().toggleMaximize().catch(() => {})}>
+          <button type="button" aria-label="最小化" onClick={() => appWindow().minimize().catch(() => {})}><IMinus size={15} strokeWidth={1.5} /></button>
+          <button type="button" aria-label={maxed ? "还原" : "最大化"} onClick={() => appWindow().toggleMaximize().catch(() => {})}>
             {maxed ? <IRestore size={14} strokeWidth={1.5} /> : <ISquare size={14} strokeWidth={1.5} />}
           </button>
-          <button className="win-close" aria-label="关闭" onClick={() => appWindow().close().catch(() => {})}><IClose size={16} strokeWidth={1.5} /></button>
+          <button type="button" className="win-close" aria-label="关闭" onClick={() => appWindow().close().catch(() => {})}><IClose size={16} strokeWidth={1.5} /></button>
         </div>
-      ) : (
-        <GlassButtonGroup material="clear" size="sm" optics={overVideo ? FREETV_MEDIA_OPTICS : FREETV_PANEL_OPTICS} className="win-caption-buttons">
-          <GlassButtonGroupItem className="w-8 !px-0" aria-label="最小化" onClick={() => appWindow().minimize().catch(() => {})}><IMinus size={15} strokeWidth={1.5} /></GlassButtonGroupItem>
-          <GlassButtonGroupItem className="w-8 !px-0" aria-label={maxed ? "还原" : "最大化"} onClick={() => appWindow().toggleMaximize().catch(() => {})}>
-            {maxed ? <IRestore size={14} strokeWidth={1.5} /> : <ISquare size={14} strokeWidth={1.5} />}
-          </GlassButtonGroupItem>
-          <GlassButtonGroupItem className="win-close w-8 !px-0" aria-label="关闭" onClick={() => appWindow().close().catch(() => {})}><IClose size={16} strokeWidth={1.5} /></GlassButtonGroupItem>
-        </GlassButtonGroup>
-      ))}
+      )}
     </header>
   );
 }

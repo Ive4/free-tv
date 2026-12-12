@@ -121,7 +121,7 @@ export default function PluginForms({ plugin }: { plugin: InstalledPlugin }) {
     </div>}
     {hasUi && <div className="hpp-actions"><h3>插件操作</h3>{actionsError && <p role="alert" className="hpp-error">{actionsError}</p>}<div className="hpp-action-list">{actions.map(a => <button key={a.id} aria-label={a.label} aria-busy={pendingAction === `ui:${a.id}` || undefined} disabled={busy || loading} onClick={() => choose({ ...a, kind: "ui" })}><span>{a.label}{a.description && <small>{a.description}</small>}</span>{pendingAction === `ui:${a.id}` ? <LoadingSpinner size={15}/> : <IChevR size={16}/>}</button>)}</div></div>}
     {loading && <InlineLoading>正在读取账号与操作…</InlineLoading>}
-    {(accountError || actionsError) && <Button size="sm" disabled={loading || busy} onClick={() => setRefresh(n => n + 1)}>重新读取账号与操作</Button>}
+    {(accountError || actionsError) && <Button size="sm" disabled={loading || busy} onClick={() => setRefresh(n => n + 1)}>重试</Button>}
     {target && <form className="hpp-form" aria-label={target.form?.title || target.label} data-tv-fill-private={target.kind === "auth" || undefined} onSubmit={e => { e.preventDefault(); if (!busy && !missingRequired) void submit(target, values); }}>
       <h3>{target.form?.title || target.label}</h3>{target.form?.description && <p className="hpp-muted">{target.form.description}</p>}
       {target.form?.fields.map((field, i) => {
@@ -134,7 +134,7 @@ export default function PluginForms({ plugin }: { plugin: InstalledPlugin }) {
         </div>;
       })}
       {error && <p role="alert" className="hpp-error">{error}</p>}
-      <div className="hpp-form-actions">{target.form && <Button variant="primary" size="sm" type="submit" loading={pendingAction === "submit"} disabled={busy || missingRequired}>{pendingAction === "submit" ? "正在提交…" : target.form.submitLabel || "提交"}</Button>}<Button size="sm" disabled={busy} onClick={closeForm}>取消</Button></div>
+      <div className="hpp-form-actions">{target.form && <Button variant="primary" size="sm" type="submit" loading={pendingAction === "submit"} disabled={busy || missingRequired}>{pendingAction === "submit" ? "提交中…" : target.form.submitLabel || "提交"}</Button>}<Button size="sm" disabled={busy} onClick={closeForm}>取消</Button></div>
     </form>}
     {notice && <p role="status" className="hpp-form-notice">{notice}</p>}
   </section>;

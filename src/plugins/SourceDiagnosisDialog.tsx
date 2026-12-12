@@ -391,7 +391,7 @@ export default function SourceDiagnosisDialog({
             </div>
             {running ? (
               <Button size="sm" disabled={actionBusy} onClick={stopDiagnosis}>
-                停止诊断
+                停止
               </Button>
             ) : (
               <Button
@@ -442,7 +442,7 @@ export default function SourceDiagnosisDialog({
                       disabled={actionBusy}
                       onClick={() => void handleApplyDetected()}
                     >
-                      应用新站点
+                      应用
                     </Button>
                   </div>
                 )}
@@ -594,7 +594,7 @@ export default function SourceDiagnosisDialog({
                   onMarkInvalid();
                 }}
               >
-                设为无效片源
+                设为无效
               </Button>
             )}
             <Button size="sm" onClick={handleClose}>

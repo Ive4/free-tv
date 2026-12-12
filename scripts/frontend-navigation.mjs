@@ -25,7 +25,7 @@ export async function pasteSource(page, source) {
   const input = page.getByRole("textbox", { name: "来源内容", exact: true });
   if (!await input.isVisible()) await page.locator("summary").filter({ hasText: "粘贴内容" }).click();
   await input.fill(source);
-  await page.getByRole("button", { name: "读取内容", exact: true }).click();
+  await page.locator(".plugin-local-import details").getByRole("button", { name: "读取", exact: true }).click();
   await page.getByRole("button", { name: "导入所选（1）", exact: true }).click();
   await page.getByRole("region", { name: "插件导入结果" }).waitFor();
 }

@@ -1,8 +1,9 @@
 import type { InstalledPlugin, SourceCheck } from "./client";
 
-export type SourceType = "TVBox" | "FreeTV" | "Kazumi" | "Miru" | "M3U";
+export type SourceType = "聚合" | "TVBox" | "FreeTV" | "Kazumi" | "Miru" | "M3U";
 
 const manifestNames: Record<SourceType, string> = {
+  "聚合": "聚合清单",
   "FreeTV": "FreeTV 列表",
   TVBox: "TVBox 配置",
   Kazumi: "Kazumi 规则列表",
@@ -65,14 +66,15 @@ function listKey(address: string) {
 export function groupPlugins(plugins: InstalledPlugin[]) {
   const groups = new Map<string, SourceGroup>();
   for (const plugin of plugins) {
-    const address = plugin.origin?.manifest;
-    const type = sourceType(plugin);
-    const key = address ? JSON.stringify([type, listKey(address)]) : plugin.meta.id;
+    const collection = plugin.origin?.collection;
+    const address = collection || plugin.origin?.manifest;
+    const type: SourceType = collection ? "聚合" : sourceType(plugin);
+    const key = address ? JSON.stringify([collection ? "collection" : type, listKey(address)]) : plugin.meta.id;
     const existing = groups.get(key);
     if (existing) {
       existing.plugins.push(plugin);
     } else {
-      const name = plugin.origin?.manifestName || manifestNames[type];
+      const name = (collection ? plugin.origin?.collectionName : plugin.origin?.manifestName) || manifestNames[type];
       groups.set(key, { key, type, name, address, plugins: [plugin] });
     }
   }
@@ -83,5 +85,5 @@ export function filterGroup(group: SourceGroup, query: string, include: (p: Inst
   const matchesList = !!group.address && [group.name, group.address, group.type]
     .some(text => text.toLocaleLowerCase().includes(query));
   return group.plugins.filter(plugin => include(plugin) && (!query || matchesList
-    || [plugin.meta.name, plugin.origin?.location || "", group.type].some(text => text.toLocaleLowerCase().includes(query))));
+    || [plugin.meta.name, plugin.origin?.location || "", group.type, sourceType(plugin)].some(text => text.toLocaleLowerCase().includes(query))));
 }

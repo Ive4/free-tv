@@ -15,7 +15,7 @@ export async function testPluginExtraContent({ page, dispatch, root, base, outpu
   await page.reload();
   await selectCategorySource(page,"虚构直播图文");
   await page.getByRole("button", { name: "直播 · 虚构直播图文", exact: true }).click();
-  await page.getByRole("button", { name: "更多频道", exact: true }).click();
+  await page.getByRole("button", { name: "加载更多", exact: true }).click();
   await page.getByRole("button", { name: /虚构频道二/ }).waitFor();
   await page.getByRole("button", { name: "虚构分组", exact: true }).click();
   await page.getByRole("button", { name: /虚构频道一/ }).waitFor();
@@ -33,7 +33,7 @@ export async function testPluginExtraContent({ page, dispatch, root, base, outpu
   await page.waitForFunction(() => document.querySelector('[aria-label="源播放线路"]')?.value === "signal:backup" && !document.querySelector('[aria-label="源播放线路"]').disabled);
   await page.getByLabel("源播放流", { exact: true }).selectOption("1");
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
-  await page.getByRole("button", { name: "重试播放", exact: true }).click();
+  await page.getByRole("button", { name: "重试", exact: true }).click();
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
   const live = await inspect();
   assert.equal(live["last.live.resolve"].reason, "refresh");
@@ -54,7 +54,7 @@ export async function testPluginExtraContent({ page, dispatch, root, base, outpu
   assert.equal(await page.locator("video").count(), 0);
   await selectCategorySource(page,"虚构直播图文");
   await page.getByRole("button", { name: "图文 · 虚构直播图文", exact: true }).click();
-  await page.getByRole("button", { name: "更多图文", exact: true }).click();
+  await page.getByRole("button", { name: "加载更多", exact: true }).click();
   await page.getByRole("button", { name: /虚构纯文本/ }).waitFor();
   await page.getByRole("button", { name: /虚构图文正文/ }).click();
   await page.getByRole("heading", { name: "清洗后的图文", exact: true }).waitFor();
@@ -74,11 +74,11 @@ export async function testPluginExtraContent({ page, dispatch, root, base, outpu
   assert.equal(await page.getByRole("link", { name: "无效链接", exact: true }).count(), 0);
   await page.getByRole("link", { name: "外部参考链接", exact: true }).click();
   assert((await page.evaluate(() => window.__HPP_TEST_OPENED_URLS__)).includes("https://article.example/read"));
-  await page.getByRole("button", { name: "云端点赞", exact: true }).click();
-  await page.getByRole("button", { name: "取消云端点赞", exact: true }).waitFor();
-  await page.getByRole("button", { name: "查看评论", exact: true }).click();
+  await page.getByRole("button", { name: "点赞", exact: true }).click();
+  await page.getByRole("button", { name: "已赞", exact: true }).waitFor();
+  await page.getByRole("button", { name: "查看", exact: true }).click();
   await page.getByText("图文评论", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "播放文内视频", exact: true }).click();
+  await page.getByRole("button", { name: "播放视频", exact: true }).click();
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
   await page.screenshot({ path: join(output, "article-detail.png") });
   const article = await inspect();

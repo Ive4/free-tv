@@ -114,14 +114,14 @@ export default function CacheSettings({ onBack, onClose }: CacheSettingsProps) {
 
   return <section className={`cache-settings ${onBack ? "cache-settings-page" : ""}`} aria-labelledby="cache-settings-title">
     <header>
-      {onBack && <IconButton onClick={onBack} aria-label="返回设置"><IBack size={16}/></IconButton>}
+      {onBack && <button type="button" className="hg-back-button" onClick={onBack} aria-label="返回设置"><IBack size={20}/></button>}
       <h1 id="cache-settings-title">缓存设置</h1>
       {onClose && <IconButton onClick={onClose} aria-label="关闭缓存设置"><IClose size={20}/></IconButton>}
     </header>
     {state ? <>
       <div className="cache-settings-summary">
         <span>计入额度 {usage(state.images.usedBytes + state.video.usedBytes + state.subtitles.usedBytes + state.plugins.usedBytes + state.content.usedBytes)} MB</span>
-        <Button disabled={busy} onClick={() => void run(() => cacheCommand("state"))}>刷新占用</Button>
+        <Button disabled={busy} onClick={() => void run(() => cacheCommand("state"))}>刷新</Button>
       </div>
       <Panel as="div" className="cache-settings-list">
         {cacheKinds.map(({ id, label }) => {

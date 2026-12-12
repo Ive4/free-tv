@@ -31,16 +31,18 @@ export interface LibraryEntry {
   trackingPlaylistId?: string;
   trackingUpdate?: { label: string; at: number };
 }
-export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; playbackFallback: boolean; backgroundPlayback: boolean; autoNext: boolean; homeAutoPlay: boolean; sourceCheckConcurrency: number; sourceCheckTimeoutSec: number; sourceCheckAutoDays: number; sourceCheckDefaultQuery: string }
+export type CategoryMode = "source" | "type";
+export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; categoryMode: CategoryMode; mature: boolean; playbackFallback: boolean; backgroundPlayback: boolean; autoNext: boolean; homeAutoPlay: boolean; sourceCheckConcurrency: number; sourceCheckTimeoutSec: number; sourceCheckAutoDays: number; sourceCheckDefaultQuery: string }
 export type PluginListState =
   | { kind: "loading" }
   | { kind: "ready"; refreshError: string }
   | { kind: "failed"; error: string };
-const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], mature: false, playbackFallback: true, backgroundPlayback: false, autoNext: true, homeAutoPlay: true, sourceCheckConcurrency: DEFAULT_SOURCE_CHECK_CONCURRENCY, sourceCheckTimeoutSec: DEFAULT_SOURCE_CHECK_TIMEOUT, sourceCheckAutoDays: DEFAULT_SOURCE_CHECK_AUTO_DAYS, sourceCheckDefaultQuery: DEFAULT_SOURCE_CHECK_QUERY };
+const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], categoryMode: "source", mature: false, playbackFallback: true, backgroundPlayback: false, autoNext: true, homeAutoPlay: true, sourceCheckConcurrency: DEFAULT_SOURCE_CHECK_CONCURRENCY, sourceCheckTimeoutSec: DEFAULT_SOURCE_CHECK_TIMEOUT, sourceCheckAutoDays: DEFAULT_SOURCE_CHECK_AUTO_DAYS, sourceCheckDefaultQuery: DEFAULT_SOURCE_CHECK_QUERY };
 function readPreferences(): Preferences {
   try {
     const raw = JSON.parse(localStorage.getItem("hpp.preferences") || "{}"), p = { ...defaults };
     for (const key of ["homeMode", "searchMode"] as const) if (["all", "single", "multiple"].includes(raw[key])) p[key] = raw[key];
+    if (raw.categoryMode === "source" || raw.categoryMode === "type") p.categoryMode = raw.categoryMode;
     for (const key of ["homeIds", "searchIds", "order", "hiddenHomeIds", "hiddenSections"] as const) if (Array.isArray(raw[key])) p[key] = [...new Set<string>(raw[key].filter((v: unknown) => typeof v === "string"))];
     if (raw.sectionOrder && typeof raw.sectionOrder === "object" && !Array.isArray(raw.sectionOrder)) p.sectionOrder = Object.fromEntries(Object.entries(raw.sectionOrder).filter(([,v]) => Array.isArray(v)).map(([id,v]) => [id, [...new Set((v as unknown[]).filter((id): id is string => typeof id === "string"))]]));
     if (Number.isInteger(raw.sourceCheckConcurrency) && raw.sourceCheckConcurrency >= 1 && raw.sourceCheckConcurrency <= MAX_SOURCE_CHECK_CONCURRENCY)
@@ -132,15 +134,17 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
       setPluginList(state => state.kind === "ready" ? { kind: "ready", refreshError: message } : { kind: "failed", error: message });
     }
   }, []);
-  const publishInstalled = useCallback((items: InstalledPlugin[]) => {
-    if (!items.length) return;
+  const publishInstalled = useCallback((items: InstalledPlugin[], removedIds: string[] = []) => {
+    if (!items.length && !removedIds.length) return;
     setPlugins(previous => {
       const next = new Map(previous.map(plugin => [plugin.meta.id, plugin]));
+      for (const oldId of removedIds) next.delete(oldId);
       for (const plugin of items) next.set(plugin.meta.id, plugin);
       return [...next.values()];
     });
-  }, []);
-  const pluginImport = usePluginImport(publishInstalled);
+    if (removedIds.length) void refreshLibrary().catch(() => {});
+  }, [refreshLibrary]);
+  const pluginImport = usePluginImport(publishInstalled, prefs.sourceCheckConcurrency);
   const sourceChecks = useSourceChecks(setPlugins, prefs.sourceCheckConcurrency, prefs.sourceCheckTimeoutSec, prefs.sourceCheckDefaultQuery, reload);
   const autoCheckTriggered = useRef(false);
   useEffect(() => {

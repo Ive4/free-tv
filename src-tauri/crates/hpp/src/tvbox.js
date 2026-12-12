@@ -14,17 +14,36 @@ function resourceUrl(value, base) {
   }
 }
 
+function cardTags(video) {
+  const seen = new Set();
+  const tags = [];
+  const push = raw => {
+    const label = text(raw);
+    if (!label || seen.has(label)) return;
+    seen.add(label);
+    tags.push(label);
+  };
+  push(video.type_name);
+  const vodClass = text(video.vod_class);
+  if (vodClass) {
+    for (const part of vodClass.split(/[,，/、|\s]+/)) push(part);
+  }
+  return tags.length ? tags.slice(0, 20) : undefined;
+}
+
 function card(video, base) {
   if (!video || typeof video !== "object") return;
   const id = identifier(video.vod_id);
   const title = text(video.vod_name);
   if (!id || !title) return;
   const year = Number(video.vod_year);
+  const tags = cardTags(video);
   return {
     id, title,
     cover: resourceUrl(video.vod_pic, base)?.href,
     year: Number.isSafeInteger(year) && year > 0 ? year : undefined,
     badge: text(video.vod_remarks) || undefined,
+    ...(tags ? { tags } : {}),
   };
 }
 

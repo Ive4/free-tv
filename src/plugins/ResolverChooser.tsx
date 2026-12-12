@@ -25,7 +25,7 @@ export default function ResolverChooser({ route, busy, select }: {
   };
   return <section className="hpp-resolver-choice" aria-label="解析器选择"><h3>解析器 · {route.host}</h3>
     {route.resolvers.length ? <><Checkbox size="sm" theme={theme} className="hpp-check" ariaLabel="记住这个站点的选择" label="记住这个站点的选择" checked={remember} disabled={busy || saving} onChange={setRemember}/>
-      <div className="hpp-source-tabs">{route.resolvers.map(resolver => <Button size="sm" key={resolver.id} loading={savingId === resolver.id} disabled={busy || saving} variant={resolver.id === route.selectedId ? "primary" : "secondary"} className={resolver.id === route.selectedId ? "selected" : ""} onClick={() => void choose(resolver.id)}>使用解析器 · {resolver.name}</Button>)}</div></>
+      <div className="hpp-source-tabs">{route.resolvers.map(resolver => <Button size="sm" key={resolver.id} loading={savingId === resolver.id} disabled={busy || saving} variant={resolver.id === route.selectedId ? "primary" : "secondary"} className={resolver.id === route.selectedId ? "selected" : ""} onClick={() => void choose(resolver.id)}>{resolver.name}</Button>)}</div></>
       : <p className="hpp-muted">该来源需要安装解析器。请前往插件中心导入。</p>}
     {message && <p role="status">{message}</p>}
   </section>;

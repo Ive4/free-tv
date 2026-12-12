@@ -34,6 +34,8 @@ import { GlassAccordion, GlassAccordionContent, GlassAccordionItem, GlassAccordi
 import { GlassButton } from "../components/liquid-glass/glass-button";
 import { contentSnapshot, metadataCacheGeneration, peekMetadata, storeMetadata } from './metadataCache';
 import { syncTracking, trackingPlaylist } from "./tracking";
+import { inferTypeAndSubTagFromLabel } from "./categoryTaxonomy";
+import { detailCategoryChips, type DetailCategoryChip } from "./detailCategory";
 
 /** Only explicit season/episode identities can suggest alignment. Never infer from index. */
 export function alignedEpisode(previous: Episode, episodes: Episode[]) {
@@ -646,7 +648,43 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   };
   const resume = entry?.lastProgress;
   const displayedDetail = detail || snapshot;
-  const displayedItem = displayedDetail || item;
+  const fallbackItem = entryItem || entry?.item;
+  const rawDisplayedItem = displayedDetail || item;
+  const displayedItem = rawDisplayedItem && fallbackItem ? {
+    ...rawDisplayedItem,
+    type: rawDisplayedItem.type ?? fallbackItem.type,
+    tags: rawDisplayedItem.tags?.length ? rawDisplayedItem.tags : fallbackItem.tags,
+  } : rawDisplayedItem;
+  const displayedItemType = displayedItem?.type && displayedItem.type !== "other" ? displayedItem.type : undefined;
+  const hasCatalog = plugin.methods.includes("catalog.getCategories");
+  const hasSearch = plugin.methods.includes("search.search");
+  const canOpenCategory = hasCatalog || hasSearch || host.prefs.categoryMode === "type";
+  const openCategory = (chip: DetailCategoryChip) => {
+    const labelType = inferTypeAndSubTagFromLabel(chip.label, displayedItemType).types[0];
+    const resolvedType = chip.mediaType ?? displayedItemType ?? labelType;
+    if (!hasCatalog && !hasSearch && (!resolvedType || host.prefs.categoryMode !== "type")) return;
+    cancelLinkedSearch();
+    discardTorrent();
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    if (isMobile && !isAndroidTv) void setMobileOrientation(false).catch(() => {});
+    setDetailOpen(false);
+    setFullPlayback(false);
+    app.setFs(false);
+    app.setClean(false);
+    app.setTheater(false);
+    const useTypeView = host.prefs.categoryMode === "type" && (hasCatalog || !!resolvedType);
+    if (!hasCatalog && !useTypeView && hasSearch) {
+      app.openSearch(chip.label);
+      return;
+    }
+    app.openCategory({
+      pluginId: plugin.meta.id,
+      label: chip.label,
+      mediaType: chip.mediaType,
+      itemType: displayedItemType,
+      nonce: crypto.randomUUID(),
+    });
+  };
   const cover = previewing ? displayedItem?.backdrop || displayedItem?.cover : displayedItem?.cover;
   const posterAsset = usePreparedAssets(plugin.meta.id, cover ? [cover] : []);
   const poster = posterAsset.urls[0];
@@ -797,11 +835,11 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     {!displayList?.episodes.length && (detailLoading
       ? <div className="hg-episode-loading-box"><InlineLoading size={15}>正在读取分集…</InlineLoading><div className="hpp-episodes" aria-hidden="true">{Array.from({ length: 10 }, (_, i) => <span key={i} className="hg-ep-skeleton shimmer"/>)}</div></div>
       : <p className="hg-episode-empty">{detail ? "暂无分集，可尝试其他播放列表" : error ? "分集读取失败" : "正在读取分集…"}</p>)}
-    {currentList?.next && plugin.methods.includes("media.listEpisodes") && <Button size="sm" className="hg-load-episodes" loading={loadingMore} disabled={busy} onClick={()=>void more()}>{loadingMore ? "正在加载更多分集…" : "加载更多分集"}</Button>}</div>;
+    {currentList?.next && plugin.methods.includes("media.listEpisodes") && <Button size="sm" className="hg-load-episodes" loading={loadingMore} disabled={busy} onClick={()=>void more()}>{loadingMore ? "加载中…" : "加载更多"}</Button>}</div>;
   const playbackPanel=<><Notice error={error}/>{busy && <InlineLoading>正在准备或切换播放流…</InlineLoading>}<div className="hpp-playback-options" aria-label="播放选择">{choices && <>
     <PlaybackOptions stage="源" choices={choices.source} disabled={busy} onServer={serverId=>selectPlayback({serverId:serverId||undefined,streamIndex:0,resolverStreamIndex:0})} onStream={streamIndex=>selectPlayback({streamIndex,resolverStreamIndex:0}, choices.source.streams[streamIndex]?.kind)}/>
     {choices.resolver && <PlaybackOptions stage="解析器" choices={choices.resolver} disabled={busy} onServer={serverId=>selectPlayback({resolverServers:{...selection.current.resolverServers,[choices.resolver!.pluginId]:serverId},resolverStreamIndex:0})} onStream={resolverStreamIndex=>selectPlayback({resolverStreamIndex}, choices.resolver?.streams[resolverStreamIndex]?.kind)}/>}</>}
-    <Button size="sm" disabled={busy||!active} onClick={refresh}>刷新播放</Button><Button size="sm" disabled={busy||!active} onClick={()=>selectPlayback({serverId:undefined,resolverId:undefined,streamIndex:0,resolverStreamIndex:0,resolverServers:{}})}>使用默认播放选择</Button>
+    <Button size="sm" disabled={busy||!active} onClick={refresh}>刷新</Button><Button size="sm" disabled={busy||!active} onClick={()=>selectPlayback({serverId:undefined,resolverId:undefined,streamIndex:0,resolverStreamIndex:0,resolverServers:{}})}>恢复默认</Button>
     <Button size="sm" disabled={busy||!detail} onClick={openSourceSwitcher}>换源</Button>
     {current.current && <Button size="sm" disabled={busy || !active} onClick={() => {
       const playing = current.current!;
@@ -810,10 +848,11 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       });
     }}>从头播放</Button>}
     {choices?.resolverRoute && <ResolverChooser key={choices.resolverRoute.host} route={choices.resolverRoute} busy={busy||!active} select={(resolverId,resolverHost)=>{const c=current.current;return c?play(c.ep,"switch",c.playlistId,{...selection.current,resolverId,resolverHost,resolverStreamIndex:0}):Promise.resolve(undefined);}}/>}</div></>;
-  const detailPanel=displayedDetail?<><div className="legacy-detail-summary"><CoverImage src={poster} pending={posterPending}/><div><h2>{displayedDetail.title}</h2><p>{plugin.meta.name}</p>{displayedDetail.score!==undefined&&<strong>{displayedDetail.score.toFixed(1)} 分</strong>}<p>{episodeSummary}</p></div></div><h3>简介</h3><p className="hpp-description">{displayedDetail.description||"暂无简介"}</p>
+  const detailChips = detailCategoryChips(displayedItem);
+  const detailPanel=displayedDetail?<><div className="legacy-detail-summary"><CoverImage src={poster} pending={posterPending}/><div><h2>{displayedDetail.title}</h2><p>{plugin.meta.name}</p>{displayedDetail.score!==undefined&&<strong>{displayedDetail.score.toFixed(1)} 分</strong>}<p>{episodeSummary}</p>{detailChips.length>0&&<div className="hg-detail-tags" aria-label="作品分类">{detailChips.map(chip=>canOpenCategory?<button type="button" key={chip.key} className="hg-detail-tag" aria-label={`进入分类 ${chip.label}`} onClick={()=>openCategory(chip)}>{chip.label}</button>:<span key={chip.key}>{chip.label}</span>)}</div>}</div></div><h3>简介</h3><p className="hpp-description">{displayedDetail.description||"暂无简介"}</p>
     <Button size="sm" loading={trackingBusy} disabled={!detail} onClick={()=>void setTracking(!entry?.tracking)}>{entry?.tracking?"取消追更":"追更"}</Button>
     {resume&&detail&&<Button size="sm" disabled={busy} onClick={()=>{const list=detail.playlists.find(p=>p.id===resume.playlistId),ep=list?.episodes.find(e=>e.id===resume.episodeId);if(list&&ep){setPlaylist(list.id);void play(ep,"play",list.id);}else setError("上次分集暂未加载，请加载对应播放列表后选集。");}}>继续观看 · {Math.floor(resume.positionSec)} 秒</Button>}
-    {active&&detail&&<MediaInteractions plugin={plugin} detail={detail}/>}<Button size="sm" onClick={manage}>管理此插件</Button></>:error?<p>{error}</p>:<LoadingStatus>正在读取作品…</LoadingStatus>;
+    {active&&detail&&<MediaInteractions plugin={plugin} detail={detail}/>}<Button size="sm" onClick={manage}>管理插件</Button></>:error?<p>{error}</p>:<LoadingStatus>正在读取作品…</LoadingStatus>;
   const favoriteAction = () => { if (item) void host.put(plugin.meta.id,item,{favorite:!entry?.favorite}).catch(e=>setError(pluginError(e))); };
   const remoteLibraryAction = async (kind: "favorite" | "track") => {
     if (!item || !current.current || busy || !viewActive.current) return "电视当前没有可加入片库的作品。";
@@ -832,7 +871,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       return stream && <div className="absolute inset-x-4 top-4 z-50 hpp-playback-options">
         <Button size="sm" onClick={() => selectPlayback(resolver
           ? { resolverStreamIndex: stream.index } : { streamIndex: stream.index, resolverStreamIndex: 0 }, stream.kind)}>
-          {stream.kind === "torrent" ? "播放 BT" : "打开外部线路"}
+          {stream.kind === "torrent" ? "播放 BT" : "外部打开"}
         </Button>
       </div>;
     })()}
@@ -929,13 +968,14 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
           else presentation.onNext?.();
         }
       }} onFailure={failed}/>}
-    {detailOpen && active && <MediaDetailSheet item={displayedDetail || entryItem || null} poster={poster} posterPending={posterPending} source={plugin.meta.name}
+    {detailOpen && active && <MediaDetailSheet item={displayedItem} poster={poster} posterPending={posterPending} source={plugin.meta.name}
       favorite={!!entry?.favorite} tracking={!!entry?.tracking} trackingBusy={trackingBusy} loading={detailLoading}
       onFavorite={favoriteAction} onTrack={()=>void setTracking(!entry?.tracking)}
+      onOpenCategory={canOpenCategory ? openCategory : undefined}
       onClose={()=>{setDetailOpen(false);if(!previewing&&!fullPlayback)onBack?.();}}
       error={error} onRetry={()=>{setError("");setDetailRound(v=>v+1);}}>
       {episodesPanel}
-      {detail && <div className="hg-detail-secondary"><GlassAccordion variant="tiles" tempo="quick" bounce={false}><GlassAccordionItem value="more"><GlassAccordionTrigger>更多作品信息</GlassAccordionTrigger><GlassAccordionContent className="flex flex-col items-start gap-2 pt-1 pb-2"><MediaInteractions plugin={plugin} detail={detail}/><Button size="sm" onClick={manage}>管理此片源</Button></GlassAccordionContent></GlassAccordionItem></GlassAccordion></div>}
+      {detail && <div className="hg-detail-secondary"><GlassAccordion variant="tiles" tempo="quick" bounce={false}><GlassAccordionItem value="more"><GlassAccordionTrigger>更多信息</GlassAccordionTrigger><GlassAccordionContent className="flex flex-col items-start gap-2 pt-1 pb-2"><MediaInteractions plugin={plugin} detail={detail}/><Button size="sm" onClick={manage}>管理插件</Button></GlassAccordionContent></GlassAccordionItem></GlassAccordion></div>}
     </MediaDetailSheet>}
     {switching&&detail&&active&&<SourceSwitcher plugin={plugin} detail={detail} previousEpisode={current.current?.ep}
       initialChoice={linkedChoice} getPosition={()=>position.current} beforeSwitch={save} onConfirm={onSwitch}

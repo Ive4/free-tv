@@ -42,7 +42,7 @@ export async function testPluginSourceSwitch({ page, dispatch, root, base, outpu
   assert(ranked.at(-1).includes("相似候选"), "Approximate title ranks after exact candidates");
   assert.equal((await inspect(ids[1])).query.query, "跨源合成作品");
   assert.equal((await associations()).length, 0, "Search must not establish associations");
-  await dialog.getByRole("button", { name: "取消换源", exact: true }).click();
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
   assert.equal((await associations()).length, 0);
   const choose = async id => {
     await playerPanel(page, '播放设置'); await page.getByRole('button', { name: '换源', exact: true }).click();
@@ -58,7 +58,7 @@ export async function testPluginSourceSwitch({ page, dispatch, root, base, outpu
   assert.equal(await dialog.getByLabel("新来源分集", { exact: true }).inputValue(), JSON.stringify(["b:list", "b:actual"]));
   const carry = dialog.getByRole("checkbox", { name: /沿用原来源播放位置/ });
   await carry.waitFor(); assert.equal(await carry.isChecked(), false);
-  await dialog.getByRole("button", { name: "确认换源并播放", exact: true }).click();
+  await dialog.getByRole("button", { name: "换源播放", exact: true }).click();
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0 && document.querySelector("video")?.currentTime < 1.5);
   assert.equal((await inspect(ids[1])).playback.episodeId, "b:actual");
   assert.equal((await associations()).length, 1);
@@ -70,7 +70,7 @@ export async function testPluginSourceSwitch({ page, dispatch, root, base, outpu
   await dialog.locator(".hpp-source-candidates button").filter({ hasText: "原始虚构源" }).click();
   await dialog.getByRole("status").filter({ hasText: "优先使用新来源进度" }).waitFor();
   assert.equal(await dialog.getByRole("checkbox", { name: /沿用原来源播放位置/ }).count(), 0);
-  await dialog.getByRole("button", { name: "确认换源并播放", exact: true }).click();
+  await dialog.getByRole("button", { name: "换源播放", exact: true }).click();
   await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 2);
   await pauseAt(2.5);
   // No old-position inference from an ambiguous season/episode match.
@@ -80,7 +80,7 @@ export async function testPluginSourceSwitch({ page, dispatch, root, base, outpu
   await dialog.getByRole("checkbox", { name: /沿用原来源播放位置/ }).check();
   await page.screenshot({ path: join(output, "source-switch-confirmation.png") });
   const oldSource = await page.locator("video").evaluate(v => v.currentSrc);
-  await dialog.getByRole("button", { name: "确认换源并播放", exact: true }).click();
+  await dialog.getByRole("button", { name: "换源播放", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
   await page.waitForFunction(old => { const v = document.querySelector("video"); return v?.currentSrc && v.currentSrc !== old && v.currentTime >= 2.5; }, oldSource);
   assert.equal((await inspect(ids[1])).playback.episodeId, "b:ambiguous:two");
@@ -98,12 +98,12 @@ export async function testPluginSourceSwitch({ page, dispatch, root, base, outpu
   await page.evaluate(() => document.querySelector("video").pause());
   await choose("paged");
   assert.equal(await dialog.getByLabel("新来源分集", { exact: true }).inputValue(), "");
-  await dialog.getByRole("button", { name: "加载候选分集 · 候选正片", exact: true }).click();
+  await dialog.getByRole("button", { name: "加载分集 · 候选正片", exact: true }).click();
   await dialog.getByRole("option", { name: /b:paged:actual/ }).waitFor({ state: "attached" });
   await dialog.getByLabel("新来源分集", { exact: true }).selectOption(JSON.stringify(["b:list", "b:paged:actual"]));
   await dialog.getByRole("checkbox", { name: /沿用原来源播放位置/ }).waitFor();
   const oldPagedSource = await page.locator("video").evaluate(v => v.currentSrc);
-  await dialog.getByRole("button", { name: "确认换源并播放", exact: true }).click();
+  await dialog.getByRole("button", { name: "换源播放", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
   await page.waitForFunction(old => { const v = document.querySelector("video"); return v?.currentSrc && v.currentSrc !== old && v.currentTime > 0.2; }, oldPagedSource);
   assert.equal((await inspect(ids[1])).playback.episodeId, "b:paged:actual");
@@ -212,7 +212,7 @@ async function testLinkedSourceResume({ page, dispatch, base, report }) {
   assert.equal(await choice.getByLabel("新来源分集", { exact:true }).inputValue(), "");
   assert(!requests.some(r => r.action === "media.prepare" && r.params.id === newId && r.params.args.mediaId === "ambiguous"),
     "ambiguous_linked_source_asks_for_episode");
-  await choice.getByRole("button", { name:"取消换源", exact:true }).click();
+  await choice.getByRole("button", { name:"取消", exact:true }).click();
   await page.getByRole("button", { name:"返回", exact:true }).click();
 
   await start("zero");

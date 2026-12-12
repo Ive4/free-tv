@@ -191,7 +191,7 @@ export async function testTvPlaybackHandoff({ browser, connectPage, dispatch, ba
   };
   await beginTorrent();
   const files = tv.getByRole("region", { name: "选择种子文件", exact: true });
-  await files.getByRole("button", { name: "取消选文件", exact: true }).click();
+  await files.getByRole("button", { name: "取消", exact: true }).click();
   await tv.waitForFunction(() => window.handoffFixture.last?.event.kind === "cancel");
   const torrentRequest = await beginTorrent();
   await files.getByRole("button", { name: /second\.mp4/ }).click();

@@ -560,7 +560,12 @@ impl LocalConfiguration {
                         let name = current
                             .origin
                             .as_ref()
-                            .and_then(|origin| origin.manifest_name.as_deref())
+                            .and_then(|origin| {
+                                origin
+                                    .collection_name
+                                    .as_deref()
+                                    .or(origin.manifest_name.as_deref())
+                            })
                             .filter(|name| !name.is_empty())
                             .unwrap_or(&current.meta.name);
                         json!({"name": name, "enabled": enabled})
@@ -1129,6 +1134,8 @@ mod tests {
                     location: "https://source.example/plugin.js".into(),
                     manifest: Some(child_url.into()),
                     manifest_name: Some("Child".into()),
+                    collection: None,
+                    collection_name: None,
                 }),
                 false,
                 Some(false),

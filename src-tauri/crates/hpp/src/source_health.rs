@@ -37,6 +37,20 @@ pub struct SourceCheck {
     pub(crate) diagnosis: Option<PlaybackDiagnosis>,
 }
 
+impl SourceCheck {
+    pub(crate) fn is_available(&self) -> bool {
+        self.state == State::Available
+    }
+
+    pub(crate) fn is_unavailable(&self) -> bool {
+        self.state == State::Unavailable
+    }
+
+    pub(crate) fn duration_ms(&self) -> Option<u64> {
+        self.duration_ms
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Evidence {
     label: String,
@@ -47,8 +61,8 @@ struct Evidence {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceCheckUpdate {
-    revision: String,
-    check: SourceCheck,
+    pub revision: String,
+    pub check: SourceCheck,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -555,8 +569,14 @@ impl PluginManager {
         let call = |method, args| self.call(id, method, args, request_id.to_owned());
         let has = |method: &str| methods.iter().any(|name| name == method);
         if has("catalog.getCategories") {
+            let ticket = self
+                .content_ticket(id, "catalog.getCategories", &json!({}))
+                .await;
             match call("catalog.getCategories", json!({})).await {
                 Ok(tree) => {
+                    if let Some(snapshot) = ticket {
+                        self.save_content_snapshot(snapshot, id, tree.clone()).await;
+                    }
                     let categories = tree
                         .as_array()
                         .unwrap()

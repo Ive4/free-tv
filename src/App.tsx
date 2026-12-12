@@ -256,8 +256,8 @@ function Application() {
           : page.kind==="media" ? <MediaPage pluginId={page.pluginId} mediaId={page.mediaId} item={page.item} start={page.start} reportHandoff={handoff.report} onBack={app.pop} manage={manage} active={i===app.stack.length-1} onSwitch={(pluginId,mediaId,start)=>app.replace({kind:"media",pluginId,mediaId,start})}/>
           : <ContentRoute page={page} active={i===app.stack.length-1}/>}
       </div>)}
-      {host.authPrompt&&<div className="hpp-global-auth" role="status"><span>{host.authPrompt.message}</span><Button size="sm" onClick={()=>manage(host.authPrompt?.id)}>前往插件登录</Button><Button size="sm" onClick={host.clearAuth}>关闭</Button></div>}
-      {pendingUpdates(host.updates).length>0&&!top&&<div className="hpp-global-updates" role="status"><span>{pendingUpdates(host.updates).length} 个插件有更新{host.updates.policy.autoInstall?"，将在播放结束后安装":""}</span><Button size="sm" onClick={()=>{const pending=pendingUpdates(host.updates);manage(pending.length===1?pending[0].id:undefined);}}>查看插件更新</Button></div>}
+      {host.authPrompt&&<div className="hpp-global-auth" role="status"><span>{host.authPrompt.message}</span><Button size="sm" onClick={()=>manage(host.authPrompt?.id)}>去登录</Button><Button size="sm" onClick={host.clearAuth}>关闭</Button></div>}
+      {pendingUpdates(host.updates).length>0&&!top&&<div className="hpp-global-updates" role="status"><span>{pendingUpdates(host.updates).length} 个插件有更新{host.updates.policy.autoInstall?"，将在播放结束后安装":""}</span><Button size="sm" onClick={()=>{const pending=pendingUpdates(host.updates);manage(pending.length===1?pending[0].id:undefined);}}>查看更新</Button></div>}
       <PluginImportToast result={host.pluginImport.result} onView={app.openPluginImport}/>
     </main></div>
     {showMobileNav&&<MainNavigation mobile/>}

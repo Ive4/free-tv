@@ -114,7 +114,7 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await page.locator(".hg-watch-title h1").click();
   await page.locator(".hg-watch-title p").click();
   assert.equal(await page.evaluate(()=>window.__HPP_TEST_WINDOW_COMMANDS__.filter(c=>c.endsWith("start_dragging")).length),2,"title and subtitle both drag exactly once");
-  for (const label of ["画中画", "锁定播放控制", "本地收藏", "取消本地收藏"]) { if(label.includes("收藏"))continue; assert(await button(shortcuts,label).isVisible()); }
+  for (const label of ["画中画", "锁定控制", "本地收藏", "取消本地收藏"]) { if(label.includes("收藏"))continue; assert(await button(shortcuts,label).isVisible()); }
   await button(page,"窗口置顶").click(); await button(page,"取消窗口置顶").waitFor();
   await button(page,"取消窗口置顶").click();
   assert.equal(await page.evaluate(()=>window.__HPP_TEST_WINDOW_COMMANDS__.filter(c=>c.endsWith("start_dragging")).length),2,"window action buttons do not drag");
@@ -153,13 +153,13 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   assert.equal(await seek.evaluate(el => document.activeElement === el), false, "pointer seek must not focus the progress bar");
   await button(page, "更多").click();
   await button(page, "画质与线路").click();
-  await button(page.getByRole("complementary", { name: "画质与线路", exact: true }), "刷新播放").waitFor();
+  await button(page.getByRole("complementary", { name: "画质与线路", exact: true }), "刷新").waitFor();
   await page.keyboard.press("Escape");
   assert.equal(await page.locator(".mode-full").count(), 1, "Escape closes menu first");
   await page.locator("video").hover();
   await button(page, "更多").click();
   await shot(page, "desktop-more");
-  await button(page.locator(".hg-more-menu"), "锁定播放控制").click();
+  await button(page.locator(".hg-more-menu"), "锁定控制").click();
   await button(page, "解锁播放控制").click();
   await button(page, "选集").click();
   await button(page, "第2集").click();
@@ -251,7 +251,7 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   assert.equal(await proxyAddress.getAttribute("type"), "text");
   await proxyAddress.fill("http://127.0.0.1:1");
   await proxyDialog.getByLabel("默认选路", { exact: true }).selectOption("direct");
-  await button(proxyDialog,"保存代理").click();
+  await button(proxyDialog,"保存").click();
   await proxyDialog.waitFor({ state: "hidden" });
   await page.getByRole("button",{name:/代理访问/}).click();
   assert.equal(await proxyDialog.getByLabel("代理地址",{exact:true}).inputValue(),"http://127.0.0.1:1");

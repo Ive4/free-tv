@@ -16,6 +16,9 @@ export default function PluginImportToast({ result, onView }: { result: ImportRe
   }, [id]);
 
   const visible = result && dismissed !== id;
+  const actionLabel = result?.stage === "complete"
+    ? (result.retry ? "去重试" : result.downgrade ? "去确认" : "查看")
+    : "查看";
   const content = <>
     <div role="status">
       {visible && (result.stage === "failed" ? <>
@@ -23,12 +26,12 @@ export default function PluginImportToast({ result, onView }: { result: ImportRe
         <p>{result.message}</p>
       </> : <>
         <strong>{result.retryError ? "插件重试失败" : "插件导入完成"}</strong>
-        <p>{result.retryError || <>成功 {result.succeeded} 项 · 失败 {result.failed} 项{result.cancelled > 0 && ` · 已取消 ${result.cancelled} 项`}</>}</p>
+        <p>{result.retryError || <>成功 {result.succeeded} 项 · 失败 {result.failed} 项{result.downgradePending > 0 && ` · 待确认降级 ${result.downgradePending} 项`}{result.cancelled > 0 && ` · 已取消 ${result.cancelled} 项`}</>}</p>
       </>)}
     </div>
     {visible && <>
       <Button size="sm" className="hpp-import-toast-action" onClick={() => { onView(result.id); setDismissed(result.id); }}>
-        {result.stage === "complete" && result.retry ? "查看并重试" : "查看结果"}
+        {actionLabel}
       </Button>
       <IconButton size="sm" className="hpp-import-toast-close" aria-label="关闭导入通知" onClick={() => setDismissed(result.id)}><IClose size={16}/></IconButton>
     </>}

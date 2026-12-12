@@ -298,7 +298,7 @@ export default function PluginRepairPanel({
             onClick={() => setShowImageRules(open => !open)}
           >
             <IImage size={15} />
-            通用图片规则
+            图片规则
           </Button>
         </div>
       </div>
@@ -331,7 +331,7 @@ export default function PluginRepairPanel({
           <div className="plugin-repair-quick">
             {siteOrigin && (
               <Button size="sm" loading={pendingOp === "quick-site"} disabled={busy} onClick={() => void handleQuickReferer("site")}>
-                补齐站点 Referer
+                站点 Referer
               </Button>
             )}
             <Button size="sm" loading={pendingOp === "quick-strip"} disabled={busy} onClick={() => void handleQuickReferer("strip")}>
@@ -446,7 +446,7 @@ export default function PluginRepairPanel({
           )}
           <div className="plugin-repair-actions">
             <Button variant="primary" size="sm" type="submit" loading={pendingOp === "rules"} disabled={busy}>
-              添加并生效
+              添加
             </Button>
           </div>
         </form>
@@ -457,7 +457,7 @@ export default function PluginRepairPanel({
           <div className="plugin-repair-rules-head">
             <strong>已配置图片规则</strong>
             <Button size="sm" loading={pendingOp === "clear-rules"} disabled={busy} onClick={() => void handleClearRules()}>
-              清空规则
+              清空
             </Button>
           </div>
           <ul>

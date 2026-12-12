@@ -295,6 +295,9 @@
   box-shadow: none;
   color: var(--p-primary);
 }
+.hpp-plugins-page.cinema-management .source-scan-actions button.danger {
+  color: var(--p-danger);
+}
 .hpp-plugins-page.cinema-management .source-roster:not(:empty) {
   display: grid;
   gap: 0;
@@ -396,6 +399,12 @@
 .hpp-plugins-page.cinema-management .plugin-distribution-grid .hpp-section-title h2 { margin: 0; }
 .hpp-plugins-page.cinema-management .hpp-section-title > span { white-space: nowrap; }
 .hpp-plugins-page.cinema-management .hpp-distribution-preview { scroll-margin: 16px; }
+.hpp-plugins-page.cinema-management .hpp-distribution-preview-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
 .hpp-plugins-page.cinema-management .hpp-distribution-results p + p { margin-top: 8px; }
 .hpp-plugins-page.cinema-management .hpp-distribution-location button { min-height: 42px; }
 .hpp-plugins-page.cinema-management .hpp-subscription { flex-wrap: wrap; }
@@ -700,9 +709,255 @@
 }
 .source-invalid-dialog::backdrop { background: #0009; }
 .source-invalid-dialog h2 { margin: 0 0 8px; font-size: 18px; font-weight: 650; }
+.hpp-import-progress { order: -3; scroll-margin: 16px; }
 .hpp-import-progress progress { width: 100%; margin-block: 8px; accent-color: var(--p-success); }
 .hpp-import-progress .hpp-distribution-buttons { justify-content: flex-end; margin-top: 10px; }
 .source-invalid-dialog ul { max-height: 42vh; overflow: auto; }
 .source-invalid-dialog li label { display: flex; gap: 10px; align-items: start; padding: 8px 0; }
 .source-invalid-dialog input { width: 18px; height: 18px; flex: none; accent-color: var(--p-primary); }
 .source-invalid-dialog small { display: block; color: var(--p-mut); overflow-wrap: anywhere; }
+
+.hpp-plugins-page.cinema-management .hpp-distribution-item-wrap {
+  border-top: 1px solid var(--surface-border);
+}
+.hpp-plugins-page.cinema-management .hpp-distribution-item-wrap .hpp-distribution-item {
+  border-top: 0;
+  flex-wrap: wrap;
+}
+.hpp-plugins-page.cinema-management .hpp-distribution-item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.hpp-plugins-page.cinema-management .hpp-distribution-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-left: auto;
+}
+.hpp-plugins-page.cinema-management .hpp-downgrade-pending {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-md);
+  background: var(--p-s2);
+}
+.hpp-plugins-page.cinema-management .hpp-downgrade-pending-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.hpp-plugins-page.cinema-management .hpp-downgrade-row {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--surface-border);
+}
+.hpp-plugins-page.cinema-management .hpp-downgrade-row-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.hpp-plugins-page.cinema-management .hpp-downgrade-row-main > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.hpp-plugins-page.cinema-management .hpp-outcome-with-actions {
+  margin-top: 8px;
+}
+.hpp-plugins-page.cinema-management .hpp-outcome-with-actions p {
+  margin: 0;
+}
+.import-compare-panel {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-md);
+  background: var(--p-bg);
+  font-size: 12px;
+}
+.import-compare-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.import-compare-head > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+.import-compare-body {
+  display: grid;
+  gap: 10px;
+}
+.import-compare-loading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--p-mut);
+}
+.import-compare-banner {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--surface-border);
+  background: var(--p-s1);
+}
+.import-compare-banner[data-tone="consider"] {
+  background: var(--p-tint);
+}
+.import-compare-banner[data-tone="keep"] {
+  border-color: color-mix(in srgb, var(--p-danger) 28%, var(--surface-border));
+}
+.import-compare-banner ul {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 2px;
+}
+.import-compare-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+.import-compare-card {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-sm);
+  background: var(--p-s1);
+  align-content: start;
+}
+.import-compare-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.import-compare-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.import-compare-origin,
+.import-compare-note {
+  margin: 0;
+  color: var(--p-mut);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.import-compare-evidence {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.import-compare-section {
+  display: grid;
+  gap: 6px;
+}
+.import-compare-section h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--p-mut);
+}
+.import-compare-meta {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.import-compare-meta li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+}
+.import-compare-meta li span {
+  color: var(--p-mut);
+  min-width: 72px;
+}
+.import-compare-meta li code {
+  overflow-wrap: anywhere;
+}
+.import-compare-hosts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.import-host-tag {
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--surface-border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+.import-host-tag.is-add {
+  color: var(--p-success);
+}
+.import-host-tag.is-remove {
+  color: var(--p-danger);
+}
+.import-compare-diff summary {
+  cursor: pointer;
+  color: var(--p-mut);
+  padding: 4px 0;
+}
+.import-compare-diff pre {
+  margin: 6px 0 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--surface-border);
+  background: var(--p-s1);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.import-compare-diff .diff-line {
+  display: flex;
+  gap: 6px;
+  white-space: pre;
+}
+.import-compare-diff .diff-line.is-add {
+  color: var(--p-success);
+}
+.import-compare-diff .diff-line.is-remove {
+  color: var(--p-danger);
+}
+.import-compare-probe-tools,
+.import-compare-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+.refined-mobile.hpp-plugins-page.cinema-management .import-compare-panel button:not([data-glass-drop]),
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-downgrade-pending button:not([data-glass-drop]),
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-item-actions button:not([data-glass-drop]) {
+  min-height: 44px;
+}

@@ -195,7 +195,7 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
         <Button size="sm" onClick={() => void operate(async () => {
           await command({ kind: "cancelPair" });
           setWaiting(undefined);
-        })} disabled={busy}>取消申请</Button>
+        })} disabled={busy}>取消</Button>
       </section>}
       <Notice error={error || devices?.error || ""}/>
       {!devices && busy && <p role="status">正在查找电视…</p>}
@@ -244,8 +244,8 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
                     <Button size="sm" disabled={busy} onClick={() => setForgetting(undefined)}>取消</Button>
                   </div>
                 </div> : <div className="hg-my-tvs-actions">
-                  <Button size="sm" disabled={busy} onClick={() => { setForgetting(undefined); setEditing({ id: tv.id, remark: tv.remark }); }}>编辑备注</Button>
-                  <Button size="sm" className="danger" disabled={busy} onClick={() => { setEditing(undefined); setForgetting(tv); setOnlyLocal(false); }}>忘记设备</Button>
+                  <Button size="sm" disabled={busy} onClick={() => { setForgetting(undefined); setEditing({ id: tv.id, remark: tv.remark }); }}>备注</Button>
+                  <Button size="sm" className="danger" disabled={busy} onClick={() => { setEditing(undefined); setForgetting(tv); setOnlyLocal(false); }}>忘记</Button>
                 </div>}
               </div>
             </li>;
@@ -259,7 +259,7 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
           <Button size="sm" variant={hasSaved ? "secondary" : "primary"} disabled={busy || !!waiting} onClick={() => void operate(async () => {
             const scan = await command<{ link?: string }>({ kind: "scanCamera" });
             if (scan.link) await pairReply(await command<PairReply>({ kind: "scan", link: scan.link }));
-          })}><IQrScan size={19}/>扫描电视二维码</Button>
+          })}><IQrScan size={19}/>扫码配对</Button>
           <Button size="sm" aria-expanded={showLink} aria-controls={pageId + "-link"} onClick={() => setShowLink(!showLink)}><ILink size={18}/>粘贴链接</Button>
         </div>
         <form id={pageId + "-link"} className="hg-my-tvs-link" hidden={!showLink} onSubmit={event => {
@@ -287,7 +287,7 @@ export function PhoneRemotePanel({ openSmart, active }: { openSmart: () => void;
             </div>
             <Button size="sm" aria-describedby={pageId + "-" + tv.id} disabled={busy || !!waiting} onClick={() => void operate(async () => {
               await pairReply(await command<PairReply>({ kind: "request", id: tv.id }));
-            })}>申请配对</Button>
+            })}>配对</Button>
           </li>)}
         </ul>}
       </section>
@@ -645,7 +645,7 @@ export function SmartRemoteSettings({ onBack }: { onBack: () => void }) {
   }
 
   return <BrowseFrame className="hg-smart-remote-page" title="智能服务" tools={
-    <IconButton aria-label="返回" onClick={onBack}><IBack size={19}/></IconButton>
+    <button type="button" className="hg-back-button" aria-label="返回" onClick={onBack}><IBack size={21}/></button>
   }>
     <Panel as="section" className="hg-smart-command" aria-label="语音指令">
       <div className="hg-smart-row">
@@ -693,7 +693,7 @@ export function SmartRemoteSettings({ onBack }: { onBack: () => void }) {
             <p>下载约 134 MB · 普通话、英语实时转写</p>
             <div className="hg-smart-actions">
               <Button variant="primary" disabled={starting} onClick={() => void downloadModel()}>
-                <IDownload size={17}/>{modelError ? "重试下载" : "下载语音模型"}
+                <IDownload size={17}/>{modelError ? "重试" : "下载模型"}
               </Button>
             </div>
           </>}

@@ -45,8 +45,8 @@ export default function ExternalPlayback({ target, onCancel, onOpened }: {
     <p>在外部应用打开{target.app ? ` · ${target.app}` : ""}</p>
     <p className="break-all select-text">{target.url}</p>
     <div className="flex flex-wrap gap-2 mt-2">
-      <Button variant="primary" size="sm" disabled={busy || opened} onClick={() => void open()}>{busy ? "正在打开…" : "确认打开"}</Button>
-      <Button size="sm" disabled={busy} onClick={() => void copy()}>复制地址</Button>
+      <Button variant="primary" size="sm" disabled={busy || opened} onClick={() => void open()}>{busy ? "打开中…" : "打开"}</Button>
+      <Button size="sm" disabled={busy} onClick={() => void copy()}>复制</Button>
       <Button size="sm" disabled={busy} onClick={onCancel}>{opened ? "关闭" : "取消"}</Button>
     </div>
     {message && <p role="status">{message}</p>}

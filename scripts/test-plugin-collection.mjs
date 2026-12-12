@@ -43,7 +43,7 @@ export default () => ({media:{getDetail(){},resolvePlayback(){}}});`);
   const otherItem = otherGroup.getByRole("checkbox", { name: "选择 其他来源版本", exact: true });
   const uniqueItem = firstGroup.getByRole("checkbox", { name: "选择 独有插件", exact: true });
   const all = preview.getByRole("checkbox", { name: "全选可导入条目", exact: true });
-  const close = preview.getByRole("button", { name: "关闭预览", exact: true });
+  const close = preview.getByRole("button", { name: "关闭", exact: true });
 
   await address.fill(`${base}${root}/collection.json\n${base}${root}/standalone/manifest.json`);
   await read.click();
@@ -73,7 +73,7 @@ export default () => ({media:{getDetail(){},resolvePlayback(){}}});`);
   await all.check();
   assert.equal(await currentItem.isChecked(), true);
   assert.equal(await otherItem.isChecked(), false);
-  await preview.getByRole("button", { name: "保存订阅 · 测试聚合", exact: true }).click();
+  await preview.getByRole("button", { name: "订阅 · 测试聚合", exact: true }).click();
   const refresh = page.getByRole("button", { name: "刷新订阅 · 测试聚合", exact: true });
   await refresh.waitFor();
   const { value: state } = await dispatch({ action: "updates.state", params: {} });

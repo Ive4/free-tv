@@ -60,7 +60,7 @@ function SourceAddress({ address }: { address: string }) {
     }
   }
   return <div className="source-address"><code ref={value} title={address}>{address}</code>
-    <Button size="sm" onClick={() => void copy()}>{message || "复制地址"}</Button>
+    <Button size="sm" onClick={() => void copy()}>{message || "复制"}</Button>
   </div>;
 }
 
@@ -98,7 +98,7 @@ function SourceCheckAction({ scope, plugins, label, disabled, ownProgress, showQ
   if (ownProgress?.running) {
     return <Button size="sm" disabled={ownProgress.stopped} onClick={stop}
       aria-label={scope.kind === "group" ? "停止检测此组" : "停止检测此来源"}>
-      {ownProgress.stopped ? "正在停止" : "停止检测"}
+      {ownProgress.stopped ? "停止中" : "停止"}
     </Button>;
   }
   if (showQuery) {
@@ -159,17 +159,17 @@ function SourceGroupDetail({ group, onSelectPlugin, onClose, onMark, busy, pendi
         <p><SourceTypeLabel type={group.type}/> {group.plugins.length} 个插件 · {eligible.length} 个可检测</p>
       </div>
       <div className="source-group-detail-actions">
-        <SourceCheckAction scope={{ kind: "group", key: group.key }} plugins={group.plugins} label="检测此组"
+        <SourceCheckAction scope={{ kind: "group", key: group.key }} plugins={group.plugins} label="检测"
           disabled={busy || !eligible.length} ownProgress={ownProgress}/>
         <Button size="sm" loading={pendingAction === `updates:group:${group.key}`} disabled={busy || !group.plugins.length}
           onClick={() => void onCheckUpdates(group.plugins.map(plugin => plugin.meta.id), `group:${group.key}`, `updates:group:${group.key}`)}>
-          {pendingAction !== `updates:group:${group.key}` && <IRefresh size={14}/>}检查此组更新
+          {pendingAction !== `updates:group:${group.key}` && <IRefresh size={14}/>}检查更新
         </Button>
         {groupPending.length > 0 && <Button variant="primary" size="sm" loading={pendingAction === `updates:install-group:${group.key}`} disabled={busy}
           onClick={() => void onInstallUpdates(groupPending.map(item => item.id), `group:${group.key}`, `updates:install-group:${group.key}`)}>
-          更新此组（{groupPending.length}）
+          更新（{groupPending.length}）
         </Button>}
-        {candidates.length > 0 && <Button size="sm" disabled={busy || progress?.running} onClick={() => onMark(candidates)}>标记本组无效片源</Button>}
+        {candidates.length > 0 && <Button size="sm" disabled={busy || progress?.running} onClick={() => onMark(candidates)}>标记无效</Button>}
         {!compact && <Button size="sm" onClick={onClose}>收起</Button>}
       </div>
     </header>
@@ -202,8 +202,32 @@ function SourceGroupDetail({ group, onSelectPlugin, onClose, onMark, busy, pendi
   </section>;
 }
 
-function MarkInvalidDialog({ plugins, busy, error, onClose, onConfirm }: {
-  plugins: InstalledPlugin[]; busy: boolean; error: string; onClose: () => void; onConfirm: (targets: AvailabilityTarget[]) => void;
+type BatchDialogMode = "invalid" | "cleanup";
+
+const batchDialogCopy: Record<BatchDialogMode, {
+  titleId: string;
+  title: string;
+  description: string;
+  confirmText: (count: number) => string;
+  danger?: boolean;
+}> = {
+  invalid: {
+    titleId: "source-invalid-title",
+    title: "将片源标记为无效",
+    description: "分类和搜索将隐藏这些片源及其内容。插件中心仍可复测，收藏和播放记录继续保留。",
+    confirmText: count => `标记无效（${count}）`,
+  },
+  cleanup: {
+    titleId: "source-cleanup-title",
+    title: "清理无效资源",
+    description: "将永久移除所选无效插件及其本地存储与 Cookie，此操作不可撤销。",
+    confirmText: count => `清理（${count}）`,
+    danger: true,
+  },
+};
+
+function SourceBatchDialog({ mode, plugins, busy, error, onClose, onConfirm }: {
+  mode: BatchDialogMode; plugins: InstalledPlugin[]; busy: boolean; error: string; onClose: () => void; onConfirm: (selected: InstalledPlugin[]) => void;
 }) {
   const { theme } = useGlassPreferences();
   const listId = useId();
@@ -215,29 +239,31 @@ function MarkInvalidDialog({ plugins, busy, error, onClose, onConfirm }: {
     return () => node.close();
   }, []);
   useEffect(() => registerBackHandler(() => { if (!busy) onClose(); return true; }, 30), [busy, onClose]);
-  const targets = plugins.filter(plugin => selected.has(plugin.meta.id)).map(availabilityTarget);
-  return <dialog ref={dialog} className="source-invalid-dialog" aria-labelledby="source-invalid-title"
+  const copy = batchDialogCopy[mode];
+  const chosen = plugins.filter(plugin => selected.has(plugin.meta.id));
+  return <dialog ref={dialog} className="source-invalid-dialog" aria-labelledby={copy.titleId}
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <GlassCard as="div" blur={12} tint={theme === "dark" ? 0.8 : 0.9} optics={FREETV_DIALOG_OPTICS} className="hg-dialog-glass-frame source-invalid-frame">
       <div className="hg-dialog-scroll source-invalid-scroll">
-        <h2 id="source-invalid-title">将片源标记为无效</h2>
-        <p className="hpp-muted">分类和搜索将隐藏这些片源及其内容。插件中心仍可复测，收藏和播放记录继续保留。</p>
+        <h2 id={copy.titleId}>{copy.title}</h2>
+        <p className="hpp-muted">{copy.description}</p>
         <ErrorMessage error={error}/>
         <ul>{plugins.map((plugin, index) => {
           const itemId = `${listId}-${index}`;
+          const note = mode === "cleanup" ? (plugin.sourceCheck?.reason || plugin.origin?.location || plugin.meta.id) : plugin.sourceCheck?.reason;
           return <li key={plugin.meta.id}><div className="flex items-start gap-2.5 py-2">
             <Checkbox id={itemId} size="sm" theme={theme} ariaLabel={plugin.meta.name} checked={selected.has(plugin.meta.id)} disabled={busy} onChange={checked => {
               const next = new Set(selected);
               if (checked) next.add(plugin.meta.id); else next.delete(plugin.meta.id);
               setSelected(next);
             }}/>
-            <label htmlFor={itemId} className="cursor-pointer min-w-0 flex-1"><strong>{plugin.meta.name}</strong><small>{plugin.sourceCheck?.reason}</small></label>
+            <label htmlFor={itemId} className="cursor-pointer min-w-0 flex-1"><strong>{plugin.meta.name}</strong>{note && <small>{note}</small>}</label>
           </div></li>;
         })}</ul>
         <div className="source-invalid-actions">
           <Button autoFocus disabled={busy} onClick={onClose}>取消</Button>
-          <Button variant="primary" loading={busy} disabled={!targets.length}
-            onClick={() => onConfirm(targets)}>确认标记无效（{targets.length}）</Button>
+          <Button variant={copy.danger ? "secondary" : "primary"} className={copy.danger ? "danger" : undefined} loading={busy} disabled={!chosen.length}
+            onClick={() => onConfirm(chosen)}>{copy.confirmText(chosen.length)}</Button>
         </div>
       </div>
     </GlassCard>
@@ -355,19 +381,51 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
   const [filter,setFilter]=useState("");
   const [kindFilter,setKindFilter]=useState<"all" | "source" | "resolver">("all");
   const [sourceFilter, setSourceFilter] = useState("all");
-  const [markDialog, setMarkDialog] = useState<InstalledPlugin[] | null>(null);
+  const [batchDialog, setBatchDialog] = useState<{ mode: BatchDialogMode; plugins: InstalledPlugin[] } | null>(null);
   const [lastMarked, setLastMarked] = useState<AvailabilityTarget[]>([]);
-  const openMarkDialog = (candidates: InstalledPlugin[]) => { setError(""); setMarkDialog(candidates); };
+  const openMarkDialog = (candidates: InstalledPlugin[]) => { setError(""); setBatchDialog({ mode: "invalid", plugins: candidates }); };
+  const openCleanupDialog = (candidates: InstalledPlugin[]) => { setError(""); setBatchDialog({ mode: "cleanup", plugins: candidates }); };
   const changeAvailability = async (mode: AvailabilityMode, targets: AvailabilityTarget[]) => {
     if (!await perform("source.setAvailability", { mode, targets }, `availability:${mode}`)) return;
     if (mode === "invalid") {
-      setMarkDialog(null);
+      setBatchDialog(null);
       setLastMarked(targets);
       setKindFilter("source");
       setSourceFilter("invalid");
     } else {
       setLastMarked(previous => previous.filter(target => !targets.some(item => item.id === target.id)));
       setSourceFilter("enabled");
+    }
+  };
+  const cleanupInvalid = async (targets: InstalledPlugin[]) => {
+    if (!targets.length || busy) return;
+    setPendingAction("cleanup:invalid");
+    setError("");
+    const removedIds = new Set<string>();
+    const failures: string[] = [];
+    try {
+      for (const plugin of targets) {
+        try {
+          await request("remove", { id: plugin.meta.id });
+          removedIds.add(plugin.meta.id);
+        } catch (e) {
+          failures.push(`${plugin.meta.name}：${pluginError(e)}`);
+        }
+      }
+      if (removedIds.size > 0) {
+        await reload();
+        await refreshUpdates();
+        setLastMarked(previous => previous.filter(target => !removedIds.has(target.id)));
+        if (selection?.kind === "plugin" && removedIds.has(selection.id)) setSelection(null);
+      }
+      setBatchDialog(null);
+      if (failures.length > 0) {
+        setError(failures.length === 1 ? failures[0] : `部分无效资源清理失败（${failures.length}）：${failures[0]}`);
+      } else if (sourceFilter === "invalid") {
+        setSourceFilter("all");
+      }
+    } finally {
+      setPendingAction(null);
     }
   };
   const [expanded, setExpanded] = useState<Record<string, number>>({});
@@ -469,6 +527,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
     return matches.length ? [{ group, matches }] : [];
   });
   const checkable = orderedPlugins.filter(canScanSource);
+  const invalidSources = orderedPlugins.filter(plugin => plugin.meta.kind !== "resolver" && sourceState(plugin) === "invalid");
   const invalidCandidates = checkable.filter(plugin => plugin.sourceCheck?.state === "unavailable");
   const undoTargets = lastMarked.filter(target => orderedPlugins.some(plugin => plugin.meta.id === target.id
     && plugin.revision === target.revision && plugin.enabled && plugin.sourceInvalid && plugin.sourceCheck?.state === "unavailable"));
@@ -518,7 +577,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
     </article>;
   }
   return <><header className="hpp-header cinema-management-header">
-    <IconButton aria-label="返回" onClick={showMobileDetail ? closeDetail : onBack}><IBack size={20}/></IconButton>
+    <button type="button" className="hg-back-button" aria-label="返回" onClick={showMobileDetail ? closeDetail : onBack}><IBack size={22}/></button>
     <h1>{showMobileDetail ? selectedPlugin?.meta.name ?? selectedGroup?.name ?? "插件中心" : "插件中心"}</h1>
     {tab === "installed" && pluginList.kind === "ready" && !showMobileDetail &&
       <Button size="sm" className="plugin-sync-trigger" aria-expanded={syncOpen}
@@ -527,9 +586,9 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
       </Button>}
     <nav className="hpp-provider-tabs" aria-label="插件中心分栏" hidden={showMobileDetail} data-tv-remote-confirm>
       <SegmentedControl className="plugin-management-segments" label="插件视图" value={tab} onChange={setTab} options={[
-        { value: "installed", label: <><IList size={16}/>{compact ? "已安装" : "已安装插件"}
+        { value: "installed", label: <><IList size={16}/>已安装
           {pluginList.kind === "ready" && (compact ? ` ${plugins.length}` : ` (${plugins.length})`)}</> },
-        { value: "import", label: <><IPlus size={16}/>{compact ? "导入与订阅" : "导入与列表订阅"}</> },
+        { value: "import", label: <><IPlus size={16}/>导入与订阅</> },
       ]}/>
     </nav>
   </header><div className="hpp-scroll"><div className="hpp-content">
@@ -561,12 +620,12 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
           {hasPlugins && <Button size="sm" className="source-update-trigger" loading={pendingAction === "updates:check-all"} disabled={busy}
             onClick={() => void checkUpdatesFor(plugins.map(p => p.meta.id), "all", "updates:check-all")}>
             {pendingAction !== "updates:check-all" && <IRefresh size={16}/>}
-            检查更新
+            更新
           </Button>}
           <Button variant="primary" size="sm" className="source-scan-trigger" disabled={busy || (progress?.running ? progress.stopped : !checkable.length)}
             onClick={() => progress?.running ? sourceChecks.stop() : void sourceChecks.run(checkable, { kind: "all" })}>
             {!progress?.running && <ICheck size={16}/>}
-            {progress?.running ? progress.stopped ? "正在停止" : "停止检测" : "一键检测"}
+            {progress?.running ? progress.stopped ? "停止中" : "停止" : "检测"}
           </Button>
         </div>
       </div>
@@ -580,19 +639,21 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
             onClick={() => void installUpdatesFor(pendingUpdateList.map(item => item.id), "all", "updates:install-all")}>
             全部更新（{pendingUpdateList.length}）
           </Button>
-          <Button size="sm" disabled={busy} onClick={() => setTab("import")}>查看详情</Button>
+          <Button size="sm" disabled={busy} onClick={() => setTab("import")}>详情</Button>
         </div>}
       </div>}
       <div className="source-scan-feedback">
         <p className="source-scan-summary flex items-center gap-1.5" role="status">{progress?.running && <LoadingSpinner size={13}/>}{scanStatus}</p>
         {progress?.running && <progress aria-label="来源检测进度" max={progress.total} value={progress.completed}/>}
-        {(invalidCandidates.length > 0 || undoTargets.length > 0) && <div className="source-scan-actions">
+        {(invalidCandidates.length > 0 || undoTargets.length > 0 || invalidSources.length > 0) && <div className="source-scan-actions">
           {invalidCandidates.length > 0 && <Button size="sm" disabled={busy || progress?.running}
             onClick={() => openMarkDialog(invalidCandidates)}>标记无效（{invalidCandidates.length}）</Button>}
           {invalidCandidates.length > 0 && <Button size="sm" disabled={busy || progress?.running}
-            onClick={() => void sourceChecks.run(invalidCandidates, { kind: "all" }, undefined, { includeInvalid: true })}>仅重测无效</Button>}
+            onClick={() => void sourceChecks.run(invalidCandidates, { kind: "all" }, undefined, { includeInvalid: true })}>重测无效</Button>}
           {undoTargets.length > 0 && <Button size="sm" loading={pendingAction === "availability:undo"} disabled={busy || progress?.running}
-            onClick={() => void changeAvailability("undo", undoTargets)}>撤销标记</Button>}
+            onClick={() => void changeAvailability("undo", undoTargets)}>撤销</Button>}
+          {invalidSources.length > 0 && <Button size="sm" className="danger" loading={pendingAction === "cleanup:invalid"} disabled={busy || progress?.running}
+            onClick={() => openCleanupDialog(invalidSources)}>清理无效（{invalidSources.length}）</Button>}
         </div>}
         {progress?.error && <ErrorMessage error={progress.error}/>}
       </div>
@@ -630,7 +691,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
             onChange={next => void perform("groups.enable", { id: plugin.meta.id, enabled: next })}/>
         </div>
         <code className="source-roster-address" title={group.address}>{group.address}</code>
-        {open && <div className="source-group-members">{matches.slice(0, visible).map(p => renderPlugin(p, false))}
+        {open && <div className="source-group-members">{matches.slice(0, visible).map(p => renderPlugin(p, group.type === "聚合"))}
           {matches.length > visible && <Button size="sm" className="source-more" onClick={() => setExpanded(old => ({ ...old, [group.key]: visible + 20 }))}>显示更多（{visible} / {matches.length}）</Button>}
         </div>}
       </section>;
@@ -646,7 +707,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
         <p>{selectedPlugin.meta.description}</p>
         {parentGroup ? <Button size="sm" className="source-parent-group" aria-label={`查看分组 ${parentGroup.name}`}
           onClick={() => selectGroup(parentGroup)}>{parentGroup.name}</Button>
-          : <small>{selectedPlugin.origin?.manifestName||selectedPlugin.source||"粘贴代码"}</small>}
+          : <small>{selectedPlugin.origin?.collectionName||selectedPlugin.origin?.manifestName||selectedPlugin.source||"粘贴代码"}</small>}
         {!parentGroup && selectedPlugin.origin?.location && <SourceAddress key={selectedPlugin.origin.location} address={selectedPlugin.origin.location}/>}
       </div><Button size="sm" onClick={closeDetail}>收起</Button></div>
       <ErrorMessage error={selectedPlugin.error?.message||""}/>
@@ -666,13 +727,13 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
               onSaveQuery={async nextQuery => {
                 await perform("source.setCheckQuery", { id: selectedPlugin.meta.id, query: nextQuery });
               }}
-              label={selectedPlugin.sourceCheck || selectedPlugin.sourceInvalid ? "复测来源" : "检测来源"}
+              label={selectedPlugin.sourceCheck || selectedPlugin.sourceInvalid ? "复测" : "检测"}
               disabled={busy || !canCheckSource(selectedPlugin)} ownProgress={pluginProgress}/>
             {selectedPlugin.enabled && selectedPlugin.sourceInvalid && selectedPlugin.sourceCheck?.state === "available" &&
               <Button size="sm" loading={pendingAction === "availability:restore"} disabled={busy || progress?.running}
                 onClick={() => void changeAvailability("restore", [availabilityTarget(selectedPlugin)])}>恢复启用</Button>}
             {invalidCandidates.includes(selectedPlugin) && <Button size="sm" disabled={busy || progress?.running}
-              onClick={() => openMarkDialog([selectedPlugin])}>标记此片源无效</Button>}
+              onClick={() => openMarkDialog([selectedPlugin])}>标记无效</Button>}
           </div>
         </div>
         {!!selectedPlugin.sourceCheck?.evidence?.length && <ul className="source-check-evidence" aria-label="检测证据">
@@ -706,11 +767,11 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
               {hasPendingUpdate && pluginUpdate && <>
                 <Button variant="primary" size="sm" loading={pendingAction === `updates:install:${selectedPlugin.meta.id}`} disabled={busy}
                   onClick={() => void installUpdatesFor([selectedPlugin.meta.id], `plugin:${selectedPlugin.meta.id}`, `updates:install:${selectedPlugin.meta.id}`)}>
-                  安装更新 v{pluginUpdate.version}
+                  更新 v{pluginUpdate.version}
                 </Button>
                 <Button size="sm" loading={pendingAction === `updates:dismiss:${selectedPlugin.meta.id}`} disabled={busy}
                   onClick={() => void dismissUpdateFor(selectedPlugin.meta.id, `updates:dismiss:${selectedPlugin.meta.id}`)}>
-                  忽略更新
+                  忽略
                 </Button>
               </>}
               <Button size="sm" loading={pendingAction === `updates:check:${selectedPlugin.meta.id}`} disabled={busy}
@@ -719,21 +780,23 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
                 检查更新
               </Button>
               {selectedPlugin.enabled && selectedPlugin.status !== "ready" && <Button size="sm" loading={pendingAction === `retry:${selectedPlugin.meta.id}`} disabled={busy}
-                onClick={() => void perform("retry", { id: selectedPlugin.meta.id }, `retry:${selectedPlugin.meta.id}`)}>重试初始化</Button>}
+                onClick={() => void perform("retry", { id: selectedPlugin.meta.id }, `retry:${selectedPlugin.meta.id}`)}>重试</Button>}
               {selectedPlugin.canRestore && <Button size="sm" loading={pendingAction === `restore:${selectedPlugin.meta.id}`} disabled={busy}
-                onClick={() => void perform("restore", { id: selectedPlugin.meta.id }, `restore:${selectedPlugin.meta.id}`)}>恢复上一可用版本</Button>}
-              <Button size="sm" disabled={busy} onClick={() => setTab("import")}>插件更新与订阅</Button>
+                onClick={() => void perform("restore", { id: selectedPlugin.meta.id }, `restore:${selectedPlugin.meta.id}`)}>恢复旧版</Button>}
+              <Button size="sm" disabled={busy} onClick={() => setTab("import")}>更新与订阅</Button>
               <Button size="sm" className="danger" loading={pendingAction === `remove:${selectedPlugin.meta.id}`} disabled={busy}
                 onClick={() => { if (window.confirm("移除「" + selectedPlugin.meta.name + "」及其本地存储与 Cookie？")) void perform("remove", { id: selectedPlugin.meta.id }, `remove:${selectedPlugin.meta.id}`); }}>
-                {pendingAction !== `remove:${selectedPlugin.meta.id}` && <ITrash size={16}/>}移除插件
+                {pendingAction !== `remove:${selectedPlugin.meta.id}` && <ITrash size={16}/>}移除
               </Button>
             </div>
           </section>;
         })()}
       </PluginOptions>
     </section> : <div className="hpp-empty"><ICpu size={32}/><h2>插件详情</h2><p>从左侧选择插件或分组。</p></div>}</aside></div>}
-    {markDialog && <MarkInvalidDialog plugins={markDialog} busy={busy} error={error} onClose={() => setMarkDialog(null)}
-      onConfirm={targets => void changeAvailability("invalid", targets)}/>}
+    {batchDialog && <SourceBatchDialog mode={batchDialog.mode} plugins={batchDialog.plugins} busy={busy} error={error} onClose={() => setBatchDialog(null)}
+      onConfirm={chosen => void (batchDialog.mode === "invalid"
+        ? changeAvailability("invalid", chosen.map(availabilityTarget))
+        : cleanupInvalid(chosen))}/>}
     </div>
   </div></div></>;
 }
@@ -792,7 +855,7 @@ function PluginOptions({ plugin: p, reload, children }: { plugin: InstalledPlugi
           <p>{p.detectedSiteChange.fromOrigin} → {p.detectedSiteChange.toOrigin}{p.detectedSiteChange.finalStatus && (p.detectedSiteChange.finalStatus < 200 || p.detectedSiteChange.finalStatus >= 300) ? ` · 目标 HTTP ${p.detectedSiteChange.finalStatus}` : ""}</p>
         </div>
         <div className="plugin-site-actions">
-          <Button variant="primary" size="sm" loading={pendingOp === "site.applyDetected"} disabled={busy} onClick={() => void update("site.applyDetected", {}, "已应用新站点")}>应用新站点</Button>
+          <Button variant="primary" size="sm" loading={pendingOp === "site.applyDetected"} disabled={busy} onClick={() => void update("site.applyDetected", {}, "已应用新站点")}>应用</Button>
           <Button size="sm" loading={pendingOp === "site.dismissDetected"} disabled={busy} onClick={() => void update("site.dismissDetected", {}, "已忽略本次变更")}>忽略</Button>
         </div>
       </div>}
@@ -800,9 +863,9 @@ function PluginOptions({ plugin: p, reload, children }: { plugin: InstalledPlugi
       {canUseEndpoints && !!endpoints.length && <label className="hpp-setting">站点线路<GlassNativeSelect value={p.endpoint?.id || ""} disabled={busy} onChange={e => void update("endpoint.set", { endpointId: e.target.value })}>{endpoints.map(e => <option value={e.id} key={e.id}>{e.label || e.id} · {e.url}</option>)}</GlassNativeSelect></label>}
       {canUseEndpoints && <div className="hpp-distribution-buttons"><Button size="sm" loading={pendingOp === "endpoint.refresh"} disabled={busy} onClick={() => {
         setPendingOp("endpoint.refresh"); setError(""); setNotice(""); void request<Endpoint[]>("endpoint.list", {id:p.meta.id,refresh:true}).then(async r=>{setEndpoints(r);setProbes([]);await reload();}).catch(e=>setError(pluginError(e))).finally(()=>setPendingOp(null));
-      }}>刷新站点线路</Button><Button size="sm" loading={pendingOp === "endpoint.probe"} disabled={busy} onClick={() => {
+      }}>刷新线路</Button><Button size="sm" loading={pendingOp === "endpoint.probe"} disabled={busy} onClick={() => {
         setPendingOp("endpoint.probe"); setError(""); setNotice(""); void request<typeof probes>("endpoint.probe", {id:p.meta.id}).then(async r => { setProbes(r); await reload(); }).catch(e=>setError(pluginError(e))).finally(()=>setPendingOp(null));
-      }}>探测站点线路</Button></div>}
+      }}>探测线路</Button></div>}
       {!!probes.length && <ul className="hpp-probes">{probes.map(result=><li key={result.id}>{endpoints.find(e=>e.id===result.id)?.label||result.id} · {result.ok?`可达 · ${result.latencyMs} ms`:result.error||`HTTP ${result.status}`}{result.redirectedOrigin ? ` · 跳转至 ${result.redirectedOrigin} (${result.redirectStatus})` : ""}</li>)}</ul>}
       <form className="plugin-site-form" onSubmit={event => {
         event.preventDefault();
@@ -815,14 +878,14 @@ function PluginOptions({ plugin: p, reload, children }: { plugin: InstalledPlugi
         <GlassInput size="sm" className="plugin-site-input" type="url" aria-label="站点地址" placeholder={p.siteBaseUrl || "https://example.com"}
           value={siteUrl} disabled={busy} onValueChange={setSiteUrl}/>
         <div className="plugin-site-actions">
-          <Button variant="primary" size="sm" type="submit" loading={pendingOp === "site.set"} disabled={busy || !siteUrl.trim()}>保存站点</Button>
+          <Button variant="primary" size="sm" type="submit" loading={pendingOp === "site.set"} disabled={busy || !siteUrl.trim()}>保存</Button>
           <Button size="sm" loading={pendingOp === "site.detect"} disabled={busy || !effectiveSite} onClick={() => {
             setPendingOp("site.detect"); setError(""); setNotice("");
             void request<NonNullable<typeof siteProbe>>("site.detect", { id: p.meta.id })
               .then(async res => { setSiteProbe(res); await reload(); })
               .catch(e => setError(pluginError(e)))
               .finally(() => setPendingOp(null));
-          }}>检测站点</Button>
+          }}>检测</Button>
           {p.siteOverride && <Button size="sm" loading={pendingOp === "site.reset"} disabled={busy} onClick={() => void update("site.reset", {}, "已恢复默认站点")}>恢复默认</Button>}
         </div>
       </form>
@@ -856,7 +919,7 @@ function PluginOptions({ plugin: p, reload, children }: { plugin: InstalledPlugi
     <Button size="sm" loading={logsLoading} onClick={() => {
       setLogsLoading(true);
       void request<unknown[]>("logs", { id: p.meta.id }).then(setLogs).catch(e => setError(pluginError(e))).finally(() => setLogsLoading(false));
-    }}>{!logsLoading && <IFileText size={16}/>}读取运行日志</Button>
+    }}>{!logsLoading && <IFileText size={16}/>}运行日志</Button>
     {!!logs.length && <pre className="hpp-logs">{logs.map(x => JSON.stringify(x)).join("\n")}</pre>}{children}</div>
   </div>;
 }

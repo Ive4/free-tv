@@ -38,17 +38,17 @@ export default function LivePage({ plugin, onBack, active, manage }: { plugin: I
       </section>}
       <section className="cinema-live-directory" aria-label="频道">
         <Notice error={error || markError}/>
-        <SegmentedControl className="hpp-source-tabs" label="频道分组" value={group} onChange={setGroup} options={[{ value: "", label: "全部频道" }, ...groups.map(g => ({ value: g.id, label: g.label }))]} />
+        <SegmentedControl className="hpp-source-tabs" label="频道分组" value={group} onChange={setGroup} options={[{ value: "", label: "全部" }, ...groups.map(g => ({ value: g.id, label: g.label }))]} />
         <div className="hpp-channel-grid">{page?.items.map(c => <ChannelCard key={c.id} logo={c.logo ? logos[logoIndex++] : undefined} channel={c} selected={c.id === channel?.id} select={() => setChannel(c)}/>)}</div>
         {busy && <LoadingStatus>正在读取频道…</LoadingStatus>}
         {!busy && page && !page.items.length && <p className="cinema-content-state">暂无频道</p>}
         <div className="cinema-content-actions">
-          {error && <Button size="sm" onClick={() => void load()}>重试频道</Button>}
+          {error && <Button size="sm" onClick={() => void load()}>重试</Button>}
           {!plugin.sourceInvalid && (error || (!busy && page && !page.items.length)) && <>
             <Button size="sm" disabled={marking} onClick={() => setDiagnosis({ scene: "直播", error: error || "暂无频道", onRetry: () => void load() })}>诊断</Button>
-            <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>
+            <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效</Button>
           </>}
-          {page?.next && <Button size="sm" loading={busy && !!page} onClick={() => void load(page.next || undefined)}>更多频道</Button>}
+          {page?.next && <Button size="sm" loading={busy && !!page} onClick={() => void load(page.next || undefined)}>加载更多</Button>}
         </div>
       </section>
     </div>
@@ -77,5 +77,5 @@ function Programmes({ plugin, channelId }: { plugin: InstalledPlugin; channelId:
   };
   return <section className="cinema-live-programmes"><Button size="sm" aria-expanded={open} onClick={() => {
     setOpen(v => !v); if (!open && !rows && !busy) void load();
-  }}>节目单</Button>{open && <><Notice error={error}/>{busy && <InlineLoading>正在读取节目单…</InlineLoading>}{error && <Button size="sm" disabled={busy} onClick={() => void load()}>重试节目单</Button>}{rows?.map((r, i) => <article className="hpp-programme" key={i}><time>{new Date(r.startAt).toLocaleTimeString()} – {new Date(r.endAt).toLocaleTimeString()}</time><strong>{r.title}</strong><p>{r.description}</p></article>)}{rows && !rows.length && <p>暂无节目单</p>}</>}</section>;
+  }}>节目单</Button>{open && <><Notice error={error}/>{busy && <InlineLoading>正在读取节目单…</InlineLoading>}{error && <Button size="sm" disabled={busy} onClick={() => void load()}>重试</Button>}{rows?.map((r, i) => <article className="hpp-programme" key={i}><time>{new Date(r.startAt).toLocaleTimeString()} – {new Date(r.endAt).toLocaleTimeString()}</time><strong>{r.title}</strong><p>{r.description}</p></article>)}{rows && !rows.length && <p>暂无节目单</p>}</>}</section>;
 }

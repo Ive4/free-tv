@@ -16,7 +16,7 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   } finally {
     await page.unroute(ipc, failList);
   }
-  await page.getByRole("button", { name: "重新加载插件", exact: true }).click();
+  await page.getByRole("button", { name: "重试", exact: true }).click();
   await emptyHome.waitFor();
 
   const navigation = page.getByRole("navigation", { name: "主导航", exact: true });
@@ -232,7 +232,7 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await page.getByRole("button",{name:"更多",exact:true}).click();
   await page.locator(".hg-more-menu").getByRole("button",{name:"本地收藏",exact:true}).click();
   await page.locator(".hg-more-menu").getByRole("button",{name:"取消本地收藏",exact:true}).waitFor();
-  await page.locator(".hg-more-menu").getByRole("button",{name:"锁定播放控制",exact:true}).click();
+  await page.locator(".hg-more-menu").getByRole("button",{name:"锁定控制",exact:true}).click();
   const locked=await page.locator("video").getAttribute("src");await page.keyboard.press("ArrowDown");
   assert.equal(await page.locator("video").getAttribute("src"),locked);
   await page.getByRole("button",{name:"解锁播放控制",exact:true}).click();
@@ -387,7 +387,7 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await page.getByRole("button",{name:/首页播放片源/}).click();
   await page.getByRole("button",{name:"单选",exact:true}).click();
   await page.getByRole("radio",{name:/光影放映室/}).check();
-  await page.getByRole("button",{name:"保存选择",exact:true}).click();
+  await page.getByRole("button",{name:"保存",exact:true}).click();
   await page.getByRole("button",{name:"深色外观",exact:true}).click();
   const navigationMedia = await page.context().newCDPSession(page);
   await navigationMedia.send("Emulation.setEmulatedMedia", { features: [

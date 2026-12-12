@@ -4,6 +4,7 @@ import CoverImage from "../components/CoverImage";
 import { registerBackHandler } from "../back";
 import { animateEntrance, dialogTransform, pointerMotion, UI_EASE_OUT } from "../motion";
 import type { MediaDetail, MediaItem } from "./protocol";
+import { detailCategoryChips, type DetailCategoryChip } from "./detailCategory";
 import { Button, IconButton } from "../components/ui";
 import { GlassButton } from "../components/liquid-glass/glass-button";
 import { GlassCard } from "../components/liquid-glass/glass-card";
@@ -43,11 +44,12 @@ function animateDetailExit(dialog: HTMLDialogElement, duration: number, transfor
 }
 
 /** The same decision surface is used by discovery, search and the library. */
-export default function MediaDetailSheet({ item, poster, posterPending, source, favorite, tracking, trackingBusy, loading = false, onFavorite, onTrack, onClose, error, onRetry, children }: {
+export default function MediaDetailSheet({ item, poster, posterPending, source, favorite, tracking, trackingBusy, loading = false, onFavorite, onTrack, onOpenCategory, onClose, error, onRetry, children }: {
   item: MediaDetail | MediaItem | null; poster?: string; posterPending?: boolean; source: string; favorite: boolean;
-  tracking: boolean; trackingBusy?: boolean; loading?: boolean; onFavorite: () => void; onTrack: () => void; onClose: () => void;
+  tracking: boolean; trackingBusy?: boolean; loading?: boolean; onFavorite: () => void; onTrack: () => void; onOpenCategory?: (chip: DetailCategoryChip) => void; onClose: () => void;
   error: string; onRetry: () => void; children: ReactNode;
 }) {
+  const categoryChips = detailCategoryChips(item);
   const { theme } = useGlassPreferences();
   const ref = useRef<HTMLDialogElement>(null), close = useRef(onClose);
   close.current = onClose;
@@ -99,15 +101,17 @@ export default function MediaDetailSheet({ item, poster, posterPending, source, 
             item?.episodeCount === undefined && item?.totalEpisodes === undefined ? item?.badge : undefined, source].filter(Boolean).join(" · ")}</p>
             {!item && loading && <div className="hg-detail-skeleton-meta" aria-hidden="true"><span className="shimmer"/><span className="shimmer"/></div>}
             {item?.score !== undefined && <strong className="hg-detail-score"><IStarF size={17}/> {item.score.toFixed(1)} <small>分</small></strong>}
-            <div className="hg-detail-tags">{item?.tags?.map(tag => <span key={tag}>{tag}</span>)}</div>
+            {categoryChips.length > 0 && <div className="hg-detail-tags" aria-label="作品分类">{categoryChips.map(chip => onOpenCategory
+              ? <button type="button" key={chip.key} className="hg-detail-tag" aria-label={`进入分类 ${chip.label}`} onClick={() => onOpenCategory(chip)}>{chip.label}</button>
+              : <span key={chip.key}>{chip.label}</span>)}</div>}
           </div>
         </div>
         <div className="hg-synopsis">
           {!item?.description && loading
             ? <div className="hg-detail-skeleton-lines" role="status" aria-label="正在读取简介"><span className="shimmer"/><span className="shimmer"/><span className="shimmer is-short"/></div>
-            : <><p className={expanded ? "" : "is-clamped"}>{item?.description || "暂无简介"}</p>{!!item?.description && item.description.length > 80 && <GlassButton material="clear" size="sm" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? "收起" : "展开简介"}</GlassButton>}</>}
+            : <><p className={expanded ? "" : "is-clamped"}>{item?.description || "暂无简介"}</p>{!!item?.description && item.description.length > 80 && <GlassButton material="clear" size="sm" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? "收起" : "展开"}</GlassButton>}</>}
         </div>
-        {error && <div role="alert" className="hg-detail-error"><p>{error}</p><Button size="sm" onClick={onRetry}>重新加载</Button></div>}
+        {error && <div role="alert" className="hg-detail-error"><p>{error}</p><Button size="sm" onClick={onRetry}>重试</Button></div>}
         {children}
       </div>
     </GlassCard>

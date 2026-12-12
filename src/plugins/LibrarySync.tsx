@@ -154,9 +154,9 @@ export function LibrarySyncSetting({ active }: { active: boolean }) {
               </p>
               <div className="library-sync-actions">
                 <Button className="settings-action" variant="primary" size="sm" loading={sync.busy} onClick={() => void sync.synchronize()}>
-                  {!sync.busy && <IRefresh size={14} />}{sync.busy ? "正在同步…" : "立即同步"}
+                  {!sync.busy && <IRefresh size={14} />}{sync.busy ? "同步中…" : "立即同步"}
                 </Button>
-                <Button className="settings-action" size="sm" disabled={sync.busy} onClick={() => void sync.configure(false)}>停用同步</Button>
+                <Button className="settings-action" size="sm" disabled={sync.busy} onClick={() => void sync.configure(false)}>停用</Button>
               </div>
             </div>
           ) : sync.config?.configured ? (
@@ -177,7 +177,7 @@ export function LibrarySyncSetting({ active }: { active: boolean }) {
                 tint={theme === "dark" ? 0.62 : 0.82}
                 optics={FREETV_INPUT_OPTICS}
               />
-              <Button className="settings-action" variant="primary" size="sm" type="submit" loading={sync.busy} disabled={!sync.password}>启用同步</Button>
+              <Button className="settings-action" variant="primary" size="sm" type="submit" loading={sync.busy} disabled={!sync.password}>启用</Button>
             </form>
           ) : sync.config ? (
             <p className="library-sync-hint">请先在插件配置同步中保存 WebDAV 连接。</p>

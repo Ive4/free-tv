@@ -1,5 +1,5 @@
 :where(.win-root) :where(button, summary):not(:where(
-  .hpp-media-card, .hpp-library-cover, .legacy-search-poster, .legacy-row-card, .cinema-resume, [data-tv-focus-cover], [role="switch"], .hg-toggle, [data-glass-host], [data-glass-host] button, [data-glass-lens-item], [data-slot="toolbar-button"], [data-glass-drop], [data-glass-pick], [role="checkbox"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [data-slot="accordion-trigger"], .hg-glass-switch, .settings-entry, .win-caption-buttons button, .refined-category-directory nav button, .category-source-current, .category-overview-group, .category-overview-choice, .hg-watch-heading > button
+  .hpp-media-card, .hpp-library-cover, .legacy-search-poster, .legacy-row-card, .cinema-resume, [data-tv-focus-cover], [role="switch"], .hg-toggle, [data-glass-host], [data-glass-host] button, [data-glass-lens-item], [data-slot="toolbar-button"], [data-glass-drop], [data-glass-pick], [role="checkbox"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [data-slot="accordion-trigger"], .hg-glass-switch, .settings-entry, .win-caption-buttons button, .refined-category-directory nav button, .category-source-current, .category-overview-group, .category-overview-choice, .hg-watch-heading > button, .player-control, .hg-player-center-play, .playback-unlock, .hg-back-button, .hg-panel-close
 )) {
   background: var(--hg-quiet-button-glass);
   box-shadow: var(--hg-quiet-button-rim);
@@ -55,6 +55,29 @@
   border: 1px solid var(--surface-border);
   border-radius: 50%;
   background: var(--hg-quiet-button-glass);
+}
+
+.win-root .hg-back-button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
+  color: var(--p-on);
+  transition: opacity .16s, background-color .16s, transform .16s;
+}
+.win-root .hg-back-button:hover {
+  background: transparent;
+  opacity: .75;
+}
+.win-root .hg-back-button:focus-visible,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .hg-back-button:focus {
+  background: var(--p-hover);
 }
 
 .hg-button:disabled {
@@ -238,20 +261,6 @@ html.theme-light [data-theme="dark"] .hg-glass-native-select select option {
   background: var(--hg-media-button-glass);
   box-shadow: var(--hg-media-rim);
   color: var(--hg-media-on);
-}
-.hg-player-ui .player-transport[data-glass-host]:not([data-glass-ready]),
-.hg-watch-window-actions[data-glass-host]:not([data-glass-ready]),
-.hg-titlebar-overlay > .win-caption-buttons[data-glass-host]:not([data-glass-ready]) {
-  border: 1px solid var(--hg-media-edge);
-  background: var(--hg-media-glass);
-  box-shadow: var(--hg-media-rim);
-  color: var(--hg-media-on);
-}
-.hg-titlebar:not(.hg-titlebar-overlay) > .win-caption-buttons[data-glass-host]:not([data-glass-ready]) {
-  border: 1px solid var(--surface-border);
-  background: var(--hg-quiet-button-glass);
-  box-shadow: var(--hg-quiet-button-rim);
-  color: var(--p-on);
 }
 dialog > .hg-detail-frame[data-glass-host]:not([data-glass-ready]),
 dialog > .hg-dialog-glass-frame[data-glass-host]:not([data-glass-ready]),

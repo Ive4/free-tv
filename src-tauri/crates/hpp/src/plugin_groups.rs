@@ -2,6 +2,16 @@ use super::{IndexEntry, PluginManager};
 use crate::{PluginError, Result};
 use url::Url;
 
+fn normalize_group_location(location: &str) -> String {
+    match Url::parse(location) {
+        Ok(mut url) if matches!(url.scheme(), "http" | "https") => {
+            url.set_fragment(None);
+            url.into()
+        }
+        _ => location.to_owned(),
+    }
+}
+
 impl IndexEntry {
     pub(super) fn effective_enabled(&self) -> bool {
         self.enabled && !self.group_disabled
@@ -9,6 +19,9 @@ impl IndexEntry {
 
     pub(super) fn group_key(&self) -> Option<(String, String)> {
         let origin = self.origin.as_ref()?;
+        if let Some(collection) = origin.collection.as_ref() {
+            return Some(("collection".into(), normalize_group_location(collection)));
+        }
         let manifest = origin.manifest.as_ref()?;
         let kind = match origin.kind.as_str() {
             crate::kazumi::KIND => "kazumi",
@@ -16,14 +29,7 @@ impl IndexEntry {
             kind if crate::tvbox::Origin::from_kind(kind).is_some() => "tvbox",
             _ => "hpp",
         };
-        let location = match Url::parse(manifest) {
-            Ok(mut url) if matches!(url.scheme(), "http" | "https") => {
-                url.set_fragment(None);
-                url.into()
-            }
-            _ => manifest.clone(),
-        };
-        Some((kind.into(), location))
+        Some((kind.into(), normalize_group_location(manifest)))
     }
 }
 

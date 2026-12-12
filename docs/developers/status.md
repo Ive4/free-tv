@@ -4,9 +4,9 @@
 
 | 范围 | 当前状态 | 验证边界 |
 | --- | --- | --- |
-| 单文件、列表、地址及粘贴内容导入 | 默认识别 FreeTV、TVBox、Kazumi 和 Miru，读取后预览，确认后后台导入。插件中心显示实时进度，Toast 汇报结果，已安装列表即时更新。安装失败项可在结果中直接重试 | Rust 覆盖混合文件、Kazumi 分享链接、Miru 仓库地址、歧义和预览确认。浏览器覆盖跨页面导入、取消、只重试安装失败项及累计结果。Android 原生文件选择已支持，Miru 路径待设备验收 |
+| 单文件、列表、地址及粘贴内容导入 | 默认识别 FreeTV、TVBox、Kazumi 和 Miru，读取后预览版本关系与当前健康摘要，确认后后台导入。插件中心显示实时进度，Toast 汇报结果，已安装列表即时更新。普通失败项可在结果中直接重试；更低版本支持在预览或结果页「对比差异」「隔离试测」、按条确认降级或保留原版，覆盖后强制保存快照并支持就地抽查与一键回退 | Rust 覆盖混合文件、Kazumi 分享链接、Miru 仓库地址、歧义、预览确认、按条降级分离与强制快照回退、静态差异对比及隔离沙箱试测对比。浏览器覆盖跨页面导入、取消、只重试普通失败项、累计结果、低版本结果页对比/沙箱试测/确认降级与一键回退。Android 原生文件选择已支持，Miru 路径待设备验收 |
 | TVBox 点播配置 | 已接入 `sites` 的 XML（`type: 0`）、JSON（`type: 1`）及 CatVod JS／drpy2（`type: 3`） | Windows QuickJS 回归覆盖默认直链线路、已导入来源加载、脚本下载错误与恢复、订阅更新和取消。Windows WebView2 验证三类来源各一条真实 HLS 样本起播，以及本地 MP4 的导入、搜索、播放与拖动。原版 drpy2 和压缩版通过本地点播规则验证 |
-| 插件来源聚合 | 从 GitHub 仓库首页、`owner/repo` 简写或 HTTPS 清单按来源分组导入 HPP、TVBox、Kazumi、Miru。聚合清单可保存为一条本机订阅 | Windows Rust 回归覆盖仓库简写、来源身份、重定向、上限、刷新和 WebDAV v3。Chrome 与真实宿主通过本地夹具验证分组、错误隔离、冲突选择和刷新默认选择。原生 WebView 与移动、电视设备待验收 |
+| 插件来源聚合 | 从 GitHub 仓库首页、`owner/repo` 简写或 HTTPS 清单按来源分组导入 HPP、TVBox、Kazumi、Miru 与 M3U，已安装成员统一归入同一个 `聚合` 分组管理（更新优先沿用聚合子来源并保持聚合归属），并自动替代且迁移本地原有的同规则/同站点/同频道重复条目（保留设置与片库记录）。聚合清单可保存为一条本机订阅 | Windows Rust 回归覆盖仓库简写、来源身份、重定向、上限、统一分组启停、残留 `updateUrl` 覆盖、跨地址替代与片库迁移、刷新和 WebDAV v3。Chrome 与真实宿主通过本地夹具验证分组、错误隔离、冲突选择和刷新默认选择。原生 WebView 与移动、电视设备待验收 |
 | 订阅与自动更新 | 支持多地址预览并一次保存多个远程列表 | 浏览器和 Rust 联调覆盖混合列表、重复地址、部分读取失败和订阅落盘。自动更新覆盖冷却、手动旁路及播放延后 |
 | Kazumi 规则 | 支持单条、数组、索引、分享链接、订阅和更新。搜索和选集可分别使用 XPath 或 API。带 `hghubCatalog` 的来源支持按栏目浏览和分页 | Windows QuickJS 与 Chrome 联调覆盖导入、栏目切换、翻页和选集，目录回归核对搜索与目录的作品身份。真实 XPath 规则验证了 HLS 与切集，真实 API 规则验证了 MP4。分发回归覆盖静态播放页内联 `url`、`source` 取流、重启恢复及订阅更新。动态播放页依赖匹配的解析器 |
 | Miru 影视扩展 | 支持 `bangumi` 脚本、仓库索引、订阅与更新。推荐、分类、搜索和选集复用 FreeTV 界面，HLS 与 MP4 进入既有媒体代理 | Windows QuickJS 回归覆盖索引预览、选装、身份校验、更新、分页、分集、请求头和字幕映射。Chrome 集成测试验证从索引导入到 MP4 起播和切换 HLS 分集。兼容范围见[导入指南](distribution.md#导入-miru-影视扩展) |
@@ -22,7 +22,8 @@
 | 应用与单插件代理 | 支持系统、自定义地址和内置 meow-rs，应用及插件可选自动选路。Windows、macOS、Linux、Android（含 TV）、iOS 和 HarmonyOS 的应用构建均启用内置代理。内置代理支持最高 8 MiB Clash/Mihomo YAML（含 `proxy-providers`/`rule-providers` 私有目录缓存与定期刷新、`type: auto` 自适应切换组及成员通配符、`respect-rules`、`geox-url` 镜像与 `public-suffix`）及节点链接列表（逐行容错并自动去重），启用完整的 `meow-rs` 出站协议（SS 含内置插件/SSR/Trojan/VLESS/VMess/Hysteria/Hysteria2/TUIC/AnyTLS/SSH/Snell/WireGuard/Mieru/MASQUE/TrustTunnel/mux）与加密/HTTP2/QUIC DNS（DoH/DoT/DoQ），仅禁用外部 SS 插件进程及系统监听/TUN；导入时规整 Mihomo DNS `#` 代理与 H3 标签及引导配置并默认采用宽容模式跳过单个不受支持的节点/规则；HTTPS 订阅直接携带 Clash UA 下载，支持添加、修改、更新和删除，优先使用下载文件名作为订阅名称，GEOIP、GEOSITE 和 IP-ASN 在配置需要时由内核按需下载并缓存 | Windows 宿主验证 Base64 列表导入与重名去重容错、固定节点保存、实际转发、按插件覆盖、3 秒首次连接失败换路与按出口隔离缓存、主用节点故障、`type: auto` 通配符展开与对冲/熔断切换、隧道内 TLS 提前断开换节点、媒体刷新，以及 Mihomo 加密/QUIC DNS 与含 SSH 的全协议导入、8 MiB 上限、`proxy-providers`/`rule-providers` 与路径越界拒绝、宽容导入跳过 `select` 失效占位节点、GeoIP/ASN 规则库缺失报错区分。HarmonyOS 6.0.2 x86_64 模拟器曾验证按需下载 GeoIP/GeoSite/ASN 库与三类规则实际选路；全协议与 provider 扩展后已完成 `aarch64-unknown-linux-ohos` 交叉编译（`pnpm harmony:prepare`）及 ARM64 未签名 HAP 打包（`hvigorw assembleHap`），并核对 HAP 内原生库（`libhghub_remote.so` 等）、许可证与未随包预置地理库，签名包及设备/模拟器复测待进行。Android 三个 ABI 的 API 24 调试 APK 已核对原生库、电视启动入口和签名。HarmonyOS 与 Android 真机验收、Linux 安装包及 macOS、iOS 原生构建待验证 |
 | 分项缓存设置 | 视频与字幕可分别查看和清理，离线下载可在下载列表中管理 | Rust 回归覆盖 HLS 分片、MP4 起播范围、字幕缓存迁移，以及清理时当前播放和离线文件仍可读取。移动设备待验收 |
 | 内容能力与本地片库 | 收藏与追更列表支持排序、更新标记及手机下拉刷新。账号侧片库列表保留运行时接口，作品详情仍按能力提供云端互动 | 本地合成片源覆盖追更检查、所属片源标记和收藏排序 |
-| 启动与浏览偏好 | 已接入 UI | 启动页面、首页自动播放、空来源选择、分类卡片列数；所选历史删除保留收藏与其他来源进度。专项入口 `--preferences` 与 Rust `content_library`，非全平台设备验收 |
+| 启动与浏览偏好 | 已接入 UI | 启动页面、首页自动播放、空来源选择、分类卡片列数、分类方式（按片源 / 按视频类型）；所选历史删除保留收藏与其他来源进度。专项入口 `--preferences` 与 Rust `content_library`，非全平台设备验收 |
+| 按视频类型分类浏览 | 已接入「设置 → 外观 → 分类方式」与分类页「按视频类型」视图 | 覆盖电影、剧集、番剧、短剧、综艺、纪录片、直播与其它八类视图、纯短剧站指纹识别、二级子题材、受控波次聚合与同名作品合并、跨源栏目查找、L1/L2 目录快照复用与扫描、敏感栏目隔离，以及手动/AI JSON 批量归类回填。单元测试、`source_health` 集成测试与 Chromium/QuickJS `--type-category` 覆盖；桌面与移动、电视真机待验收 |
 | M3U 直播列表 | 支持导入、订阅与分组播放。多个频道共用 EPG ID 时按分组和频道名识别 | 真实宿主覆盖格式识别、相对地址、共用 EPG ID 和重排后的频道身份。Chromium 联调验证分组、切台、MP4 和 HLS 起播 |
 | 点播 BT | 选择 BT 线路后可加载磁力或种子文件并选择视频 | Windows Rust 本机做种覆盖 v1、纯 v2、混合元数据和首尾范围。回归覆盖普通流优先、后台无取流、取消选文件与严格出站校验。Chromium 与宿主联调验证选文件并播放。设备播放待验收 |
 | 打开媒体 | 设置页可打开磁力、普通视频、HLS 与已授权的视频或种子文件 | Rust 覆盖本地文件 Range 和会话释放。Chromium 与宿主联调验证普通视频、HLS 及保留无效输入。原生选择器待设备验收 |

@@ -297,7 +297,7 @@ export function TvRemotePanel({ remote, onClose }: {
         <Button size="sm" className="mt-3" disabled={busy} onClick={() => void run(async () => {
           await remote.disconnect();
           setCode(null);
-        })}>断开连接</Button>
+        })}>断开</Button>
       </div>}
       {remote.enabled && !remote.changing && <div className="tv-remote-scan mt-4" data-has-code={(code && seconds > 0) || undefined}>
         {code && seconds > 0 && <div className="tv-remote-pair flex items-center gap-5">

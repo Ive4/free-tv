@@ -26,7 +26,7 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
     await dialog.getByRole("button", { name: "导入文件", exact: true }).click();
     await dialog.getByLabel("GLOBAL 节点", { exact: true }).selectOption("main");
     await dialog.getByLabel("默认选路", { exact: true }).selectOption("auto");
-    await dialog.getByRole("button", { name: "保存代理", exact: true }).click();
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
     await dialog.waitFor({ state: "detached" });
     await page.reload();
     await settings();
@@ -38,14 +38,14 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
     const subscriptionAddress = dialog.getByRole("textbox", { name: "订阅地址", exact: true });
     assert.equal(await subscriptionAddress.count(), 1, "The subscription address is a visible text field");
     await subscriptionAddress.fill(`${base}/proxy.yaml`);
-    await dialog.getByRole("button", { name: "导入订阅", exact: true }).click();
+    await dialog.getByRole("button", { name: "导入", exact: true }).click();
     await dialog.getByRole("alert").filter({ hasText: "代理订阅必须使用 HTTPS" }).waitFor();
     assert.equal((await dispatch({ action: "proxy.get", params: {} })).value.profile.nodes.GLOBAL, "main");
     await dialog.getByRole("button", { name: "取消", exact: true }).click();
     await dialog.getByRole("button", { name: "移除配置", exact: true }).click();
-    await dialog.getByRole("button", { name: "确认移除", exact: true }).click();
+    await dialog.getByRole("button", { name: "移除", exact: true }).click();
     assert.equal((await dispatch({ action: "proxy.get", params: {} })).value.profile.nodes.GLOBAL, "main");
-    await dialog.getByRole("button", { name: "保存代理", exact: true }).click();
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
     await dialog.waitFor({ state: "detached" });
     const removed = await dispatch({ action: "proxy.get", params: {} });
     assert.equal(removed.value.profile, null);
@@ -115,7 +115,7 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   await page.getByRole('button',{name:'首页自动播放',exact:true}).click();
   await page.getByRole('button',{name:/首页播放片源/}).click();
   await page.getByRole('button',{name:'全选',exact:true}).click();
-  await page.getByRole('button',{name:'保存选择',exact:true}).click();
+  await page.getByRole('button',{name:'保存',exact:true}).click();
   await page.screenshot({path:join(output,'preferences-settings.png')});
   await page.getByRole('button',{name:'首页自动播放',exact:true}).click();
   calls.length=0;
@@ -151,8 +151,8 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   assert(calls.some(c=>c.params?.method==='feed.list'));
   await settings();
   await page.getByRole('button',{name:/首页播放片源/}).click();
-  await page.getByRole('button',{name:'清空选择',exact:true}).click();
-  await page.getByRole('button',{name:'保存选择',exact:true}).click();
+  await page.getByRole('button',{name:'清空',exact:true}).click();
+  await page.getByRole('button',{name:'保存',exact:true}).click();
   await page.getByRole('button',{name:'首页自动播放',exact:true}).click();
   await page.getByLabel('启动后打开',{exact:true}).selectOption('home');
   calls.length=0;await page.reload();
@@ -166,11 +166,11 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   }
   await page.reload();await rail.getByRole("button", { name: "我的", exact: true }).click();
   await page.getByRole('button',{name:/^历史/}).click();
-  await page.getByRole('button',{name:'选择历史',exact:true}).click();
+  await page.getByRole('button',{name:'选择',exact:true}).click();
   const selected=page.locator('.library-history .hpp-local-entry').filter({hasText:'偏好测试源'}).filter({hasText:'可配置封面'});
   await selected.getByRole('checkbox').check();
   await page.screenshot({path:join(output,'preferences-history.png')});
-  page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'删除所选 (1)',exact:true}).click();
+  page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'删除 (1)',exact:true}).click();
   await selected.waitFor({state:'detached'});
   const a=(await dispatch({action:'library.get',params:{pluginId:'fixture.preferences',mediaId:'same'}})).value;
   const b=(await dispatch({action:'library.get',params:{pluginId:'fixture.other',mediaId:'same'}})).value;
@@ -198,7 +198,7 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   await mobile.screenshot({path:join(output,'preferences-mobile.png')});
   await mobile.locator('.hg-tabbar').getByRole('button',{name:'我的',exact:true}).click();
   await mobile.getByRole('button',{name:'历史',exact:true}).click();
-  await mobile.getByRole('button',{name:'选择历史',exact:true}).click();
+  await mobile.getByRole('button',{name:'选择',exact:true}).click();
   await mobile.getByRole('checkbox').first().check();
   await mobile.screenshot({path:join(output,'preferences-mobile-history.png')});
   const trackingPlugin = `export const meta={id:"fixture.tracking",name:"追更测试源",version:"1.0.0",protocol:1};

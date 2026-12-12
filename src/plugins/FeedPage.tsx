@@ -68,17 +68,17 @@ export default function FeedPage({ plugin, onBack, active, openMedia }: {
         {busy && <LoadingStatus media>正在读取信息流…</LoadingStatus>}
         {!busy && !error && <p>暂无信息流</p>}
         {!busy && <div className="cinema-content-actions">
-          <Button size="sm" onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</Button>
+          <Button size="sm" onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试</Button>
           {!plugin.sourceInvalid && <>
             <Button size="sm" disabled={marking} onClick={() => setDiagnosis({ scene: "信息流", error: error || "暂无信息流", onRetry: () => void load(failedCursor.current, advanceAfterRetry.current) })}>诊断</Button>
-            <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效片源</Button>
+            <Button size="sm" className="danger" disabled={marking} onClick={() => void markInvalid()}>设为无效</Button>
           </>}
         </div>}
       </div>
     </div>}
     {current && error && <div className="hpp-home-errors">
       <Notice error={error}/>
-      <Button size="sm" disabled={busy} onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</Button>
+      <Button size="sm" disabled={busy} onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试</Button>
     </div>}
     {diagnosis && (
       <SourceDiagnosisDialog

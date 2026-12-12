@@ -74,7 +74,7 @@ export default function ContentPlayer({ plugin, action, contentId, active = true
     }}/> : <div className="hpp-player-empty">{busy ? "正在解析播放地址…" : "等待播放"}</div>}</div>
     <details className="hpp-content-settings" open={error ? true : undefined}><summary>播放设置</summary><div className="hpp-playback-options">{choices && <><ContentPlaybackOptions label="源" choices={choices.source} disabled={busy} server={serverId => change({ serverId: serverId || undefined, streamIndex: 0, resolverStreamIndex: 0 })} stream={streamIndex => change({ streamIndex, resolverStreamIndex: 0 }, choices.source.streams[streamIndex]?.kind === "external")}/>
       {choices.resolver && <ContentPlaybackOptions label="解析器" choices={choices.resolver} disabled={busy} server={serverId => change({ resolverServers: { ...selection.current.resolverServers, [choices.resolver!.pluginId]: serverId }, resolverStreamIndex: 0 })} stream={resolverStreamIndex => change({ resolverStreamIndex }, choices.resolver?.streams[resolverStreamIndex]?.kind === "external")}/>}</>}
-      <button disabled={busy || !active} onClick={() => { refreshed.current = false; void prepare("refresh"); }}>重试播放</button>
+      <button disabled={busy || !active} onClick={() => { refreshed.current = false; void prepare("refresh"); }}>重试</button>
     </div>
     {choices?.resolverRoute && <ResolverChooser key={choices.resolverRoute.host} route={choices.resolverRoute} busy={busy || !active} select={(resolverId, resolverHost) => {
       refreshed.current = false;
@@ -88,6 +88,6 @@ function ContentPlaybackOptions({ label, choices, disabled, server, stream }: {
 }) {
   return <div>{choices.servers.length > 1 && <label>{label}播放线路<select aria-label={`${label}播放线路`} disabled={disabled} value={choices.serverId || ""} onChange={e => server(e.target.value)}><option value="">插件默认</option>{choices.servers.map(s => <option key={s.id} value={s.id}>{s.label || s.id}</option>)}</select></label>}
     {choices.streams.length === 1 && choices.streams[0].kind === "external" &&
-      <button type="button" disabled={disabled} onClick={() => stream(0)}>打开外部线路</button>}
+      <button type="button" disabled={disabled} onClick={() => stream(0)}>外部打开</button>}
     {choices.streams.length > 1 && <label>{label}播放流<select aria-label={`${label}播放流`} disabled={disabled} value={choices.streamIndex} onChange={e => stream(Number(e.target.value))}>{choices.streams.map(s => <option key={s.index} value={s.index}>{s.label || `${s.height ? `${s.height}p · ` : ""}${s.format || s.kind || "播放流"}`}</option>)}</select></label>}</div>;
 }

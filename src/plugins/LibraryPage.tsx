@@ -15,7 +15,7 @@ import { GlassInput } from "../components/liquid-glass/glass-input";
 import { PhoneRemotePanel } from "../remote/PhoneRemote";
 import { useStore } from "../store";
 import { isMobile } from "../environment";
-import { ICheck, IDownload, IHist, IMore, IRefresh, ISearch, ISparkF, IStar, ITelevision, ITrash } from "../icons";
+import { ICheck, IDownload, IHist, IMore, IRefresh, ISearch, IStar, ITelevision, ITrash } from "../icons";
 import { FREETV_INPUT_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
 import "./library-page.css";
 
@@ -164,7 +164,7 @@ export default function LibraryPage({ open, active }: {
     })),
     {
       value: "downloads" as const,
-      label: <><IDownload size={15}/><span>离线下载</span></>,
+      label: <><IDownload size={15}/><span>下载</span></>,
       onSelect: () => app.push({ kind: "downloads" }),
     },
     ...(compact ? [{ value: "tv" as const, label: <><ITelevision size={15}/><span>电视</span></> }] : []),
@@ -172,12 +172,7 @@ export default function LibraryPage({ open, active }: {
   const tabs = <SegmentedControl as="nav" className="hpp-library-tabs" label="片库分栏" value={kind}
     options={libraryTabs}
     onChange={value => { if (value !== "downloads") setKind(value); }}/>;
-  const hasHeaderTools = kind === "tv";
-  return <div className={"hpp-page hpp-library-page refined-page discovery-page"+(compact?" refined-mobile":"")}>{hasHeaderTools && <header className="hpp-header library-header">
-    <div className="hpp-header-tools">
-      <Button className="library-device-button" onClick={openSmart}><ISparkF size={16}/>智能服务</Button>
-    </div>
-  </header>}
+  return <div className={"hpp-page hpp-library-page refined-page discovery-page"+(compact?" refined-mobile":"")}>
   {!inlineTabs && tabs}
   <div className="hpp-scroll" key={kind === "tv" ? "tv" : "library"} ref={scroll}>
     {canPullRefresh && <div className="library-pull-feedback" aria-hidden="true"><div className="library-pull-hint" ref={pullHint} hidden/></div>}
@@ -217,15 +212,15 @@ export default function LibraryPage({ open, active }: {
         {kind === "history" && <div className="hpp-library-toolbar">
           {selecting ? <>
             <Button disabled={busy} onClick={() => setSelected(visible.slice(0, 500).map(e => libraryKey(e.pluginId, e.mediaId)))}>
-              {visible.length > 500 ? "选择前 500 条" : "全选当前列表"}
+              {visible.length > 500 ? "选前 500 条" : "全选"}
             </Button>
             <Button className="library-delete-selected" disabled={busy || !selectedEntries.length} onClick={() => void removeHistory(false)}>
-              <ITrash size={16}/>删除所选 ({selectedEntries.length})
+              <ITrash size={16}/>删除 ({selectedEntries.length})
             </Button>
-            <Button disabled={busy} onClick={() => { setSelecting(false); setSelected([]); }}>取消选择</Button>
+            <Button disabled={busy} onClick={() => { setSelecting(false); setSelected([]); }}>取消</Button>
           </> : <>
-            <Button disabled={busy || !visible.length} onClick={() => setSelecting(true)}><ICheck size={16}/>选择历史</Button>
-            <Button disabled={busy || !visible.length} onClick={() => void removeHistory(true)}><ITrash size={16}/>清空观看历史</Button>
+            <Button disabled={busy || !visible.length} onClick={() => setSelecting(true)}><ICheck size={16}/>选择</Button>
+            <Button disabled={busy || !visible.length} onClick={() => void removeHistory(true)}><ITrash size={16}/>清空</Button>
           </>}
         </div>}
       </div>
@@ -284,7 +279,7 @@ function LibraryCard({entry,open,history,fail,selection}:{entry:LibraryEntry;ope
       <details className="library-card-menu">
         <summary aria-label={"管理作品 · "+entry.item.title}><IMore size={16}/></summary>
         <div className="library-card-menu-panel">
-          {entry.favorite && <button type="button" className="library-menu-item is-danger" onClick={()=>void host.put(entry.pluginId,entry.item,{favorite:false}).catch(e=>fail(pluginError(e)))}>取消本地收藏</button>}
+          {entry.favorite && <button type="button" className="library-menu-item is-danger" onClick={()=>void host.put(entry.pluginId,entry.item,{favorite:false}).catch(e=>fail(pluginError(e)))}>取消收藏</button>}
           <AssociatedSources entry={entry} open={open}/>
         </div>
       </details>

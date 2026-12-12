@@ -70,7 +70,7 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await scrollToBottom();
   await page.getByRole("alert").filter({ hasText: "虚构下一页失败" }).waitFor();
   assert.equal(await page.locator(".hpp-media-card:visible").count(), 18, "Failed append retains the first page");
-  await page.getByRole("button", { name: "重试分类", exact: true }).click();
+  await page.getByRole("button", { name: "重试", exact: true }).click();
   await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 21/ }).waitFor();
   await scrollToBottom();
   await page.getByRole("alert").filter({ hasText: "重复分页游标" }).waitFor();
@@ -83,12 +83,55 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await page.getByLabel("分类排序", { exact: true }).selectOption("fast");
   await page.getByRole("button", { name: /分类fast · 0/ }).waitFor();
   assert.equal(await page.getByRole("button", { name: /分类slow/ }).count(), 0);
-  await page.getByLabel("2026", { exact: true }).check();
+  assert.equal(await page.getByRole("button", { name: "2026", exact: true }).count(), 0, "Filter options stay collapsed in a single row until opened");
+  await page.getByRole("button", { name: "年份：不限", exact: true }).click();
+  const yearDialog = page.getByRole("dialog", { name: "年份", exact: true });
+  await yearDialog.getByRole("button", { name: "2026", exact: true }).click();
+  await yearDialog.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "年份：2026", exact: true }).waitFor();
   await page.getByRole("button", { name: /分类fast2026 · 0/ }).waitFor();
   assert.equal(await page.getByRole("button", { name: /分类fast · / }).count(), 0, "Filter starts a separate cursor chain");
+  const categorySearchLayout = await page.evaluate(() => {
+    const picker = document.querySelector(".category-source-picker")?.getBoundingClientRect();
+    const searchForm = document.querySelector(".category-plugin-search")?.getBoundingClientRect();
+    const dir = document.querySelector(".refined-category-directory")?.getBoundingClientRect();
+    const sidebar = document.querySelector(".refined-category-sidebar")?.getBoundingClientRect();
+    return !!picker && !!searchForm && !!dir && !!sidebar
+      && picker.bottom <= searchForm.top + 1
+      && searchForm.bottom <= dir.top + 1
+      && searchForm.right <= sidebar.right + 1;
+  });
+  assert(categorySearchLayout, "Current-plugin search sits between source picker and category directory");
+  const categorySearchInput = page.getByRole("searchbox", { name: "搜索当前插件", exact: true });
+  await categorySearchInput.fill("catfilter");
+  await categorySearchInput.press("Enter");
+  await page.getByRole("button", { name: /分页影院甲 · 搜索catfilter · 0/ }).waitFor();
+  assert.equal(await rail.getByRole("button", { name: "分类", exact: true }).getAttribute("aria-current"), "page");
+  assert.equal(await rail.getByRole("button", { name: "搜索", exact: true }).getAttribute("aria-current"), null);
+  assert.equal(await page.getByRole("button", { name: /分类fast2026/ }).count(), 0);
+  assert.equal(await page.getByRole("navigation", { name: "分类目录" }).locator('[aria-pressed="true"]').count(), 0);
+  await page.locator(".category-plugin-search").getByRole("button", { name: "清除搜索", exact: true }).click();
+  await page.getByRole("button", { name: /分页影院甲 · 分类fast2026 · 0/ }).waitFor();
+  assert.equal(await page.getByRole("navigation", { name: "分类目录" }).getByRole("button", { name: "分页短剧", exact: true }).getAttribute("aria-pressed"), "true");
+  await categorySearchInput.fill("empty");
+  await categorySearchInput.press("Enter");
+  await page.locator(".category-search-listing").getByText("没有找到相关内容", { exact: true }).waitFor();
+  await page.getByRole("navigation", { name: "分类目录" }).getByRole("button", { name: "其他分类", exact: true }).click();
+  await page.getByRole("heading", { name: "其他分类", exact: true }).waitFor();
+  assert.equal(await categorySearchInput.inputValue(), "");
+  await categorySearchInput.fill("catfilter");
+  await categorySearchInput.press("Enter");
+  await page.getByRole("button", { name: /分页影院甲 · 搜索catfilter · 0/ }).waitFor();
+  await nextSource.click();
+  await page.getByRole("button", { name: /分页影院乙 · 分类默认 · 0/ }).waitFor();
+  assert.equal(await categorySearchInput.inputValue(), "");
+  await prevSource.click();
+  await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();
+  await page.getByRole("navigation", { name: "分类目录" }).getByRole("button", { name: "分页短剧", exact: true }).click();
+  await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();
   const metadataCalls = (await call(ids[0])).filter(c => c.method === "catalog.getCategories").length;
   await rail.getByRole("button", { name: "搜索", exact: true }).click();
-  const scopeToggle = page.getByRole("button", { name:"搜索来源与筛选", exact:true });
+  const scopeToggle = page.getByRole("button", { name:"来源与筛选", exact:true });
   const scopePanel = page.locator(".refined-search .refined-scope");
   await scopePanel.waitFor();
   assert.equal(await page.getByRole("button", { name: "管理插件", exact: true }).count(), 1);
@@ -104,7 +147,7 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await search("slow"); await search("fast");
   await page.getByRole("button", { name: /搜索fast · 0/ }).waitFor();
   await scrollToBottom(); await page.getByRole("alert").filter({ hasText: "虚构下一页失败" }).waitFor();
-  await page.getByRole("button", { name: "重试搜索", exact: true }).click();
+  await page.getByRole("button", { name: "重试", exact: true }).click();
   await page.getByRole("button", { name: /搜索fast · 21/ }).waitFor();
   await scrollToBottom(); await page.getByRole("alert").filter({ hasText: "重复分页游标" }).waitFor();
   assert.equal(await page.locator(".legacy-search-poster:visible").count(), 23);
@@ -190,6 +233,7 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
     await page.evaluate(() => window.dispatchEvent(new Event("hpp.changed")));
     await selectCategorySource(page, manyName);
     await page.getByRole("button", { name: "分类 01 · 影片 0", exact: true }).waitFor();
+    assert.equal(await page.getByRole("searchbox", { name: "搜索当前插件", exact: true }).count(), 0);
 
     const categoryNav = page.getByRole("navigation", { name: "分类目录" });
     const resultsScroll = page.locator(".category-results-scroll");

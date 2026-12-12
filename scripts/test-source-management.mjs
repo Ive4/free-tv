@@ -44,11 +44,11 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await page.reload();
   const main = page.getByRole("navigation", { name: "主导航" });
   await openPluginCenter(page);
-  await page.getByRole("button", { name: /已安装插件.*3/ }).waitFor();
+  await page.getByRole("button", { name: /^已安装.*3/ }).waitFor();
   const groupButton = page.getByRole("button", { name: "虚构 FreeTV 合集", exact: true });
   assert.equal(await groupButton.count(), 1, "Sources from one manifest form one collapsed group");
   await page.getByText(base + "/distribution/box.json", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "复制地址", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "复制", exact: true }).count(), 0);
   const groupSwitch = page.getByRole("switch", { name: "启用 虚构 FreeTV 合集 插件组", exact: true });
   const singletonSwitch = page.getByRole("switch", { name: "启用 虚构 TVBox 订阅 插件组", exact: true });
   assert.equal(await groupSwitch.count(), 1, "A manifest group has its own switch");
@@ -59,7 +59,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   const groupDetail = page.getByRole("region", { name: "分组详情" });
   assert(await groupDetail.isVisible(), "Selecting a group opens its details");
   await groupDetail.getByRole("heading", { name: "虚构 FreeTV 合集", exact: true }).waitFor();
-  await groupDetail.getByRole("button", { name: "复制地址", exact: true }).waitFor();
+  await groupDetail.getByRole("button", { name: "复制", exact: true }).waitFor();
   await groupDetail.getByRole("button", { name: /^虚构好片库/ }).click();
   const pluginDetail = page.getByRole("region", { name: "插件详情" });
   assert.equal(await pluginDetail.getByRole("textbox", { name: "用于检测的片名", exact: true }).inputValue(), "的,a");
@@ -71,7 +71,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   const checked = async () => (await host("list", {})).filter(plugin => plugin.sourceCheck).map(plugin => plugin.meta.id).sort();
   assert.deepEqual(await checked(), ["fixture.health-good"]);
   await groupButton.click();
-  await groupDetail.getByRole("button", { name: "检测此组", exact: true }).click();
+  await groupDetail.getByRole("button", { name: "检测", exact: true }).click();
   await groupDetail.getByText("检测完成 2 / 2", { exact: true }).waitFor();
   assert.deepEqual(await checked(), ["fixture.health-gone", "fixture.health-good"]);
   await groupDetail.getByText(base + "/distribution/group.json", { exact: true }).waitFor();
@@ -89,7 +89,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await groupSwitch.click();
   await waitSwitch(groupSwitch, false);
   assert.equal(await collapseGroup.getAttribute("aria-expanded"), "true", "The group switch does not collapse the group");
-  assert(await groupDetail.getByRole("button", { name: "检测此组", exact: true }).isDisabled(), "A disabled group cannot be checked");
+  assert(await groupDetail.getByRole("button", { name: "检测", exact: true }).isDisabled(), "A disabled group cannot be checked");
   await waitSwitch(goodSwitch, true);
   await page.getByText("随组停用", { exact: true }).waitFor();
   await goodSwitch.click();
@@ -99,7 +99,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await singletonSwitch.click();
   await waitSwitch(singletonSwitch, false);
   assert((await host("list", {})).every(plugin => !plugin.enabled), "Turning off both groups makes their members unavailable");
-  assert(await page.getByRole("button", { name: "一键检测", exact: true }).isDisabled());
+  assert(await page.getByRole("button", { name: "检测", exact: true }).isDisabled());
   await groupSwitch.click();
   await waitSwitch(groupSwitch, true);
   await waitSwitch(goneSwitch, false);
@@ -109,25 +109,25 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await waitSwitch(goneSwitch, true);
   await singletonSwitch.click();
   await waitSwitch(singletonSwitch, true);
-  await page.getByRole("button", { name: "一键检测", exact: true }).click();
+  await page.getByRole("button", { name: "检测", exact: true }).click();
   await page.getByText(/2 可用 · 1 无效/).waitFor();
   const list = await host("list", {});
   assert.equal(list.find(p => p.meta.id === "fixture.health-gone").sourceCheck.state, "unavailable");
   const mark = page.getByRole("button", { name: "标记无效（1）", exact: true });
   await mark.click();
   const markDialog = page.getByRole("dialog", { name: "将片源标记为无效" });
-  await markDialog.getByRole("button", { name: "确认标记无效（1）", exact: true }).click();
+  await markDialog.getByRole("button", { name: "标记无效（1）", exact: true }).click();
   await markDialog.waitFor({ state: "hidden" });
   let invalid = (await host("list", {})).find(p => p.meta.id === "fixture.health-gone");
   assert.equal(invalid.sourceInvalid, true);
   assert.equal(invalid.enabled, true);
   const stateFilter = page.getByRole("combobox", { name: "片源状态", exact: true });
   assert.equal(await stateFilter.inputValue(), "invalid");
-  await page.getByRole("button", { name: "撤销标记", exact: true }).click();
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
   await mark.waitFor();
   assert.equal((await host("list", {})).find(p => p.meta.id === invalid.meta.id).sourceInvalid, false);
   await mark.click();
-  await markDialog.getByRole("button", { name: "确认标记无效（1）", exact: true }).click();
+  await markDialog.getByRole("button", { name: "标记无效（1）", exact: true }).click();
   await markDialog.waitFor({ state: "hidden" });
   await page.screenshot({ path: join(output, "source-management.png") });
 
@@ -143,7 +143,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
     const group = phone.getByRole("button", { name: "虚构 FreeTV 合集", exact: true });
     await group.click();
     const detail = phone.getByRole("region", { name: "分组详情" });
-    await detail.getByRole("button", { name: "检测此组", exact: true }).waitFor();
+    await detail.getByRole("button", { name: "检测", exact: true }).waitFor();
     assert(!(await group.isVisible()), "On mobile the group details replace the roster");
     await phone.getByRole("button", { name: "返回", exact: true }).click();
     await group.waitFor();
@@ -237,7 +237,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await page.keyboard.press("Escape");
   await overview.waitFor({ state: "hidden" });
   await openSettings(page);
-  await page.getByRole("button", { name: "打开媒体", exact: true }).click();
+  await page.getByRole("button", { name: "打开", exact: true }).click();
   await page.getByRole("textbox", { name: "媒体地址" }).fill(base + "/distribution/health-clip.mp4");
   await page.getByRole("button", { name: "播放", exact: true }).click();
   const failedPlayer = page.getByRole("region", { name: "媒体播放器" });
@@ -254,7 +254,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
       return Promise.resolve(true);
     };
   });
-  await failedPlayer.getByRole("button", { name: "导出诊断", exact: true }).click();
+  await failedPlayer.getByRole("button", { name: "导出", exact: true }).click();
   await failedPlayer.getByText("诊断文件已保存", { exact: true }).waitFor();
   const exportedRequestId = await page.evaluate(() => window.exportedDiagnosis);
   const savedDiagnosis = await dispatch({ action: "media.diagnosis", params: { requestId: exportedRequestId } });
@@ -288,10 +288,10 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
     assert(applied.items.every(item => item.plugin), JSON.stringify(applied));
     await page.reload();
     await openPluginCenter(page);
-    await page.getByRole("button", { name: /已安装插件.*10/ }).waitFor();
+    await page.getByRole("button", { name: /^已安装.*10/ }).waitFor();
     await Promise.all([
       once(slow, "probe-8", { signal: AbortSignal.timeout(5000) }),
-      page.getByRole("button", { name: "一键检测", exact: true }).click(),
+      page.getByRole("button", { name: "检测", exact: true }).click(),
     ]).catch(error => {
       throw new Error(`Expected eight concurrent probes, received ${probes.length}`, { cause: error });
     });
@@ -299,7 +299,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
     const refilled = once(slow, "probe-9", { signal: AbortSignal.timeout(5000) });
     probes[0].end("available");
     await refilled;
-    await page.getByRole("button", { name: "停止检测", exact: true }).click();
+    await page.getByRole("button", { name: "停止", exact: true }).click();
     await page.getByText(/已停止 · 1 可用 · 0 无效/).waitFor();
     assert.equal(probes.length, 9, "Stopping leaves the tenth source queued");
     const saved = (await host("list", {})).filter(plugin => plugin.sourceCheck?.state === "available");
@@ -315,7 +315,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
     await page.getByRole("button", { name: slowGroup.name, exact: true }).click();
     await Promise.all([
       once(slow, "probe-11", { signal: AbortSignal.timeout(5000) }),
-      groupDetail.getByRole("button", { name: "检测此组", exact: true }).click(),
+      groupDetail.getByRole("button", { name: "检测", exact: true }).click(),
     ]);
     await groupDetail.getByText("正在检测 2 个", { exact: true }).waitFor({ timeout: 5000 });
     assert.equal(await groupDetail.getByRole("button", { name: /检测中$/ }).count(), 2);
@@ -352,7 +352,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await selectCategorySource(page, "分类报错源");
   await page.getByRole("alert").filter({ hasText: "分类接口异常" }).waitFor();
   const diagnoseButton = page.getByRole("button", { name: "诊断", exact: true });
-  const markInvalidButton = page.getByRole("button", { name: "设为无效片源", exact: true });
+  const markInvalidButton = page.getByRole("button", { name: "设为无效", exact: true });
   await diagnoseButton.waitFor();
   await markInvalidButton.waitFor();
 
@@ -389,9 +389,9 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
       },
     ],
   }));
-  await sourceDiagnosisDialog.getByRole("button", { name: "解析预览", exact: true }).click();
+  await sourceDiagnosisDialog.getByRole("button", { name: "预览", exact: true }).click();
   await sourceDiagnosisDialog.getByText("源码补丁 · v1.0.1", { exact: true }).waitFor();
-  await sourceDiagnosisDialog.getByRole("button", { name: "应用修复", exact: true }).click();
+  await sourceDiagnosisDialog.getByRole("button", { name: "应用", exact: true }).click();
   await sourceDiagnosisDialog.locator(".source-diagnosis-notice").filter({ hasText: "已应用源码补丁" }).waitFor();
   await sourceDiagnosisDialog.locator('.source-check-label[data-state="available"]', { hasText: /可用/ }).waitFor();
   let repairedPlugin = (await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-cat-error");
@@ -399,7 +399,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   assert.equal(repairedPlugin.canRestore, true);
 
   await backfillButton.click();
-  await sourceDiagnosisDialog.getByRole("button", { name: "恢复上一版本", exact: true }).click();
+  await sourceDiagnosisDialog.getByRole("button", { name: "恢复旧版", exact: true }).click();
   await sourceDiagnosisDialog.getByText("已恢复上一可用版本", { exact: true }).waitFor();
   await sourceDiagnosisDialog.locator('.source-check-label[data-state="unavailable"]', { hasText: "无效" }).waitFor();
   repairedPlugin = (await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-cat-error");
@@ -437,7 +437,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await sourceDiagnosisDialog.waitFor();
   await sourceDiagnosisDialog.locator(".source-diagnosis-logs").waitFor();
   await sourceDiagnosisDialog.locator('.source-check-label[data-state="available"]', { hasText: /可用/ }).waitFor();
-  await sourceDiagnosisDialog.getByRole("button", { name: "设为无效片源", exact: true }).click();
+  await sourceDiagnosisDialog.getByRole("button", { name: "设为无效", exact: true }).click();
   await sourceDiagnosisDialog.waitFor({ state: "hidden" });
   await page.locator(".category-source-name").getByText("空内容分类源", { exact: true }).waitFor({ state: "hidden" });
   await page.locator(".category-source-name").getByText("正常分类源", { exact: true }).waitFor();
@@ -478,16 +478,16 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await groupDetail.getByRole("button", { name: /^虚构好片库/ }).click();
   await pluginDetail.getByRole("button", { name: "检查更新", exact: true }).click();
   await pluginDetail.getByText("发现新版本 v1.1.0", { exact: true }).waitFor();
-  await pluginDetail.getByRole("button", { name: "安装更新 v1.1.0", exact: true }).click();
+  await pluginDetail.getByRole("button", { name: "更新 v1.1.0", exact: true }).click();
   await pluginDetail.getByText("已更新到最新版本", { exact: true }).waitFor();
   assert.equal((await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-good").meta.version, "1.1.0");
 
   distributionFiles.set("/distribution/group.json", makeGroupVersion("1.2.0"));
   distributionFiles.set("/distribution/good.js", makeGoodVersion("1.2.0"));
   await groupButton.click();
-  await groupDetail.getByRole("button", { name: "检查此组更新", exact: true }).click();
+  await groupDetail.getByRole("button", { name: "检查更新", exact: true }).click();
   await groupDetail.getByText("发现 1 个插件有更新", { exact: true }).waitFor();
-  await groupDetail.getByRole("button", { name: "更新此组（1）", exact: true }).click();
+  await groupDetail.getByRole("button", { name: "更新（1）", exact: true }).click();
   await groupDetail.getByText("已更新到最新版本", { exact: true }).waitFor();
   assert.equal((await host("list", {})).find(plugin => plugin.meta.id === "fixture.health-good").meta.version, "1.2.0");
 
