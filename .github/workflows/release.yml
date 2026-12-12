@@ -210,6 +210,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/checkout@v4
+        with:
+          repository: Ive4/meow-rs
+          ref: f4b42810a1db49c8147c661e23d95192ebe74d0b
+          path: .ci-build/meow-rs
+          persist-credentials: false
+
+      - name: 配置同版 meow-rs 依赖
+        run: ln -s "$GITHUB_WORKSPACE/.ci-build/meow-rs" "$GITHUB_WORKSPACE/../meow-rs"
+
       - name: 对齐版本号
         id: ver
         shell: bash
