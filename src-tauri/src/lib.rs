@@ -28,6 +28,7 @@ use hghub_remote_core::{phone_remote, tv_pairing, tv_remote, tv_remote_tls};
 use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    hghub_hpp::raise_nofile_limit();
     let context = tauri::generate_context!();
     #[cfg(target_os = "windows")]
     let context = {

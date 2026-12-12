@@ -25,7 +25,9 @@
     "android:build": "tauri android build",
     "ios:dev": "node scripts/prepare-remote-speech.mjs ios && tauri ios dev",
     "ios:build": "node scripts/prepare-remote-speech.mjs ios && tauri ios build",
-    "harmony:prepare": "node scripts/build-harmony-remote.mjs"
+    "harmony:prepare": "node scripts/build-harmony-remote.mjs",
+    "harmony:build": "node scripts/build-harmony.mjs",
+    "harmony:install": "node scripts/build-harmony.mjs --install"
   },
   "dependencies": {
     "@animateicons/react": "0.13.1",
