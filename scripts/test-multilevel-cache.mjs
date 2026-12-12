@@ -175,5 +175,35 @@ const hints2 = await req.readSearch(plugin, 'search.suggest', { query: 'abc' });
 assert.deepEqual(hints2, ['hint-1', 'hint-2']);
 assert.equal(ipcLog.length, 0);
 
+// 6. >256 entries stay cached and survive +24h clock jump without TTL expiry.
+clearMetadataCache(false);
+for (let i = 0; i < 300; i++) {
+  storeMetadata(plugin, 'media.getDetail', { id: `bulk-${i}` }, { id: `bulk-${i}`, title: `Item ${i}`, playlists: [] });
+}
+assert.equal(peekMetadata(plugin, 'media.getDetail', { id: 'bulk-0' })?.title, 'Item 0');
+assert.equal(peekMetadata(plugin, 'media.getDetail', { id: 'bulk-299' })?.title, 'Item 299');
+
+const realDateNow = Date.now;
+try {
+  Date.now = () => realDateNow() + 24 * 60 * 60 * 1000;
+  ipcLog = [];
+  const after24h = await req.read(plugin, 'media.getDetail', { id: 'bulk-0' });
+  assert.equal(after24h.title, 'Item 0');
+  assert.equal(ipcLog.length, 0);
+} finally {
+  Date.now = realDateNow;
+}
+
+// 7. >32 MiB byte budget evicts least recently used entry while preserving recently touched & newest entries.
+clearMetadataCache(false);
+const chunkStr = 'x'.repeat(6 * 1024 * 1024); // ~12 MiB UTF-16 in cache estimator
+storeMetadata(plugin, 'media.getDetail', { id: 'big-1' }, { id: 'big-1', title: chunkStr, playlists: [] });
+storeMetadata(plugin, 'media.getDetail', { id: 'big-2' }, { id: 'big-2', title: chunkStr, playlists: [] });
+assert.equal(peekMetadata(plugin, 'media.getDetail', { id: 'big-1' })?.id, 'big-1'); // big-1 is now MRU, big-2 is LRU
+storeMetadata(plugin, 'media.getDetail', { id: 'big-3' }, { id: 'big-3', title: chunkStr, playlists: [] });
+assert.equal(peekMetadata(plugin, 'media.getDetail', { id: 'big-2' }), undefined);
+assert.equal(peekMetadata(plugin, 'media.getDetail', { id: 'big-1' })?.id, 'big-1');
+assert.equal(peekMetadata(plugin, 'media.getDetail', { id: 'big-3' })?.id, 'big-3');
+
 for (const fn of globalThis.__cleanups) fn();
-console.log('Multi-level cache: L1 RAM, L2 fresh promotion, L2 stale SWR, forced refresh, and suggest L1-only passed.');
+console.log('Multi-level cache: L1 RAM (>256 & 24h), 32 MiB LRU eviction, L2 fresh promotion, L2 stale SWR, forced refresh, and suggest L1-only passed.');

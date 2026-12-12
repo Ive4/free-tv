@@ -94,9 +94,17 @@ impl PluginManager {
             } else {
                 let (sender, receiver) = tokio::sync::watch::channel(None);
                 tasks.insert(id.into(), sender.clone());
+                session.refreshing.store(true, Ordering::Release);
                 let manager = self.clone();
                 let id = id.to_string();
                 tokio::spawn(async move {
+                    struct ResetRefreshing(Arc<Session>);
+                    impl Drop for ResetRefreshing {
+                        fn drop(&mut self) {
+                            self.0.refreshing.store(false, Ordering::Release);
+                        }
+                    }
+                    let reset_refreshing = ResetRefreshing(session.clone());
                     input.params["reason"] = json!("refresh");
                     let internal_id = uuid::Uuid::new_v4().to_string();
                     let mut diagnosis = PlaybackDiagnosis::new(&internal_id);
@@ -144,6 +152,7 @@ impl PluginManager {
                         }
                         Err(_) => {}
                     }
+                    drop(reset_refreshing);
                     sender.send_replace(Some(result));
                     manager.sessions.refreshing.lock().unwrap().remove(&id);
                 });

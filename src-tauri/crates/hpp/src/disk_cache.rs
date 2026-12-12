@@ -83,6 +83,7 @@ impl Limits {
 struct FileInfo {
     bytes: u64,
     used: SystemTime,
+    seq: u64,
 }
 
 #[derive(Default)]
@@ -90,9 +91,15 @@ struct Bucket {
     files: HashMap<String, FileInfo>,
     bytes: u64,
     generation: u64,
+    next_seq: u64,
 }
 
 impl Bucket {
+    fn next_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.next_seq
+    }
+
     fn forget(&mut self, name: &str) {
         if let Some(file) = self.files.remove(name) {
             self.bytes -= file.bytes;
@@ -117,10 +124,10 @@ impl Bucket {
             .files
             .iter()
             .filter(|(name, _)| Some(name.as_str()) != protect)
-            .map(|(name, file)| (file.used, name.clone()))
+            .map(|(name, file)| (file.used, file.seq, name.clone()))
             .collect();
         files.sort_unstable();
-        for (_, name) in files {
+        for (_, _, name) in files {
             self.remove(dir, &name)?;
             if self.bytes <= bytes {
                 break;
@@ -188,11 +195,13 @@ impl DiskCache {
                     }
                     let meta = file.metadata()?;
                     bucket.bytes += meta.len();
+                    let seq = bucket.next_seq();
                     bucket.files.insert(
                         name,
                         FileInfo {
                             bytes: meta.len(),
                             used: meta.modified()?,
+                            seq,
                         },
                     );
                 }
@@ -322,6 +331,7 @@ impl DiskCache {
             }
             let bucket = &mut state.buckets[kind as usize];
             let dir = cache.root.join(kind.name());
+            let seq = bucket.files.contains_key(&name).then(|| bucket.next_seq());
             let entry = if let Some(info) = bucket.files.get_mut(&name) {
                 let path = dir.join(&name);
                 let value = fs::read(&path)
@@ -329,6 +339,7 @@ impl DiskCache {
                     .and_then(|bytes| Entry::decode(bytes, kind));
                 if value.is_some() {
                     info.used = SystemTime::now();
+                    info.seq = seq.unwrap();
                     if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
                         let _ = file.set_modified(info.used);
                     }
@@ -391,11 +402,13 @@ impl Ticket {
         store::atomic_write(&dir.join(&self.name), &bytes)?;
         bucket.forget(&self.name);
         bucket.bytes += size;
+        let seq = bucket.next_seq();
         bucket.files.insert(
             self.name,
             FileInfo {
                 bytes: size,
                 used: SystemTime::now(),
+                seq,
             },
         );
         Ok(())
@@ -462,10 +475,10 @@ impl Entry {
 }
 
 impl Metadata {
-    pub(crate) fn snapshot_with_ttl(ttl_ms: u64) -> Self {
+    pub(crate) fn snapshot() -> Self {
         Self {
             headers: BTreeMap::new(),
-            fresh_until: store::now().saturating_add(ttl_ms),
+            fresh_until: u64::MAX,
             revalidate: false,
         }
     }
@@ -514,17 +527,12 @@ impl Metadata {
         previous: Option<&Self>,
         kind: Kind,
     ) -> Option<Self> {
-        Self::with_ttl(
-            headers,
-            previous,
-            if matches!(kind, Kind::Images) {
-                3_600_000
-            } else {
-                0
-            },
-            86_400_000,
-            false,
-        )
+        let (fallback_ms, cap_ms) = if matches!(kind, Kind::Plugins) {
+            (0, u64::MAX)
+        } else {
+            (u64::MAX, u64::MAX)
+        };
+        Self::with_ttl(headers, previous, fallback_ms, cap_ms, false)
     }
 
     pub(crate) fn with_ttl(

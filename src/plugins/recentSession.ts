@@ -1,9 +1,8 @@
 import { onPluginAuthFailure, onPluginAuthSuccess, pluginCommand, releaseMedia, type PreparedMedia } from "./client";
 import type { PlaybackSelection } from "./playbackSelection";
 
-const MAX_PARKED = 2;
-const PARK_TTL_MS = 90_000;
 const MIN_REMAINING_MS = 5_000;
+const MAX_TIMEOUT_MS = 0x7fff_ffff;
 
 export interface RecentSessionTransport {
   activate: (sessionId: string, version: number) => Promise<unknown>;
@@ -15,7 +14,7 @@ type Entry = {
   media: PreparedMedia;
   selection: PlaybackSelection;
   expires: number;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | undefined;
 };
 
 export function recentSessionKey(
@@ -44,12 +43,32 @@ export function isParkable(media: PreparedMedia | null | undefined, now = Date.n
   return true;
 }
 
-/** Keeps recently exited VOD sessions parked briefly so re-entry resumes without re-resolving. */
+/** Keeps exited VOD sessions parked in memory while valid so re-entry resumes without re-resolving. */
 export class RecentSessions {
   private entries = new Map<string, Entry>();
   private generation = 0;
 
   constructor(private transport: RecentSessionTransport, private now = Date.now) {}
+
+  private scheduleExpiry(key: string, entry: Entry): void {
+    if (!Number.isFinite(entry.expires)) return;
+    const remaining = entry.expires - this.now();
+    if (remaining <= 0) {
+      this.entries.delete(key);
+      this.transport.release(entry.media.sessionId);
+      return;
+    }
+    entry.timer = setTimeout(() => {
+      if (this.entries.get(key) !== entry) return;
+      entry.timer = undefined;
+      if (entry.expires - this.now() > 0) {
+        this.scheduleExpiry(key, entry);
+        return;
+      }
+      this.entries.delete(key);
+      this.transport.release(entry.media.sessionId);
+    }, Math.min(remaining, MAX_TIMEOUT_MS));
+  }
 
   park(key: string, media: PreparedMedia, selection: PlaybackSelection): boolean {
     if (!isParkable(media, this.now())) {
@@ -58,7 +77,7 @@ export class RecentSessions {
     }
     const existing = this.entries.get(key);
     if (existing) {
-      clearTimeout(existing.timer);
+      if (existing.timer !== undefined) clearTimeout(existing.timer);
       this.entries.delete(key);
       if (existing.media.sessionId !== media.sessionId) {
         this.transport.release(existing.media.sessionId);
@@ -66,9 +85,8 @@ export class RecentSessions {
     }
     const now = this.now();
     const expiresAt = media.playback.expiresAt;
-    const expires = Math.min(now + PARK_TTL_MS, expiresAt != null ? expiresAt - MIN_REMAINING_MS : Infinity);
-    const delay = expires - now;
-    if (delay <= MIN_REMAINING_MS) {
+    const expires = expiresAt != null ? expiresAt - MIN_REMAINING_MS : Infinity;
+    if (Number.isFinite(expires) && expires - now <= MIN_REMAINING_MS) {
       this.transport.release(media.sessionId);
       return false;
     }
@@ -77,21 +95,10 @@ export class RecentSessions {
       media,
       selection,
       expires,
-      timer: setTimeout(() => {
-        if (this.entries.get(key) === entry) {
-          this.entries.delete(key);
-          this.transport.release(media.sessionId);
-        }
-      }, delay),
+      timer: undefined,
     };
     this.entries.set(key, entry);
-    while (this.entries.size > MAX_PARKED) {
-      const oldestKey = this.entries.keys().next().value!;
-      const oldest = this.entries.get(oldestKey)!;
-      clearTimeout(oldest.timer);
-      this.entries.delete(oldestKey);
-      this.transport.release(oldest.media.sessionId);
-    }
+    this.scheduleExpiry(key, entry);
     return true;
   }
 
@@ -101,7 +108,7 @@ export class RecentSessions {
     const now = this.now();
     const expiresAt = entry.media.playback.expiresAt;
     if (entry.expires <= now + MIN_REMAINING_MS || (expiresAt != null && expiresAt <= now + MIN_REMAINING_MS)) {
-      clearTimeout(entry.timer);
+      if (entry.timer !== undefined) clearTimeout(entry.timer);
       this.entries.delete(key);
       this.transport.release(entry.media.sessionId);
       return false;
@@ -113,7 +120,7 @@ export class RecentSessions {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
     this.entries.delete(key);
-    clearTimeout(entry.timer);
+    if (entry.timer !== undefined) clearTimeout(entry.timer);
     const now = this.now();
     const expiresAt = entry.media.playback.expiresAt;
     if (entry.expires <= now + MIN_REMAINING_MS || (expiresAt != null && expiresAt <= now + MIN_REMAINING_MS)) {
@@ -137,7 +144,7 @@ export class RecentSessions {
   clear(): void {
     this.generation++;
     for (const entry of this.entries.values()) {
-      clearTimeout(entry.timer);
+      if (entry.timer !== undefined) clearTimeout(entry.timer);
       this.transport.release(entry.media.sessionId);
     }
     this.entries.clear();

@@ -853,7 +853,7 @@ impl Worker {
                         {
                             HttpCacheMode::Bypass
                         } else if c.refresh_http || matches!(c.method.as_str(), "media.resolvePlayback" | "live.resolve"
-                            | "resolver.resolve" | "updates.check")
+                            | "resolver.resolve" | "updates.check" | "comments.list" | "live.getProgrammes")
                             || (c.method == "endpoints.list" && c.params.json()["refresh"] == true)
                         {
                             HttpCacheMode::Revalidate

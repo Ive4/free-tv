@@ -171,7 +171,7 @@ pub(super) async fn proxy_buffered_image(
     let allowed = Network::cacheable_response(&upstream, &target) && same_egress(&upstream);
     let freshness = |headers: &HeaderMap, previous: Option<&Metadata>| {
         if target.query().is_some() {
-            Metadata::with_ttl(headers, previous, 0, 86_400_000, true)
+            Metadata::with_ttl(headers, previous, u64::MAX, u64::MAX, true)
         } else {
             Metadata::refreshed(headers, previous, kind)
         }
@@ -435,7 +435,7 @@ pub(super) async fn proxy(
     let allowed = Network::cacheable_response(&upstream, &target) && same_egress(egress.as_ref());
     let freshness = |headers: &HeaderMap, previous: Option<&Metadata>| {
         if target.query().is_some() {
-            Metadata::with_ttl(headers, previous, 0, 86_400_000, true)
+            Metadata::with_ttl(headers, previous, u64::MAX, u64::MAX, true)
         } else {
             Metadata::refreshed(headers, previous, kind)
         }

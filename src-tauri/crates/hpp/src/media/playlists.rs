@@ -1,6 +1,5 @@
 use super::*;
 use crate::disk_cache::Metadata;
-use std::time::Instant;
 use url::Url;
 
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -12,6 +11,7 @@ pub(super) struct Cache(Mutex<State>);
 struct State {
     entries: HashMap<String, Saved>,
     generation: u64,
+    seq: u64,
 }
 
 #[derive(Clone)]
@@ -21,7 +21,7 @@ struct Saved {
     stable: bool,
     public: bool,
     via_proxy: bool,
-    used: Instant,
+    used: u64,
 }
 
 impl Cache {
@@ -50,8 +50,14 @@ impl Cache {
 
     fn get(&self, key: &str) -> (u64, Option<Saved>) {
         let mut state = self.0.lock().unwrap();
+        let seq = if state.entries.contains_key(key) {
+            state.seq = state.seq.wrapping_add(1);
+            Some(state.seq)
+        } else {
+            None
+        };
         let entry = state.entries.get_mut(key).map(|entry| {
-            entry.used = Instant::now();
+            entry.used = seq.unwrap();
             entry.clone()
         });
         (state.generation, entry)
@@ -62,18 +68,20 @@ impl Cache {
         if state.generation != generation {
             return;
         }
-        let entries = &mut state.entries;
-        entries.remove(&key);
-        let Some(entry) = entry else { return };
+        state.entries.remove(&key);
+        let Some(mut entry) = entry else { return };
         let size = key.len() + entry.bytes.len();
         if size > CACHE_BYTES {
             return;
         }
+        state.seq = state.seq.wrapping_add(1);
+        entry.used = state.seq;
+        let entries = &mut state.entries;
         let mut used = entries
             .iter()
             .map(|(key, entry)| key.len() + entry.bytes.len())
             .sum::<usize>();
-        while !entries.is_empty() && (used + size > CACHE_BYTES || entries.len() >= 128) {
+        while !entries.is_empty() && used + size > CACHE_BYTES {
             let oldest = entries
                 .iter()
                 .min_by_key(|(_, entry)| entry.used)
@@ -253,13 +261,14 @@ pub(super) async fn proxy(
     resource.proxy_hint = egress.as_ref().map(|e| e.via_proxy).or(resource.proxy_hint);
     let text = parse(&bytes)?;
     let stable = is_ended(text);
+    let ttl = if stable { u64::MAX } else { 0 };
     let meta = eligible
         .then(|| {
             Metadata::with_ttl(
                 upstream.headers(),
                 previous.as_ref(),
-                0,
-                if stable { 86_400_000 } else { 0 },
+                ttl,
+                ttl,
                 false,
             )
         })
@@ -301,7 +310,7 @@ pub(super) async fn proxy(
                 stable,
                 public,
                 via_proxy: egress.as_ref().is_some_and(|e| e.via_proxy),
-                used: Instant::now(),
+                used: 0,
             }),
         );
     }

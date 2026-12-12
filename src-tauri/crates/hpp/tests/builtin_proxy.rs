@@ -486,3 +486,81 @@ export default hg => ({{
     fast_task.abort();
     origin_task.abort();
 }
+
+#[tokio::test]
+async fn auto_group_tls_failover_retries_all_three_candidates_without_panicking() {
+    let _serial = PROXY_TEST_SERIAL.lock().await;
+
+    let tls_origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tls_addr = tls_origin.local_addr().unwrap();
+    let close_on_hello = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = tls_origin.accept().await {
+            let mut record = [0; 5];
+            socket.read_exact(&mut record).await.unwrap();
+            assert_eq!(record[0], 22, "only TLS setup reached the target");
+            socket.shutdown().await.unwrap();
+        }
+    });
+
+    let (connected, mut evidence) = tokio::sync::mpsc::unbounded_channel();
+    let (p1, n1) = node(
+        tls_addr,
+        "tls auto 1",
+        connected.clone(),
+        Arc::new(AtomicU16::new(200)),
+    )
+    .await;
+    let (p2, n2) = node(
+        tls_addr,
+        "tls auto 2",
+        connected.clone(),
+        Arc::new(AtomicU16::new(200)),
+    )
+    .await;
+    let (p3, n3) = node(
+        tls_addr,
+        "tls auto 3",
+        connected,
+        Arc::new(AtomicU16::new(200)),
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let yaml = format!(
+        "mode: rule\nproxies:\n  - {{ name: Node1, type: http, server: 127.0.0.1, port: {p1} }}\n  - {{ name: Node2, type: http, server: 127.0.0.1, port: {p2} }}\n  - {{ name: Node3, type: http, server: 127.0.0.1, port: {p3} }}\nproxy-groups:\n  - {{ name: AutoTls, type: auto, proxies: [Node1, Node2, Node3], hedge-delay-ms: 5000 }}\nrules: [ 'MATCH,AutoTls' ]\n"
+    );
+    let draft = dispatch(
+        &manager,
+        "proxy.prepare".into(),
+        json!({"input":{"kind":"yaml","name":"AutoTLS","yaml":yaml}}),
+    )
+    .await
+    .unwrap();
+    let probe = dispatch(
+        &manager,
+        "proxy.test".into(),
+        json!({
+            "source":"builtin",
+            "policy":"proxy",
+            "draftId":draft["draftId"],
+            "target":format!("https://{tls_addr}/")
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(probe["ok"], false);
+    assert_eq!(evidence.try_recv(), Ok("tls auto 1"));
+    assert_eq!(evidence.try_recv(), Ok("tls auto 2"));
+    assert_eq!(evidence.try_recv(), Ok("tls auto 3"));
+    assert!(
+        evidence.try_recv().is_err(),
+        "no more than three candidates are tried"
+    );
+
+    close_on_hello.abort();
+    n1.abort();
+    n2.abort();
+    n3.abort();
+}

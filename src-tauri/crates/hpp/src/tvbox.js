@@ -38,21 +38,35 @@ export default function (hg, decodeXml, bridge) {
   const action = site.xml ? "videolist" : "detail";
   const digest = (...parts) => hg.codec.hexEncode(hg.crypto.digest("sha256", JSON.stringify(parts)));
   const spider = site.spider && createSpider(hg, bridge);
-  const DETAIL_TTL_MS = 60_000;
-  const DETAIL_LIMIT = 8;
+  const DETAIL_MAX_BYTES = 4 * 1024 * 1024;
   const detailCache = new Map();
+  let detailCacheBytes = 0;
+  function detailSize(id, value) {
+    const encoded = JSON.stringify(value, (_, v) => v && typeof v.href === "string" ? v.href : v);
+    return (String(id).length + (encoded?.length ?? 0)) * 2;
+  }
   function cachedDetail(id) {
     const hit = detailCache.get(id);
     if (!hit) return undefined;
-    if (hit.expiresAt <= Date.now()) { detailCache.delete(id); return undefined; }
     detailCache.delete(id);
     detailCache.set(id, hit);
     return hit.value;
   }
   function rememberDetail(id, value) {
-    detailCache.delete(id);
-    detailCache.set(id, { value, expiresAt: Date.now() + DETAIL_TTL_MS });
-    while (detailCache.size > DETAIL_LIMIT) detailCache.delete(detailCache.keys().next().value);
+    const existing = detailCache.get(id);
+    if (existing) {
+      detailCacheBytes -= existing.bytes;
+      detailCache.delete(id);
+    }
+    const bytes = detailSize(id, value);
+    if (bytes > DETAIL_MAX_BYTES) return;
+    detailCache.set(id, { value, bytes });
+    detailCacheBytes += bytes;
+    while (detailCacheBytes > DETAIL_MAX_BYTES && detailCache.size) {
+      const oldestKey = detailCache.keys().next().value;
+      detailCacheBytes -= detailCache.get(oldestKey).bytes;
+      detailCache.delete(oldestKey);
+    }
   }
 
   async function request(query, ctx, bypassCache = false) {

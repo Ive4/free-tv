@@ -93,13 +93,14 @@ pub(crate) struct Egress {
 struct CachedResponse {
     response: Arc<api::BufferedResponse>,
     metadata: crate::disk_cache::Metadata,
-    used: Instant,
+    used: u64,
 }
 
 #[derive(Default)]
 struct ResponseCache {
     entries: HashMap<String, CachedResponse>,
     generation: u64,
+    seq: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -775,7 +776,10 @@ impl Network {
         let method = v["method"].as_str().unwrap_or("GET");
         let credentials = v["credentials"] != "omit";
         let retries = v["retry"].as_u64().unwrap_or(0).min(2);
-        let ttl_ms = (v["cache"]["ttlSec"].as_f64().unwrap_or(60.0).clamp(0.0, 86400.0) * 1000.0) as u64;
+        let explicit_ttl_ms = v["cache"]["ttlSec"]
+            .as_f64()
+            .map(|sec| (sec.clamp(0.0, 86400.0) * 1000.0) as u64);
+        let (fallback_ms, cap_ms) = explicit_ttl_ms.map_or((u64::MAX, u64::MAX), |ms| (ms, ms));
         let stale_ms = (v["cache"]["staleIfErrorSec"].as_f64().unwrap_or(0.0).clamp(0.0, 604800.0) * 1000.0) as u64;
         let controls: Vec<_> = effective.get_all("cache-control").iter()
             .filter_map(|value| value.to_str().ok()).flat_map(|s| s.split(','))
@@ -791,7 +795,7 @@ impl Network {
         let eligible = !matches!(route, Route::Unavailable)
             && mode != HttpCacheMode::Bypass
             && method == "GET"
-            && ttl_ms > 0
+            && explicit_ttl_ms != Some(0)
             && p.field("body").is_none()
             && !controls.iter().any(|value| value == "no-store")
             && !effective.keys().any(|header| matches!(header.as_str(),
@@ -812,7 +816,7 @@ impl Network {
             let charset = v["charset"].clone();
             Some(move |route_key: &str| {
                 json!([route_key, strict, target_str,
-                    headers, credentials, redirect, max_bytes, response_type, charset, ttl_ms]).to_string()
+                    headers, credentials, redirect, max_bytes, response_type, charset, explicit_ttl_ms]).to_string()
             })
         } else {
             None
@@ -827,9 +831,16 @@ impl Network {
             .and_then(|rk| make_key.as_ref().map(|make| make(rk)));
         let (generation, old) = if eligible {
             let mut cache = self.cache.lock().unwrap();
+            let seq = pre_key
+                .as_ref()
+                .filter(|key| cache.entries.contains_key(*key))
+                .map(|_| {
+                    cache.seq = cache.seq.wrapping_add(1);
+                    cache.seq
+                });
             let entry = pre_key.as_ref().and_then(|key| {
                 cache.entries.get_mut(key).map(|entry| {
-                    entry.used = Instant::now();
+                    entry.used = seq.unwrap();
                     entry.clone()
                 })
             });
@@ -894,7 +905,7 @@ impl Network {
                     && actual_route_key == pre_route_key.as_deref()
                 {
                     if let (Some(old), Some(key)) = (old.as_ref(), pre_key.as_ref()) {
-                        let metadata = Metadata::with_ttl(&response.headers, Some(&old.metadata), ttl_ms, ttl_ms, false);
+                        let metadata = Metadata::with_ttl(&response.headers, Some(&old.metadata), fallback_ms, cap_ms, false);
                         let merged = Arc::new(old.response.validated(&response));
                         self.cache_response(key, generation, merged.clone(), metadata);
                         return fetch_value(&p, &merged, true);
@@ -905,7 +916,7 @@ impl Network {
                     if let Some(actual_rk) = actual_route_key {
                         let write_key = make(actual_rk);
                         let metadata = (anonymous && response.status == reqwest::StatusCode::OK)
-                            .then(|| Metadata::with_ttl(&response.headers, None, if force { 0 } else { ttl_ms }, ttl_ms, false))
+                            .then(|| Metadata::with_ttl(&response.headers, None, if force { 0 } else { fallback_ms }, cap_ms, false))
                             .flatten().filter(|_| value.is_ok());
                         self.cache_response(&write_key, generation, response.clone(), metadata);
                     }
@@ -924,20 +935,22 @@ impl Network {
         if state.generation != generation {
             return;
         }
-        let cache = &mut state.entries;
-        cache.remove(key);
+        state.entries.remove(key);
         let Some(metadata) = metadata else { return };
         let size = response.cache_size() + key.len();
         if size > MAX_BYTES {
             return;
         }
+        state.seq = state.seq.wrapping_add(1);
+        let seq = state.seq;
+        let cache = &mut state.entries;
         let mut bytes = cache.iter().map(|(key, entry)| key.len() + entry.response.cache_size()).sum::<usize>();
-        while !cache.is_empty() && (bytes + size > MAX_BYTES || cache.len() >= 128) {
+        while !cache.is_empty() && bytes + size > MAX_BYTES {
             let oldest = cache.iter().min_by_key(|(_, entry)| entry.used)
                 .map(|(key, _)| key.clone()).unwrap();
             bytes -= oldest.len() + cache.remove(&oldest).unwrap().response.cache_size();
         }
-        cache.insert(key.into(), CachedResponse { response, metadata, used: Instant::now() });
+        cache.insert(key.into(), CachedResponse { response, metadata, used: seq });
     }
 
     pub(crate) fn response_cache_bytes(&self, clear: bool) -> usize {

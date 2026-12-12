@@ -1,10 +1,14 @@
 //! Bounded, session-local media warmup. No second player and no playback events.
 use super::*;
 use axum::body::{to_bytes, Bytes};
-use std::time::Instant;
 
 const BUDGET: usize = 16 * 1024 * 1024;
 pub(super) const PREFIX: usize = 2 * 1024 * 1024;
+static ENTRY_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_seq() -> u64 {
+    ENTRY_SEQ.fetch_add(1, Ordering::AcqRel) + 1
+}
 
 #[derive(Clone)]
 struct Entry {
@@ -13,7 +17,7 @@ struct Entry {
     data: Bytes,
     start: u64,
     total: u64,
-    at: Instant,
+    used: u64,
     policy: (String, bool),
     request_range: Option<String>,
     sticky: bool,
@@ -85,24 +89,37 @@ fn store(manager: &PluginManager, session: &Session, id: &str, entry: Entry) {
                     .sum::<usize>()
             })
             .sum();
-        for (other_id, other) in all.iter() {
-            if retained + entry_len <= 64 * 1024 * 1024 {
-                break;
+        if retained + entry_len > 64 * 1024 * 1024 {
+            let mut candidates: Vec<_> = all
+                .iter()
+                .filter(|(other_id, other)| {
+                    other_id.as_str() != id && !other.cache.entries.lock().unwrap().is_empty()
+                })
+                .map(|(_, other)| {
+                    (
+                        other.playback.load(Ordering::Acquire)
+                            || (other.background.load(Ordering::Acquire) & 1) == 1,
+                        other.last_used.load(Ordering::Acquire),
+                        other.clone(),
+                    )
+                })
+                .collect();
+            candidates.sort_unstable_by_key(|(active, last_used, _)| (*active, *last_used));
+            for (_, _, other) in candidates {
+                if retained + entry_len <= 64 * 1024 * 1024 {
+                    break;
+                }
+                let mut old = other.cache.entries.lock().unwrap();
+                retained = retained.saturating_sub(old.iter().map(|e| e.data.len()).sum::<usize>());
+                old.clear();
             }
-            if other_id == id {
-                continue;
-            }
-            let mut old = other.cache.entries.lock().unwrap();
-            retained = retained.saturating_sub(old.iter().map(|e| e.data.len()).sum());
-            old.clear();
         }
     }
     let mut entries = session.cache.entries.lock().unwrap();
     entries.retain(|e| {
-        e.at.elapsed() < Duration::from_secs(120)
-            && !(e.resource == entry.resource
-                && e.start == entry.start
-                && e.request_range == entry.request_range)
+        !(e.resource == entry.resource
+            && e.start == entry.start
+            && e.request_range == entry.request_range)
     });
     let mut used: usize = entries.iter().map(|e| e.data.len()).sum();
     while used + entry_len > BUDGET && !entries.is_empty() {
@@ -110,13 +127,13 @@ fn store(manager: &PluginManager, session: &Session, id: &str, entry: Entry) {
             .iter()
             .enumerate()
             .filter(|(_, e)| !e.sticky)
-            .min_by_key(|(_, e)| e.at)
+            .min_by_key(|(_, e)| e.used)
             .map(|(idx, _)| idx)
             .or_else(|| {
                 entries
                     .iter()
                     .enumerate()
-                    .min_by_key(|(_, e)| e.at)
+                    .min_by_key(|(_, e)| e.used)
                     .map(|(idx, _)| idx)
             });
         let Some(idx) = victim else { break };
@@ -155,7 +172,7 @@ pub(super) fn record_playlist(
             data: Bytes::copy_from_slice(data),
             start: 0,
             total: data.len() as u64,
-            at: Instant::now(),
+            used: next_seq(),
             policy: (policy_route.to_owned(), network.strict()),
             request_range: None,
             sticky: true,
@@ -316,7 +333,7 @@ pub(super) fn capture_foreground(
                         data: Bytes::from(std::mem::take(&mut state.buf)),
                         start: state.start,
                         total,
-                        at: Instant::now(),
+                        used: next_seq(),
                         policy: state.policy.clone(),
                         request_range: state.request_range.take(),
                         sticky: state.sticky,
@@ -352,7 +369,7 @@ pub(super) fn capture_foreground(
                                 data: Bytes::from(std::mem::take(&mut state.buf)),
                                 start: state.start,
                                 total: state.total,
-                                at: Instant::now(),
+                                used: next_seq(),
                                 policy: state.policy.clone(),
                                 request_range: state.request_range.take(),
                                 sticky: state.sticky,
@@ -383,7 +400,7 @@ pub(super) fn capture_foreground(
                                 data,
                                 start: state.start,
                                 total,
-                                at: Instant::now(),
+                                used: next_seq(),
                                 policy: state.policy.clone(),
                                 request_range: state.request_range.take(),
                                 sticky: state.sticky,
@@ -439,14 +456,15 @@ pub(super) async fn cached(
     let policy = (route_key, network.strict());
     let entries = {
         let mut entries = session.cache.entries.lock().unwrap();
-        entries.retain(|e| {
-            e.at.elapsed() < Duration::from_secs(120)
-                && (e.resource != resource_index || e.policy == policy)
-        });
-        entries.clone()
+        entries.retain(|e| e.resource != resource_index || e.policy == policy);
+        entries
+            .iter()
+            .filter(|entry| entry.resource == resource_index)
+            .cloned()
+            .collect::<Vec<_>>()
     };
     drop(_pending);
-    for entry in entries.iter().filter(|entry| entry.resource == resource_index) {
+    for entry in entries {
         if let Some(response) = serve_cached_range(
             manager,
             session,
@@ -462,6 +480,14 @@ pub(super) async fn cached(
         )
         .await?
         {
+            let mut locked = session.cache.entries.lock().unwrap();
+            if let Some(hit) = locked.iter_mut().find(|e| {
+                e.resource == entry.resource
+                    && e.start == entry.start
+                    && e.request_range == entry.request_range
+            }) {
+                hit.used = next_seq();
+            }
             return Ok(Some(response));
         }
     }
@@ -691,11 +717,12 @@ impl PluginManager {
         }
         let used = {
             let mut entries = session.cache.entries.lock().unwrap();
-            entries.retain(|e| e.at.elapsed() < Duration::from_secs(120) && (e.resource != index || e.policy == policy));
+            entries.retain(|e| e.resource != index || e.policy == policy);
             if let Some(entry) = entries
-                .iter()
+                .iter_mut()
                 .find(|e| e.resource == index && e.request_range == range)
             {
+                entry.used = next_seq();
                 return Ok(entry.data.clone());
             }
             entries.iter().map(|e| e.data.len()).sum::<usize>()
@@ -773,7 +800,7 @@ impl PluginManager {
                     data: data.clone(),
                     start,
                     total,
-                    at: Instant::now(),
+                    used: next_seq(),
                     policy,
                     request_range: range,
                     sticky: index == 0 || matches!(r.kind.as_str(), "key" | "map"),

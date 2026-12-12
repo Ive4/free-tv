@@ -98,14 +98,14 @@ interface HttpResponse<T> {
 
 ### 2.4 缓存
 
-宿主默认缓存符合条件的匿名 `GET`，插件不填 `cache` 时有效期上限为 60 秒。用 `cache.ttlSec` 调整上限，最多 86400 秒，设为 0 时直接发请求。
+宿主默认缓存符合条件的匿名 `GET`，取消固定条数与默认 60 秒时长上限，优先在 8 MiB 内存额度内按最近最少使用（LRU）淘汰旧条目。若上游未返回显式缓存头且插件未设置 `cache.ttlSec`，缓存条目保持新鲜直至被容量淘汰、主动刷新或清理；需要限制时长时可用 `cache.ttlSec`（至多 86400 秒），设为 0 时直接发请求。
 
 - 当前请求及响应须避开 `Authorization`、Cookie、已登录会话及 `Set-Cookie`。默认只接收常规请求头，显式设置 `cache` 后可使用其他非凭据头。调用方自己设置条件头或使用 Range 时，宿主按原请求处理。
 - 缓存按插件、入口 URL（含查询串）、有效请求头和请求选项隔离，只接纳直接返回的 `200`。重定向仍受每跳网络规则约束。`Vary: *`、`Vary: Cache-Control`、`Cache-Control: private` 和 `no-store` 的响应不复用。
-- 宿主按 `Cache-Control` 或 `Expires` 计算有效期，并受 `ttlSec` 限制。到期或遇到 `no-cache` 时，用 `ETag` 或 `Last-Modified` 向源站验证。自动验证收到 `304` 时返回缓存正文和原成功状态，`fromCache` 为 `true`。
-- 播放地址解析与线路主动刷新需要验证上游响应。登录、表单提交、互动、进度回报和资源变换路径直接发请求。
+- 宿主尊重上游 `Cache-Control`、`Expires`（及插件显式指定的 `cache.ttlSec`）判断新鲜度。到期或遇到 `no-cache` 时，用 `ETag` 或 `Last-Modified` 向源站验证。自动验证收到 `304` 时返回缓存正文和原成功状态，`fromCache` 为 `true`。
+- 播放地址解析、线路主动刷新、评论列表与直播节目单需要验证上游响应。登录、表单提交、互动、进度回报和资源变换路径直接发请求。
 - `staleIfErrorSec` 允许在 `NETWORK`、`TIMEOUT` 或 5xx 时返回过期不超过该时长的旧响应，上限 7 天。需要重新验证的响应及主动验证请求不使用此规则。
-- HTTP 响应缓存使用独立的内存额度，只在额度不足时淘汰条目，不占用 `hg.storage` 的 5 MiB。
+- HTTP 响应缓存使用独立的 8 MiB 内存额度，不限制条目数量，只在字节容量不足时按 LRU 淘汰最久未用条目，不占用 `hg.storage` 的 5 MiB。
 
 ### 2.5 重试
 

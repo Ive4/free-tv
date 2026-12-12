@@ -4,21 +4,10 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) struct ContentTicket {
     ticket: Ticket,
-    method: String,
     revision: String,
     private_requests: u64,
     proxy_generation: u64,
     proxy_fingerprint: String,
-}
-
-fn snapshot_ttl_ms(method: &str) -> u64 {
-    match method {
-        "catalog.getCategories" | "catalog.getFilters" => 30 * 60_000,
-        "search.trending" | "search.getFilters" => 15 * 60_000,
-        "media.getDetail" | "media.listEpisodes" => 10 * 60_000,
-        "search.search" | "catalog.list" | "home.getSections" | "home.listSection" | "feed.list" => 5 * 60_000,
-        _ => 0,
-    }
 }
 
 impl PluginManager {
@@ -88,7 +77,6 @@ impl PluginManager {
             .ok()??;
         Some(ContentTicket {
             ticket,
-            method: method.into(),
             revision,
             private_requests,
             proxy_generation,
@@ -103,7 +91,7 @@ impl PluginManager {
         }
         let entry = snapshot.ticket.entry.as_ref()?;
         let value = serde_json::from_slice::<Value>(&entry.body).ok()?;
-        Some((value, entry.meta.fresh()))
+        Some((value, true))
     }
 
     pub(crate) async fn content_snapshot(&self, id: &str, method: &str, args: &Value) -> Value {
@@ -136,7 +124,7 @@ impl PluginManager {
             if body.len() <= 512 * 1024 {
                 snapshot.ticket
                     .finish(Some(Entry {
-                        meta: Metadata::snapshot_with_ttl(snapshot_ttl_ms(&snapshot.method)),
+                        meta: Metadata::snapshot(),
                         body,
                     }))
                     .await;

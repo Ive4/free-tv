@@ -327,6 +327,8 @@ impl PluginManager {
             prepared: Mutex::new(Some(prepared.clone())),
             playback: AtomicBool::new(true),
             background: AtomicU64::new(0),
+            last_used: AtomicU64::new(self.sessions.touch()),
+            refreshing: AtomicBool::new(false),
             providers: [(
                 provider.clone(),
                 (self.distribution_network.clone(), String::new()),

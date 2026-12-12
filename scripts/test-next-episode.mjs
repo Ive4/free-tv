@@ -3,7 +3,7 @@ import { build } from 'esbuild';
 const bundle = await build({ entryPoints: ['src/plugins/nextEpisode.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
 const { NextEpisode } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`);
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
-const media = id => ({ sessionId: id, playback: {}, choices: {} });
+const media = (id, expiresAt) => ({ sessionId: id, playback: expiresAt === undefined ? {} : { expiresAt }, choices: {} });
 let now = 1000, calls = 0, warm = [], released = [], cancelled = [];
 let pending = deferred();
 const next = new NextEpisode({ prepare: () => { calls++; return pending.promise; }, cancel: id => cancelled.push(id),
@@ -16,8 +16,10 @@ assert.equal(calls, 1); assert.deepEqual(warm, []); // In-flight promotion never
 next.clear(); assert.deepEqual(released, []); // Ownership moved to foreground.
 pending = deferred(); next.offer('episode-3', {}); next.clear(); pending.resolve(media('late'));
 await Promise.resolve(); await Promise.resolve(); assert.ok(released.includes('late'));
-pending = deferred(); next.offer('episode-4', {}); pending.resolve(media('expired')); await Promise.resolve();
-now += 100_000; assert.equal(await next.take('episode-4'), undefined); assert.ok(released.includes('expired'));
+pending = deferred(); next.offer('episode-4', {}); pending.resolve(media('long-lived')); await Promise.resolve();
+now += 1_000_000; assert.equal((await next.take('episode-4')).sessionId, 'long-lived');
+pending = deferred(); next.offer('episode-4-exp', {}); pending.resolve(media('expired', now + 10_000)); await Promise.resolve();
+now += 6_000; assert.equal(await next.take('episode-4-exp'), undefined); assert.ok(released.includes('expired'));
 pending = deferred(); next.offer('episode-5', {}); const switched = next.take('episode-5'); next.clear(); pending.resolve(media('cancelled'));
 assert.equal(await switched, undefined); assert.ok(released.includes('cancelled'));
 assert.ok(cancelled.length >= 2);

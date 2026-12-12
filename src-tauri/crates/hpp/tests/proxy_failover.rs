@@ -727,3 +727,80 @@ async fn auto_proxy_content_snapshots_survive_restart_and_isolate_proxy_changes(
     p1_task.abort();
     p2_task.abort();
 }
+
+#[tokio::test]
+async fn evicts_lru_parked_vod_session_past_capacity_without_rate_limiting() {
+    use axum::body::Body;
+    let _proxy_guard = PROXY_LOCK.lock().await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server_task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().fallback(|uri: Uri| async move {
+                match uri.path() {
+                    "/seg.ts" => axum::http::Response::new(Body::from("ok")),
+                    _ => axum::http::Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "application/vnd.apple.mpegurl")
+                        .body(Body::from("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n/seg.ts\n#EXT-X-ENDLIST\n"))
+                        .unwrap(),
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    dispatch(&manager, "proxy.set".into(), json!({"source":"system","policy":"direct"})).await.unwrap();
+    let code = format!(
+        "export const meta={{id:'fixture.sessions',name:'Sessions',version:'1.0.0',protocol:1,allowInsecureHttp:true}};
+        export default ()=>({{media:{{getDetail(){{}},resolvePlayback({{episodeId}}){{return {{streams:[{{url:'{base}/'+episodeId+'.m3u8',format:'hls'}}]}};}}}}}});"
+    );
+    manager.import_code(code, None, false).await.unwrap();
+
+    let prep = |ep: &str| {
+        let mgr = manager.clone();
+        let ep = ep.to_owned();
+        async move {
+            mgr.prepare_media(
+                "fixture.sessions",
+                json!({"mediaId":"v","playlistId":"main","episodeId":ep,"reason":"play"}),
+                0,
+                None,
+                format!("req-{ep}"),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    // 1 active session (oldest created) + 63 parked sessions = 64 capacity.
+    let active = prep("active").await;
+    dispatch(&manager, "media.activity".into(), json!({"sessionId":active.session_id,"version":active.version,"playing":true})).await.unwrap();
+    let mut parked = Vec::new();
+    for i in 0..63 {
+        let s = prep(&format!("p-{i}")).await;
+        dispatch(&manager, "media.activity".into(), json!({"sessionId":s.session_id,"version":s.version,"playing":false})).await.unwrap();
+        parked.push(s);
+    }
+
+    // Touch p-0 so it becomes newer than p-1; p-1 is now the LRU parked VOD session.
+    dispatch(&manager, "media.activity".into(), json!({"sessionId":parked[0].session_id,"version":parked[0].version,"playing":true})).await.unwrap();
+    dispatch(&manager, "media.activity".into(), json!({"sessionId":parked[0].session_id,"version":parked[0].version,"playing":false})).await.unwrap();
+
+    // 65th session succeeds without RATE_LIMITED by evicting p-1.
+    let extra = prep("extra").await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    assert!(dispatch(&manager, "media.activity".into(), json!({"sessionId":parked[1].session_id,"version":parked[1].version,"playing":true})).await.is_err());
+    assert_eq!(client.get(&parked[1].url).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert!(dispatch(&manager, "media.activity".into(), json!({"sessionId":active.session_id,"version":active.version,"playing":true})).await.is_ok());
+    assert!(dispatch(&manager, "media.activity".into(), json!({"sessionId":parked[0].session_id,"version":parked[0].version,"playing":true})).await.is_ok());
+    assert!(dispatch(&manager, "media.activity".into(), json!({"sessionId":extra.session_id,"version":extra.version,"playing":true})).await.is_ok());
+
+    server_task.abort();
+}

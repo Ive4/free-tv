@@ -316,9 +316,7 @@ impl Network {
         if let Some(body) = outgoing.body {
             request = request.body(body);
         }
-        let mut backup = receipt
-            .as_ref()
-            .map(|_| request.try_clone().expect("HTTP request body is buffered"));
+        let retry_template = receipt.as_ref().and_then(|_| request.try_clone());
         let mut response = loop {
             let sent = tokio::select! {
                 _ = cancel.cancelled() => return Err(PluginError::cancelled().into()),
@@ -331,8 +329,14 @@ impl Network {
             let connection = if let Some(receipt) = &receipt {
                 match receipt.connect_action(&error) {
                     ConnectAction::RetryNode => {
-                        request = backup.take().expect("only one backup node is allowed");
-                        continue;
+                        if let Some(next_request) = retry_template
+                            .as_ref()
+                            .and_then(reqwest::RequestBuilder::try_clone)
+                        {
+                            request = next_request;
+                            continue;
+                        }
+                        true
                     }
                     ConnectAction::SwitchRoute => true,
                     ConnectAction::Stop => false,

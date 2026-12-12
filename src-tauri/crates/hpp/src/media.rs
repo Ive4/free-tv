@@ -53,6 +53,7 @@ pub(crate) use playlists::parse as parse_hls;
 #[derive(Default)]
 pub struct MediaSessions {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
+    touch_seq: AtomicU64,
     base: tokio::sync::OnceCell<String>,
     shutdown: CancellationToken,
     preload_gate: tokio::sync::Mutex<()>,
@@ -76,6 +77,8 @@ struct Session {
     playback: AtomicBool,
     // The low bit records playback activity. Higher bits order asynchronous transfers.
     background: AtomicU64,
+    last_used: AtomicU64,
+    refreshing: AtomicBool,
     providers: BTreeMap<String, (Arc<Network>, String)>,
     cancel: CancellationToken,
     resources: Mutex<Vec<Resource>>,
@@ -155,8 +158,41 @@ fn order_supported_streams(playback: &mut Value) -> Result<()> {
     Ok(())
 }
 impl MediaSessions {
+    pub(super) fn touch(&self) -> u64 {
+        self.touch_seq.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn is_evictable_parked(session: &Session) -> bool {
+        session.cancel.is_cancelled()
+            || (session.is_vod()
+                && session.local_media.is_none()
+                && !session.playback.load(Ordering::Acquire)
+                && (session.background.load(Ordering::Acquire) & 1) == 0
+                && !session.refreshing.load(Ordering::Acquire))
+    }
+
+    fn evict_parked_if_full(sessions: &mut HashMap<String, Arc<Session>>, limit: usize) {
+        while sessions.len() >= limit {
+            let victim = sessions
+                .iter()
+                .filter(|(_, s)| Self::is_evictable_parked(s))
+                .min_by_key(|(_, s)| {
+                    (
+                        u8::from(!s.cancel.is_cancelled()),
+                        s.last_used.load(Ordering::Acquire),
+                    )
+                })
+                .map(|(id, _)| id.clone());
+            let Some(victim_id) = victim else { break };
+            if let Some(evicted) = sessions.remove(&victim_id) {
+                evicted.cancel.cancel();
+            }
+        }
+    }
+
     fn insert_session(&self, id: String, session: Session) -> Result<()> {
         let mut sessions = self.sessions.lock().unwrap();
+        Self::evict_parked_if_full(&mut sessions, 64);
         if sessions.len() >= 64 {
             return Err(PluginError::new("RATE_LIMITED", "媒体会话数量超限，请关闭闲置播放"));
         }
@@ -184,6 +220,7 @@ impl MediaSessions {
     pub fn background_activity(&self, id: &str, version: u64, stamp: u64, playing: bool) {
         if let Some(session) = self.sessions.lock().unwrap().get(id).filter(|session| session.version == version) {
             session.background.fetch_max((stamp << 1) | u64::from(playing), Ordering::AcqRel);
+            session.last_used.store(self.touch(), Ordering::Release);
         }
     }
     pub fn activity(&self, id: &str, playing: bool, version: Option<u64>) -> Result<()> {
@@ -204,6 +241,7 @@ impl MediaSessions {
         }
         if version.is_none_or(|v| v == session.version) {
             session.playback.store(playing, Ordering::Release);
+            session.last_used.store(self.touch(), Ordering::Release);
         }
         Ok(())
     }
@@ -440,6 +478,8 @@ impl PluginManager {
             prepared: Mutex::new(None),
             playback: AtomicBool::new(true),
             background: AtomicU64::new(0),
+            last_used: AtomicU64::new(self.sessions.touch()),
+            refreshing: AtomicBool::new(false),
             providers,
             cancel: CancellationToken::new(),
             resources: Mutex::new(Vec::new()),
@@ -584,6 +624,8 @@ impl PluginManager {
                 prepared: Mutex::new(None),
                 playback: AtomicBool::new(false),
                 background: AtomicU64::new(0),
+                last_used: AtomicU64::new(self.sessions.touch()),
+                refreshing: AtomicBool::new(false),
                 providers: BTreeMap::from([(plugin_id.into(), (network, revision))]),
                 cancel: CancellationToken::new(),
                 resources: Mutex::new(vec![]),
@@ -642,6 +684,7 @@ impl PluginManager {
                 urls.push(format!("{base}/hpp/{id}/{index}"));
             }
             let mut all = self.sessions.sessions.lock().unwrap();
+            MediaSessions::evict_parked_if_full(&mut all, 64);
             if all.len() >= 64 {
                 return Err(PluginError::new("RATE_LIMITED", "媒体会话数量超限"));
             }
@@ -1027,6 +1070,8 @@ impl PluginManager {
             prepared: Mutex::new(None),
             playback: AtomicBool::new(params["reason"] != "preload"),
             background: AtomicU64::new(0),
+            last_used: AtomicU64::new(self.sessions.touch()),
+            refreshing: AtomicBool::new(false),
             providers,
             cancel: CancellationToken::new(),
             resources: Mutex::new(vec![]),
@@ -1053,11 +1098,14 @@ impl PluginManager {
         playback["downloadable"] = json!(method == "media.resolvePlayback" && selected["live"] != true);
         playback.as_object_mut().unwrap().remove("streams");
         let mut all = self.sessions.sessions.lock().unwrap();
-        if replacement.is_none() && all.len() >= 64 {
-            return Err(PluginError::new(
-                "RATE_LIMITED",
-                "媒体会话数量超限，请关闭闲置播放",
-            ));
+        if replacement.is_none() {
+            MediaSessions::evict_parked_if_full(&mut all, 64);
+            if all.len() >= 64 {
+                return Err(PluginError::new(
+                    "RATE_LIMITED",
+                    "媒体会话数量超限，请关闭闲置播放",
+                ));
+            }
         }
         if let Some((_, old)) = &replacement {
             if old.cancel.is_cancelled()
@@ -1131,6 +1179,7 @@ async fn serve_resource(
         }
         let version = query.get("v").map(|v| v.parse::<u64>()).transpose().map_err(|_| PluginError::invalid("媒体版本无效"))?.unwrap_or(0);
         if version != session.version { return Err(PluginError::cancelled()); }
+        session.last_used.store(manager.sessions.touch(), Ordering::Release);
         observed_session = (method == Method::GET).then(|| session.clone());
         let pending = manager.sessions.refreshing.lock().unwrap().get(&id).map(|task| task.subscribe());
         if let Some(mut pending) = pending {

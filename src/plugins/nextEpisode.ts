@@ -25,14 +25,14 @@ export class NextEpisode {
       this.warm(this.next); return;
     }
     this.clear();
-    const entry: Entry = { key, requestId: crypto.randomUUID(), expires: this.now() + 90_000,
+    const entry: Entry = { key, requestId: crypto.randomUUID(), expires: Infinity,
       cancelled: false, claimed: false, params, warmAttempts: 0, warmAfter: 0, warmed: false,
       promise: Promise.resolve(undefined) };
     this.next = entry; this.owned.add(entry);
     entry.promise = this.transport.prepare(params, entry.requestId).then(media => {
       if (entry.cancelled) { this.transport.release(media.sessionId); return undefined; }
       entry.result = media;
-      entry.expires = Math.min(this.now() + 90_000, media.playback.expiresAt ?? Infinity);
+      entry.expires = media.playback.expiresAt ?? Infinity;
       this.warm(entry);
       return media;
     }, () => undefined); // Speculative failures never open auth/selection UI.

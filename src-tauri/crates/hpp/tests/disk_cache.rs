@@ -765,3 +765,142 @@ async fn search_and_detail_snapshots_report_freshness_and_isolate_private_source
     assert_eq!(dispatch(&manager, "content.snapshot".into(), json!({"id":"fixture.snap-public","method":"search.search","args":{"query":"public","filters":{},"limit":40},"withMeta":true})).await.unwrap(), Value::Null);
     server.abort();
 }
+
+#[tokio::test]
+async fn headerless_vod_media_and_legacy_zero_ttl_snapshots_reuse_cache() {
+    let hits: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+    let hit_map = hits.clone();
+    let router = Router::new().fallback(move |uri: axum::http::Uri| {
+        let hit_map = hit_map.clone();
+        async move {
+            let path = uri.path().trim_start_matches('/').to_owned();
+            *hit_map.lock().unwrap().entry(path.clone()).or_default() += 1;
+            match path.as_str() {
+                "headerless.m3u8" => (
+                    StatusCode::OK,
+                    [("content-type", "application/vnd.apple.mpegurl")],
+                    "#EXTM3U\n#EXTINF:4,\nheaderless.ts\n#EXT-X-ENDLIST\n",
+                )
+                    .into_response(),
+                "headerless.ts" => (
+                    StatusCode::OK,
+                    [("content-type", "video/mp2t")],
+                    "headerless-seg",
+                )
+                    .into_response(),
+                "headerless.srt" => (
+                    StatusCode::OK,
+                    [("content-type", "text/plain")],
+                    "1\n00:00:00,000 --> 00:00:03,000\nSub\n",
+                )
+                    .into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let mut manager = Some(open());
+    let plugin = PLUGIN.replace(
+        "resolvePlayback() { return { streams: [] }; }",
+        &format!(
+            "resolvePlayback() {{ return {{streams:[{{url:'{base}/headerless.m3u8',format:'hls'}}],subtitles:[{{url:'{base}/headerless.srt',format:'srt'}}]}}; }}"
+        ),
+    );
+    manager
+        .as_ref()
+        .unwrap()
+        .import_code(plugin, None, false)
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+
+    for round in 0..3 {
+        let mgr = if round == 2 {
+            manager = None;
+            open()
+        } else {
+            manager.as_ref().unwrap().clone()
+        };
+        let playback = mgr
+            .prepare_media(
+                "fixture.disk-cache",
+                json!({"mediaId":"one","episodeId":"ep1","reason":"play"}),
+                0,
+                None,
+                uuid::Uuid::new_v4().to_string(),
+            )
+            .await
+            .unwrap();
+        let playlist = client
+            .get(&playback.url)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let seg = playlist
+            .lines()
+            .find(|line| line.starts_with("http://"))
+            .unwrap();
+        assert_eq!(
+            client.get(seg).send().await.unwrap().text().await.unwrap(),
+            "headerless-seg"
+        );
+        let sub_url = playback.playback["subtitles"][0]["url"].as_str().unwrap();
+        assert!(client
+            .get(sub_url)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .starts_with("WEBVTT"));
+        mgr.sessions.release(&playback.session_id);
+        if round == 2 {
+            let counts = hits.lock().unwrap();
+            assert_eq!(counts["headerless.m3u8"], 2);
+            assert_eq!(counts["headerless.ts"], 1);
+            assert_eq!(counts["headerless.srt"], 1);
+
+            // Rewriting an existing snapshot file's fresh_until to 0 still reports fresh: true.
+            let mut detail_req = json!({"id":"fixture.disk-cache","method":"media.getDetail","args":{"id":"one"}});
+            detail_req["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+            detail_req["saveSnapshot"] = json!(true);
+            dispatch(&mgr, "call".into(), detail_req).await.unwrap();
+            drop(mgr);
+
+            for file in std::fs::read_dir(dir.path().join(".cache/content")).unwrap() {
+                let path = file.unwrap().path();
+                let raw = std::fs::read(&path).unwrap();
+                let split = raw.iter().position(|b| *b == b'\n').unwrap();
+                let mut meta: Value = serde_json::from_slice(&raw[..split]).unwrap();
+                meta["fresh_until"] = json!(0);
+                let mut updated = serde_json::to_vec(&meta).unwrap();
+                updated.push(b'\n');
+                updated.extend_from_slice(&raw[split + 1..]);
+                std::fs::write(&path, updated).unwrap();
+            }
+            let reopened = open();
+            let snap = dispatch(
+                &reopened,
+                "content.snapshot".into(),
+                json!({"id":"fixture.disk-cache","method":"media.getDetail","args":{"id":"one"},"withMeta":true}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(snap["fresh"], true);
+            assert_eq!(snap["value"]["title"], "one");
+            break;
+        }
+    }
+    server.abort();
+}
