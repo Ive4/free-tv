@@ -239,7 +239,9 @@ export async function pluginCommand<T>(action: string, params: Record<string, un
     void invoke("debug_log", { msg: `[ui:ipc-slow] ${context} elapsed_ms=8000 (still pending)` }).catch(() => {});
   }, 8000);
   try {
-    await ensureMediaCapabilities();
+    if (action !== "cancel" && !action.startsWith("proxy.")) {
+      await ensureMediaCapabilities();
+    }
     const result = await invoke<T>("hpp_manage", { action, params });
     if (warnedSlow) {
       void invoke("debug_log", { msg: `[ui:ipc-done] ${context} elapsed_ms=${Math.round(performance.now() - startedAt)} ok` }).catch(() => {});

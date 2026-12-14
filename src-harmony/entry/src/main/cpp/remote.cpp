@@ -4,7 +4,8 @@
 #include <memory>
 #include <string>
 
-extern "C" char *hghub_remote_execute(const uint8_t *input, size_t len);
+using RemoteCallback = void (*)(void *context, char *reply);
+extern "C" void hghub_remote_submit(const uint8_t *input, size_t len, RemoteCallback callback, void *context);
 extern "C" void hghub_remote_free(char *reply);
 napi_value Transcribe(napi_env env, napi_callback_info info);
 napi_value OpenSpeechModel(napi_env env, napi_callback_info info);
@@ -16,29 +17,35 @@ constexpr size_t MaxRequestBytes = 96 * 1024;
 constexpr size_t MaxProxyImportBytes = MaxRequestBytes + 6 * 2 * 1024 * 1024;
 
 struct Command {
-    napi_async_work work{};
     napi_deferred receiver{};
-    std::string request;
+    napi_threadsafe_function tsfn{};
     std::unique_ptr<char, decltype(&hghub_remote_free)> reply{nullptr, hghub_remote_free};
 };
 
-void Work(napi_env, void *data) {
-    auto &command = *static_cast<Command *>(data);
-    command.reply.reset(hghub_remote_execute(
-        reinterpret_cast<const uint8_t *>(command.request.data()), command.request.size()));
-}
-
-void Complete(napi_env env, napi_status status, void *data) {
+void Complete(napi_env env, napi_value, void *, void *data) {
     std::unique_ptr<Command> command(static_cast<Command *>(data));
+    if (!env) return;
     napi_value result;
-    if (status == napi_ok) {
-        napi_create_string_utf8(env, command->reply.get(), NAPI_AUTO_LENGTH, &result);
+    const char *text = command->reply ? command->reply.get() : R"({"ok":false,"error":{"code":"unavailable","message":"鸿蒙遥控请求失败。"}})";
+    if (napi_create_string_utf8(env, text, NAPI_AUTO_LENGTH, &result) == napi_ok) {
         napi_resolve_deferred(env, command->receiver, result);
     } else {
-        napi_create_string_utf8(env, "鸿蒙遥控请求已取消。", NAPI_AUTO_LENGTH, &result);
-        napi_reject_deferred(env, command->receiver, result);
+        napi_value error;
+        napi_create_string_utf8(env, "鸿蒙遥控响应编码失败。", NAPI_AUTO_LENGTH, &error);
+        napi_reject_deferred(env, command->receiver, error);
     }
-    napi_delete_async_work(env, command->work);
+}
+
+void OnReply(void *context, char *reply) {
+    auto *command = static_cast<Command *>(context);
+    command->reply.reset(reply);
+    napi_threadsafe_function tsfn = command->tsfn;
+    if (napi_call_threadsafe_function(tsfn, command, napi_tsfn_blocking) != napi_ok) {
+        napi_release_threadsafe_function(tsfn, napi_tsfn_abort);
+        delete command;
+        return;
+    }
+    napi_release_threadsafe_function(tsfn, napi_tsfn_release);
 }
 
 template <size_t MaxBytes>
@@ -51,21 +58,23 @@ napi_value Execute(napi_env env, napi_callback_info info) {
         napi_throw_type_error(env, nullptr, "鸿蒙遥控请求格式无效。");
         return nullptr;
     }
-    auto command = std::make_unique<Command>();
-    command->request.resize(size);
-    napi_get_value_string_utf8(env, args[0], command->request.data(), size + 1, nullptr);
+    std::string request(size, '\0');
+    if (size > 0) {
+        napi_get_value_string_utf8(env, args[0], request.data(), size + 1, nullptr);
+    }
 
+    auto command = std::make_unique<Command>();
     napi_value promise;
     napi_value name;
-    napi_create_promise(env, &command->receiver, &promise);
-    napi_create_string_utf8(env, "HGhubRemote", NAPI_AUTO_LENGTH, &name);
-    if (napi_create_async_work(env, nullptr, name, Work, Complete, command.get(), &command->work) != napi_ok ||
-        napi_queue_async_work(env, command->work) != napi_ok) {
-        if (command->work) napi_delete_async_work(env, command->work);
+    if (napi_create_promise(env, &command->receiver, &promise) != napi_ok ||
+        napi_create_string_utf8(env, "HGhubRemote", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        napi_create_threadsafe_function(
+            env, nullptr, nullptr, name, 0, 1, nullptr, nullptr, nullptr, Complete, &command->tsfn) != napi_ok) {
         napi_throw_error(env, nullptr, "无法安排鸿蒙遥控请求。");
         return nullptr;
     }
-    command.release();
+    Command *raw = command.release();
+    hghub_remote_submit(reinterpret_cast<const uint8_t *>(request.data()), request.size(), OnReply, raw);
     return promise;
 }
 

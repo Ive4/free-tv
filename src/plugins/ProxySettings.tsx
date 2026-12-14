@@ -57,7 +57,8 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
   const fieldId = useId();
   const { sources } = useHost();
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const pending = useRef(false);
+  const pending = useRef<Work | null>(null);
+  const mounted = useRef(true);
   const editorTrigger = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState<ProxyConfig | null>(null);
   const [busy, setBusy] = useState<Work | null>("load");
@@ -79,31 +80,38 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
     setError("");
   };
   const back = () => {
-    if (pending.current) return;
-    if (editor) dismissEditor();
+    if (pending.current === "save") return;
+    if (editor && pending.current === null) dismissEditor();
     else close();
   };
   const run = async (action: Work, work: () => Promise<void>) => {
-    if (pending.current) return;
-    pending.current = true;
+    if (pending.current !== null) return;
+    pending.current = action;
     setBusy(action);
     setError("");
     setProbe(null);
     try {
       await work();
     } catch (failure) {
-      setError(pluginError(failure));
+      if (mounted.current) setError(pluginError(failure));
     } finally {
-      pending.current = false;
-      setBusy(null);
+      pending.current = null;
+      if (mounted.current) setBusy(null);
     }
   };
-  const load = () => run("load", async () => setDraft(await pluginCommand<ProxyConfig>("proxy.get")));
+  const load = () => run("load", async () => {
+    const value = await pluginCommand<ProxyConfig>("proxy.get");
+    if (mounted.current) setDraft(value);
+  });
   useEffect(() => {
+    mounted.current = true;
     const dialog = dialogRef.current!;
     dialog.showModal();
     void load();
-    return () => { dialog.close(); };
+    return () => {
+      mounted.current = false;
+      dialog.close();
+    };
   }, []);
   useEffect(() => registerBackHandler(() => { back(); return true; }), [editor, onClose]);
   useLayoutEffect(() => {
@@ -130,9 +138,12 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
     };
     return run(action, async () => {
       if (action === "test") {
-        setProbe(await pluginCommand<Probe>("proxy.test", { ...config, target }));
+        const result = await pluginCommand<Probe>("proxy.test", { ...config, target });
+        if (mounted.current) setProbe(result);
       } else {
-        onSaved(await pluginCommand<ProxyConfig>("proxy.set", config));
+        const saved = await pluginCommand<ProxyConfig>("proxy.set", config);
+        if (!mounted.current) return;
+        onSaved(saved);
         close();
       }
     });
@@ -143,7 +154,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
       : await pluginCommand<ProxyDraft>("proxy.prepare", {
         input: kind === "subscription" ? { kind, url } : { kind, draftId },
       });
-    if (!result) return;
+    if (!result || !mounted.current) return;
 
     const profile = result.profile;
     if (kind === "refresh" || editor?.kind === "edit") {
@@ -159,7 +170,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
   });
   const modify = () => run("edit", async () => {
     const url = await pluginCommand<string>("proxy.subscription.get", { draftId });
-    setEditor({ kind: "edit", url });
+    if (mounted.current) setEditor({ kind: "edit", url });
   });
 
   const disabled = !draft || busy !== null;
@@ -176,7 +187,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
     <GlassCard as="div" blur={12} tint={theme === "dark" ? 0.8 : 0.9} optics={FREETV_DIALOG_OPTICS} className="hg-dialog-glass-frame hg-proxy-frame">
     <header>
       <h2 id="proxy-title">代理访问</h2>
-      <IconButton aria-label="关闭代理设置" disabled={busy !== null} onClick={close}><IClose size={18}/></IconButton>
+      <IconButton aria-label="关闭代理设置" disabled={busy === "save"} onClick={close}><IClose size={18}/></IconButton>
     </header>
     <div className="hg-proxy-body">
       {!draft && busy === "load" && <div className="hg-proxy-loading-state"><LoadingStatus>正在读取代理设置…</LoadingStatus></div>}

@@ -4,7 +4,7 @@ use hghub_hpp::{network_policy, proxy, PluginManager};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    ffi::{c_char, CString},
+    ffi::{c_char, c_void, CString},
     path::PathBuf,
     slice,
     sync::{Arc, LazyLock, OnceLock},
@@ -97,7 +97,10 @@ impl PhonePlatform for HarmonyPlatform {
 impl HarmonyPlatform {
     async fn plugin_manager(&self) -> hghub_hpp::Result<&Arc<PluginManager>> {
         HOST.get_or_try_init(|| async {
-            PluginManager::open(self.storage.join("hpp")).map(Arc::new)
+            let root = self.storage.join("hpp");
+            tokio::task::spawn_blocking(move || PluginManager::open(root).map(Arc::new))
+                .await
+                .unwrap_or_else(|_| Err(hghub_hpp::PluginError::internal("插件宿主初始化失败。")))
         }).await
     }
 }
@@ -152,30 +155,10 @@ async fn dispatch(request: Request) -> Result<Value, Value> {
     }
 }
 
-fn execute(input: &[u8]) -> Result<Value, Value> {
-    let request: Request = serde_json::from_slice(input).map_err(|_| {
-        json!({"code":"request","message":"鸿蒙遥控请求格式无效。"})
-    })?;
-    let runtime = RUNTIME.get_or_init(|| Builder::new_multi_thread().worker_threads(2).enable_all().build());
-    let runtime = runtime.as_ref().map_err(|err| {
-        json!({"code":"unavailable","message":format!("无法启动鸿蒙遥控连接：{err}")})
-    })?;
-    runtime.block_on(dispatch(request))
-}
+pub type RemoteCallback = unsafe extern "C" fn(context: *mut c_void, reply: *mut c_char);
 
-/// Executes a request and returns a Rust-allocated, NUL-terminated JSON reply.
-/// Release the reply once with [`hghub_remote_free`].
-///
-/// # Safety
-///
-/// `input` must be non-null and cover `len` initialized bytes in one allocation.
-/// The bytes must remain readable and unmodified until this call returns, and
-/// `len` must be at most `isize::MAX`.
-#[no_mangle]
-pub unsafe extern "C" fn hghub_remote_execute(input: *const u8, len: usize) -> *mut c_char {
-    // SAFETY: The caller keeps the input buffer readable for this call.
-    let input = unsafe { slice::from_raw_parts(input, len) };
-    let reply = match execute(input) {
+fn encode_reply(result: Result<Value, Value>) -> *mut c_char {
+    let reply = match result {
         Ok(value) => json!({"ok":true,"value":value}),
         Err(error) => json!({"ok":false,"error":error}),
     };
@@ -183,7 +166,54 @@ pub unsafe extern "C" fn hghub_remote_execute(input: *const u8, len: usize) -> *
     CString::new(reply.to_string()).unwrap().into_raw()
 }
 
-/// Releases a reply allocated by [`hghub_remote_execute`].
+/// Submits a request asynchronously and delivers a Rust-allocated,
+/// NUL-terminated JSON reply to `callback`. Release the reply once with
+/// [`hghub_remote_free`].
+///
+/// # Safety
+///
+/// `input` must be non-null and cover `len` initialized bytes in one allocation,
+/// readable and unmodified until this call returns, with `len <= isize::MAX`.
+/// `callback` must be safe to invoke either synchronously on the calling thread
+/// or later on a Tokio worker thread, and `context` must remain valid until
+/// `callback` runs.
+#[no_mangle]
+pub unsafe extern "C" fn hghub_remote_submit(
+    input: *const u8,
+    len: usize,
+    callback: RemoteCallback,
+    context: *mut c_void,
+) {
+    // SAFETY: The caller keeps the input buffer readable for this call.
+    let input = unsafe { slice::from_raw_parts(input, len) };
+    let request: Request = match serde_json::from_slice(input) {
+        Ok(request) => request,
+        Err(_) => {
+            let reply = encode_reply(Err(json!({"code":"request","message":"鸿蒙遥控请求格式无效。"})));
+            // SAFETY: The caller guarantees `context` is valid for `callback`.
+            unsafe { callback(context, reply) };
+            return;
+        }
+    };
+    let runtime = RUNTIME.get_or_init(|| Builder::new_multi_thread().worker_threads(4).enable_all().build());
+    let runtime = match runtime.as_ref() {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            let reply = encode_reply(Err(json!({"code":"unavailable","message":format!("无法启动鸿蒙遥控连接：{err}")})));
+            // SAFETY: The caller guarantees `context` is valid for `callback`.
+            unsafe { callback(context, reply) };
+            return;
+        }
+    };
+    let ctx = context as usize;
+    runtime.spawn(async move {
+        let reply = encode_reply(dispatch(request).await);
+        // SAFETY: `ctx` preserves the caller-owned pointer until `callback` runs once.
+        unsafe { callback(ctx as *mut c_void, reply) };
+    });
+}
+
+/// Releases a reply allocated by [`hghub_remote_submit`].
 ///
 /// # Safety
 ///
