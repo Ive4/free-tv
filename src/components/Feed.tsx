@@ -26,11 +26,12 @@ import { useVerticalSwipe } from './useVerticalSwipe';
 import type { PreparedMedia } from "../plugins/client";
 import { PlaybackDiagnosisView } from "../plugins/PlaybackDiagnosisView";
 import SaveOffline from "../plugins/SaveOffline";
-import { IMore, IHeart, IHeartF, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
+import { PlayerProxyPanel, PlayerProxyQuickSelect } from "../plugins/PlayerProxyPanel";
+import { IMore, IHeart, IHeartF, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, ILink, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
 import { FREETV_MEDIA_OPTICS, useGlassPreferences } from "./liquidGlassSupport";
 
 export type PlayerPanel = "detail" | "episodes" | "comments" | "playback";
-type SurfacePanel = PlayerPanel | "more";
+type SurfacePanel = PlayerPanel | "more" | "proxy";
 export interface FeedPresentation {
   playIntent?: number; mode?: "preview" | "feed" | "full"; onOpenDetail?: () => void;
   sourceName?: string; onBeginPlayback?: () => void; onChooseSource?: MouseEventHandler<HTMLButtonElement>;
@@ -44,6 +45,7 @@ export interface FeedPresentation {
   previousPreview?: { title: string; poster?: string; posterPending?: boolean }; nextPreview?: { title: string; poster?: string; posterPending?: boolean };
 }
 export interface FeedProps extends FeedPresentation {
+  pluginId?: string;
   initialHandoff?: InitialHandoff;
   handoffEpisode?: { playbackId: string; target: Omit<PlaybackHandoffTarget, "positionSec"> };
   autoPlay?: boolean;
@@ -75,7 +77,7 @@ function PlaybackLoading({ buffering = false }: { buffering?: boolean }) {
 
 /** Restored from 5f88442 Feed: shared desktop chrome and mobile gestures.
  * Plugin adapters own metadata, sessions and persistence; this component owns presentation. */
-export default function Feed({media, position, initialHandoff, handoffEpisode, autoPlay=true, active=true, live=false, preparing=false, error="", diagnosisId, onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
+export default function Feed({pluginId, media, position, initialHandoff, handoffEpisode, autoPlay=true, active=true, live=false, preparing=false, error="", diagnosisId, onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting, remoteEpisodes, onRemoteAutoNext, onRemoteLibrary,
  title="", author="", sourceName, onBeginPlayback, onChooseSource, poster:posterUrl, posterPending=false, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
  playIntent=0, mode="full", onOpenDetail, panels={}, social, onPanelChange, onRemoteSources, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
   const { prefs } = useHost();
@@ -278,7 +280,7 @@ export default function Feed({media, position, initialHandoff, handoffEpisode, a
     if (remoteRegistered) return registerRemotePlayback(action => remotePlayback.current(action), () => remoteState.current);
   }, [remoteRegistered]);
   const panelTitle = useId();
-  useEffect(() => { if (panel && panel !== "more") onPanelChange?.(panel); }, [panel, onPanelChange]);
+  useEffect(() => { if (panel && panel !== "more" && panel !== "proxy") onPanelChange?.(panel); }, [panel, onPanelChange]);
   const resumeAfterOverlay = useRef(false);
   useEffect(() => {
     if (!active) resumeAfterOverlay.current = autoPlay && !paused;
@@ -481,16 +483,18 @@ export default function Feed({media, position, initialHandoff, handoffEpisode, a
     };window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key);
   },[active,controlsLocked,panel,time,onNext,onPrevious,fs,preview,onNextEpisode,onPreviousEpisode]);
   const showDetails = () => { if (isTouch && fs) { setPanel('detail'); return; } setPanel(null); if (onOpenDetail) onOpenDetail(); else setPanel("detail"); };
-  const panelContent=panel && <><header className="legacy-panel-heading"><h2 id={panelTitle}>{{detail:"作品详情",episodes:"选集",comments:"评论",playback:"画质与线路",more:"更多播放选项"}[panel]}</h2><button type="button" className="hg-panel-close" aria-label="关闭面板" onClick={()=>setPanel(null)}><IClose size={18}/></button></header><div className="legacy-panel-body">
+  const panelContent=panel && <><header className="legacy-panel-heading"><h2 id={panelTitle}>{{detail:"作品详情",episodes:"选集",comments:"评论",playback:"画质与线路",proxy:"代理设置",more:"更多播放选项"}[panel]}</h2><button type="button" className="hg-panel-close" aria-label="关闭面板" onClick={()=>setPanel(null)}><IClose size={18}/></button></header><div className="legacy-panel-body">
     {panel === "more" ? <div className="hg-more-menu">
       <div className="hg-more-shortcuts">
         <Button size="sm" onClick={showDetails}><IList size={16}/>作品详情</Button>
         {onFavorite && <Button size="sm" onClick={onFavorite} aria-label={favorite?"取消本地收藏":"本地收藏"} aria-pressed={favorite}>{favorite ? <IHeartF size={16}/> : <IHeart size={16}/>}收藏</Button>}
         {panels.playback && <Button size="sm" onClick={()=>setPanel("playback")}><ISettings size={16}/>画质与线路</Button>}
+        <Button size="sm" onClick={()=>setPanel("proxy")}><ILink size={16}/>代理设置</Button>
         {panels.comments && <Button size="sm" onClick={()=>setPanel("comments")}><ICommentF size={16}/>评论</Button>}
       </div>
       <label>播放速度<GlassNativeSelect forcedTheme="dark" aria-label="播放速度" value={rate} onChange={e=>changeRate(Number(e.target.value))}>{playbackRates.map(v=><option key={v} value={v}>{v}×{v===1?" · 正常":""}</option>)}</GlassNativeSelect></label>
       <label>音量<RangeSlider theme="dark" size="sm" label="" ariaLabel="音量" showValue={false} min={0} max={100} step={1} value={muted?0:Math.round(volume*100)} onChange={v=>{setMuted(false);setVolume(v/100);}} className="w-[132px] shrink-0"/></label>
+      <PlayerProxyQuickSelect pluginId={pluginId}/>
       {!isTv && <div className="hg-more-actions">
         <Button size="sm" onClick={()=>{setPanel(null);lockControls();}}><ILockF size={16}/>锁定控制</Button>
       </div>}
@@ -499,7 +503,7 @@ export default function Feed({media, position, initialHandoff, handoffEpisode, a
         <p>{isTv ? "方向键移动 · 确认键选择 · 确认进度条后用左右键快退或快进" : isDesktop ? "空格 播放/暂停 · ← → 快退/快进 · M 静音 · F 全屏 · E 选集" : "单击显示/隐藏控制 · 双击播放/暂停 · 横滑调整进度 · 长按临时倍速 · 双指缩放画面"}</p>
       </details>
       {onBack&&<Button size="sm" onClick={onBack}><IBack size={16}/>退出播放</Button>}
-    </div> : panels[panel]}
+    </div> : panel === "proxy" ? <PlayerProxyPanel pluginId={pluginId} onRetry={onRetry ? () => { setErr(""); onRetry(); } : undefined}/> : panels[panel]}
     {panel==="playback"&&!!subtitles?.length&&<label className="flex flex-col gap-2 mt-4">字幕<GlassNativeSelect forcedTheme="dark" aria-label="字幕" value={subtitle} onChange={e=>chooseSubtitle(Number(e.target.value))}><option value={-1}>字幕关闭</option>{subtitles.map((t,i)=><option key={t.url} value={i}>{t.label||t.language||`字幕 ${i+1}`}</option>)}</GlassNativeSelect></label>}
     {panel === "playback" && !!audioTracks?.length && <label className="flex flex-col gap-2 mt-4">
       音轨
@@ -512,6 +516,7 @@ export default function Feed({media, position, initialHandoff, handoffEpisode, a
     {panel === "playback" && media?.playback.downloadable && <SaveOffline key={playKey}
       media={media} title={title} trackSelection={media.format === "progressive" || !(subtitles?.length || audioTracks?.length)
         ? undefined : { subtitle: subtitles?.[subtitle]?.id ?? null, audio: audioTrack?.id ?? null }}/>}
+    {panel === "playback" && <div className="mt-4"><Button size="sm" onClick={() => setPanel("proxy")}><ILink size={16}/>代理设置</Button></div>}
   </div></>;
   /* —— 双指捏合缩放 & 平移（Pinch-to-Zoom & Pan） —— */
   const cancelSingleGesture = () => {
@@ -893,10 +898,15 @@ export default function Feed({media, position, initialHandoff, handoffEpisode, a
                         <span>视频暂时无法加载</span>
                         <span className="text-[10.5px] hg-ink-4 max-w-[240px] text-center break-all">{error || err}</span>
                         {playbackDiagnosis}
-                        <Button variant="primary" size="sm"
-                          onClick={() => { setErr(""); onRetry?.(); }}>
-                          重新加载
-                        </Button>
+                        <div className="flex items-center gap-2">
+                          <Button variant="primary" size="sm"
+                            onClick={() => { setErr(""); onRetry?.(); }}>
+                            重新加载
+                          </Button>
+                          <Button size="sm" onClick={() => setPanel("proxy")}>
+                            代理设置
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -993,10 +1003,15 @@ export default function Feed({media, position, initialHandoff, handoffEpisode, a
                     <span>视频暂时无法加载</span>
                     <span className="text-[10.5px] hg-ink-4 max-w-[240px] text-center break-all">{error || err}</span>
                     {playbackDiagnosis}
-                    <Button variant="primary" size="sm"
-                      onClick={() => { setErr(""); setPhase('loading'); onRetry?.(); }}>
-                      重新加载
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Button variant="primary" size="sm"
+                        onClick={() => { setErr(""); setPhase('loading'); onRetry?.(); }}>
+                        重新加载
+                      </Button>
+                      <Button size="sm" onClick={() => setPanel("proxy")}>
+                        代理设置
+                      </Button>
+                    </div>
                   </div>
                 </div>
               )}

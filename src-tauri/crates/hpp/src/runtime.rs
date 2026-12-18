@@ -24,7 +24,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 mod spider;
@@ -508,6 +508,7 @@ pub struct Worker {
     sender: mpsc::Sender<Command>,
     tokens: Tokens,
     shutdown: Arc<AtomicBool>,
+    wake: Arc<Notify>,
     slots: Arc<Semaphore>,
     fault: Arc<Mutex<Option<PluginError>>>,
     pub methods: Vec<String>,
@@ -530,6 +531,7 @@ impl Worker {
         let (ready_tx, ready_rx) = oneshot::channel();
         let tokens: Tokens = Default::default();
         let shutdown = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new(Notify::new());
         struct StopInitialization(Option<Arc<AtomicBool>>);
         impl Drop for StopInitialization {
             fn drop(&mut self) {
@@ -541,6 +543,7 @@ impl Worker {
         let mut initialization = StopInitialization(Some(shutdown.clone()));
         let token_map = tokens.clone();
         let stop = shutdown.clone();
+        let worker_wake = wake.clone();
         let fault = Arc::new(Mutex::new(None));
         let thread_fault = fault.clone();
         let thread_name = format!("hpp:{}", meta.id);
@@ -600,8 +603,25 @@ impl Worker {
                 let mut generation = 0u64;
                 let mut failures = 0;
                 let mut idle = Instant::now();
-                let mut ticker = tokio::time::interval(Duration::from_millis(2));
+                let idle_timeout = if cfg!(any(target_os = "android", target_os = "ios", target_env = "ohos")) {
+                    Duration::from_secs(90)
+                } else {
+                    Duration::from_secs(300)
+                };
                 loop {
+                    let needs_yield = engine.runtime.is_job_pending() || (calls.len() < 8 && !queue.is_empty());
+                    let next_deadline = if needs_yield {
+                        None
+                    } else if !calls.is_empty() || !queue.is_empty() {
+                        calls
+                            .values()
+                            .filter(|c| c.web_wait.is_none())
+                            .map(|c| c.deadline)
+                            .chain(queue.iter().map(|c| c.deadline))
+                            .min()
+                    } else {
+                        Some(idle + idle_timeout)
+                    };
                     tokio::select! {
                         command=receiver.recv()=>match command{Some(Command::Call(c))=>{queue.push_back(c);idle=Instant::now();},None=>break},
                         Some((epoch,id,result))=done_rx.recv()=>{
@@ -627,7 +647,16 @@ impl Worker {
                                 }
                             }
                         },
-                        _=ticker.tick()=>{}
+                        _=worker_wake.notified()=>{},
+                        _=async {
+                            if needs_yield {
+                                tokio::task::yield_now().await;
+                            } else if let Some(deadline) = next_deadline {
+                                tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                            } else {
+                                std::future::pending::<()>().await;
+                            }
+                        }=>{}
                     }
                     if stop.load(Ordering::Relaxed) {
                         break;
@@ -642,6 +671,7 @@ impl Worker {
                         .collect::<Vec<_>>();
                     for id in expired {
                         if let Some(c) = calls.remove(&id) {
+                            idle = Instant::now();
                             let e = if c.cancel.is_cancelled() {
                                 PluginError::cancelled()
                             } else {
@@ -735,6 +765,9 @@ impl Worker {
                         continue;
                     }
                     let finished = std::mem::take(&mut *engine.finished.borrow_mut());
+                    if !finished.is_empty() {
+                        idle = Instant::now();
+                    }
                     for (id, raw) in finished {
                         if let Some(c) = calls.remove(&id) {
                             let stopped = c.stop_reason();
@@ -906,7 +939,7 @@ impl Worker {
                     tasks.retain(|_, (_, t)| !t.is_cancelled());
                     if calls.is_empty()
                         && queue.is_empty()
-                        && idle.elapsed() > Duration::from_secs(300)
+                        && idle.elapsed() >= idle_timeout
                     {
                         break;
                     }
@@ -937,6 +970,7 @@ impl Worker {
             sender,
             tokens,
             shutdown,
+            wake,
             slots: Arc::new(Semaphore::new(40)),
             methods,
             media,
@@ -954,6 +988,7 @@ impl Worker {
         for t in self.tokens.lock().unwrap().values() {
             t.cancel();
         }
+        self.wake.notify_one();
     }
     pub async fn stop_and_wait(&self) -> Result<()> {
         self.stop();
@@ -965,6 +1000,7 @@ impl Worker {
         if let Some(t) = self.tokens.lock().unwrap().get(id) {
             t.cancel();
         }
+        self.wake.notify_one();
     }
     pub async fn call(
         &self,
@@ -992,13 +1028,20 @@ impl Worker {
             .map_err(|_| PluginError::new("RATE_LIMITED", "插件调用队列已满"))?;
         let cancel = CancellationToken::new();
         // Dropping an IPC/refresh future must also cancel work owned by that call.
-        struct CancelOnDrop(CancellationToken);
+        struct CancelOnDrop {
+            token: CancellationToken,
+            wake: Arc<Notify>,
+        }
         impl Drop for CancelOnDrop {
             fn drop(&mut self) {
-                self.0.cancel();
+                self.token.cancel();
+                self.wake.notify_one();
             }
         }
-        let _cancel_on_drop = CancelOnDrop(cancel.clone());
+        let _cancel_on_drop = CancelOnDrop {
+            token: cancel.clone(),
+            wake: self.wake.clone(),
+        };
         {
             let mut tokens = self.tokens.lock().unwrap();
             if tokens.contains_key(&id) {

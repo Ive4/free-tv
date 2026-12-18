@@ -487,16 +487,21 @@ function SourceCategoryView({ open, manage, openContent }: {
   openContent?: (kind: "live" | "articles" | "feed", pluginId: string) => void;
 }) {
   const { theme } = useGlassPreferences();
-  const { categoryLaunch, clearCategoryLaunch } = useStore();
+  const {
+    categoryLaunch,
+    clearCategoryLaunch,
+    categoryPluginId: selected,
+    setCategoryPluginId: setSelected,
+    getCategoryChoice,
+    setCategoryChoice,
+  } = useStore();
   const { plugins, discoverySources, pluginList, reload } = useHost();
-  const [selected, setSelected] = useState("");
   const [launchFilters, setLaunchFilters] = useState<{ categoryId: string; values: Record<string, string[]>; nonce: string } | null>(null);
   const handledLaunchNonce = useRef<string | null>(null);
   const [recentInvalid, setRecentInvalid] = useState<RecentManualInvalid | null>(() => pendingCategoryUndo);
   const [marking, setMarking] = useState(false);
   const [markError, setMarkError] = useState("");
   const [diagnosis, setDiagnosis] = useState<{ plugin: InstalledPlugin; context: SourceDiagnosisContext } | null>(null);
-  const categoryChoices = useRef(new Map<string, string>());
   const available = discoverySources.filter(p => ["catalog.getCategories", "live.resolve", "articles.list", "feed.list"]
     .some(method => p.methods.includes(method)));
   const current = available.find(p => p.meta.id === selected) || available[0];
@@ -509,7 +514,11 @@ function SourceCategoryView({ open, manage, openContent }: {
   if (pluginSearch.sourceKey !== sourceKey) setPluginSearch(searchState);
   const searchText = searchState.text;
   const searchQuery = searchState.query;
-  useEffect(() => { setSelected(currentId); }, [currentId]);
+  useEffect(() => {
+    if (pluginList.kind !== "loading" && selected !== currentId) {
+      setSelected(currentId);
+    }
+  }, [pluginList.kind, selected, currentId, setSelected]);
   useEffect(() => { setMarkError(""); setDiagnosis(null); }, [currentId]);
   useEffect(() => {
     if (!pendingCategoryUndo) return;
@@ -578,8 +587,8 @@ function SourceCategoryView({ open, manage, openContent }: {
   };
   const { tree, root, active, error: treeError, retry: retryTree, select: selectCategory } = useCategoryDirectory(
     hasCatalog ? current : undefined,
-    id => categoryChoices.current.get(id),
-    (pluginId, categoryId) => categoryChoices.current.set(pluginId, categoryId),
+    getCategoryChoice,
+    setCategoryChoice,
   );
   const resultsScroll = useRef<HTMLDivElement>(null);
   const searchResultsScroll = useRef<HTMLDivElement>(null);
@@ -1043,7 +1052,7 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
   const submitted = run?.query ?? "";
   const hasSources = chosen.length > 0;
   const searchSources = Object.fromEntries(chosen.map(plugin => [plugin.meta.id, plugin]));
-  useEffect(()=>{let live=true;setTrending({});for(const p of chosen)if(p.methods.includes("search.trending"))void metadata.readSearch<string[]>(p,"search.trending",{}).then(r=>{if(live)setTrending(old=>({...old,[p.meta.id]:r}));}).catch(()=>{});return()=>{live=false;};},[scopeKey]);
+  useEffect(()=>{let live=true;setTrending({});const queue=chosen.filter(p=>p.methods.includes("search.trending")).slice(0,compact?6:12);const worker=async()=>{while(live){const p=queue.shift();if(!p)return;await metadata.readSearch<string[]>(p,"search.trending",{}).then(r=>{if(live)setTrending(old=>({...old,[p.meta.id]:r}));}).catch(()=>{});}};void Promise.all(Array.from({length:Math.min(2,queue.length)},worker));return()=>{live=false;};},[scopeKey]);
   useEffect(()=>{let live=true;setFilters([]);setValues({});const p=prefs.searchMode==="single"?chosen[0]:undefined;if(p?.methods.includes("search.getFilters"))void metadata.readSearch<Filter[]>(p,"search.getFilters",{}).then(r=>{if(live)setFilters(r);}).catch(()=>{});return()=>{live=false;};},[scopeKey]);
   useEffect(()=>{let live=true;setSuggest([]);const p=prefs.searchMode==="single"?chosen[0]:undefined;const timer=window.setTimeout(()=>{if(query.trim()&&p?.methods.includes("search.suggest"))void suggestRequest.readSearch<string[]>(p,"search.suggest",{query}).then(r=>{if(live)setSuggest(r);}).catch(()=>{});},300);return()=>{live=false;clearTimeout(timer);suggestRequest.cancelAll();};},[query,scopeKey]);
   useEffect(() => {
@@ -1164,11 +1173,11 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
         </div><aside className="refined-search-sources">
           {!available.length ? <EmptySources manage={manage}/> : <>
             <div className="refined-section-heading"><h2>参与搜索的来源</h2>{!showScope && <Button size="sm" onClick={manage}>管理插件<IChevR size={14}/></Button>}</div>
-            {chosen.length ? <ul className="refined-source-list">{chosen.map(plugin => <li className="refined-source-row" key={plugin.meta.id}>
+            {chosen.length ? <ul className="refined-source-list">{chosen.slice(0, 40).map(plugin => <li className="refined-source-row" key={plugin.meta.id}>
               <span className="refined-glyph" aria-hidden="true"><ISource size={20}/></span>
               <span className="refined-source-identity"><strong>{plugin.meta.name}</strong><small>v{plugin.meta.version}</small></span>
               <ICheck className="refined-source-check" size={15}/>
-            </li>)}</ul> : <p className="search-sources-hint">请在搜索范围中选择片源。</p>}
+            </li>)}{chosen.length > 40 && <li className="refined-source-row"><span className="refined-source-identity"><small>还有 {chosen.length - 40} 个已启用来源</small></span></li>}</ul> : <p className="search-sources-hint">请在搜索范围中选择片源。</p>}
           </>}
       </aside></div>:<>
         {chosen.length > 1 && resultSources.length > 0 && <SourceStrip label="搜索结果来源" selectedId={activeTab}

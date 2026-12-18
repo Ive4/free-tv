@@ -1,3 +1,4 @@
+import { isMobile } from "../environment";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler } from "react";
 import { registerBackHandler } from "../back";
 import LoadingStatus from "../components/LoadingStatus";
@@ -30,6 +31,9 @@ const shuffle = <T,>(items: T[]) => {
   for (let i = result.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [result[i], result[j]] = [result[j], result[i]]; }
   return result;
 };
+
+const HOME_WAVE_SIZE = isMobile ? 4 : 6;
+const HOME_CONCURRENCY = isMobile ? 2 : 3;
 
 export const playbackSources = (sources: InstalledPlugin[]) => sources.filter(p => p.methods.includes("media.resolvePlayback") && ["feed.list", "home.getSections", "catalog.list"].some(m => p.methods.includes(m)));
 
@@ -93,14 +97,24 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
   const [more, setMore] = useState(false);
   const load = async (advance = false) => {
     if (!active || loading.current) return;
+    const remaining = chosen.filter(p => !pages.current.get(p.meta.id)?.done);
+    if (!remaining.length) {
+      setMore(false);
+      return;
+    }
     loading.current = true; setBusy(true);
     const epoch = generation.current;
     const cacheEpoch = metadataCacheGeneration();
+    const baseQueueLength = queue.length;
     let appended = false;
-    await Promise.all(shuffle(chosen).map(async plugin => {
+    const unqueried = shuffle(remaining.filter(p => !pages.current.has(p.meta.id)));
+    const queried = shuffle(remaining.filter(p => pages.current.has(p.meta.id)));
+    const pool = [...unqueried, ...queried];
+
+    const loadPlugin = async (plugin: InstalledPlugin) => {
       const id = plugin.meta.id;
       let state = pages.current.get(id);
-      if (state?.done) return [];
+      if (state?.done) return;
       const showSnapshot = (saved: HomePage) => {
         if (epoch !== generation.current || cacheEpoch !== metadataCacheGeneration()) return;
         const item = homeItems(saved)[0];
@@ -113,27 +127,27 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
           const args: Record<string, unknown> = {};
           if (method === "catalog.list") {
             const saved = await contentSnapshot<Page<MediaItem>>(plugin, method, 'home').catch(() => null);
-            if (epoch !== generation.current) return [];
+            if (epoch !== generation.current) return;
             if (saved) showSnapshot(saved);
             const categories = await request.read<Category[]>(plugin, "catalog.getCategories", {});
-            if (epoch !== generation.current) return [];
+            if (epoch !== generation.current) return;
             const category = shuffle(categories)[0];
             args.categoryId = category?.children?.[0]?.id || category?.id;
             if (!args.categoryId) {
               pages.current.set(id, { method, args, done: true, seen: new Set() });
               clearSnapshot();
-              return [];
+              return;
             }
           }
           state = { method, args, done: false, seen: new Set() };
         }
-        if (epoch !== generation.current) return [];
+        if (epoch !== generation.current) return;
         const method = state.method;
         const homeCatalog = method === "catalog.list" && !state.cursor;
         const result = await request.read<HomePage>(plugin, method,
           { ...state.args, cursor: state.cursor, limit: 20 }, false,
           !state.cursor ? showSnapshot : undefined, homeCatalog ? 'home' : true);
-        if (epoch !== generation.current) return [];
+        if (epoch !== generation.current) return;
         if (state.cursor) state.seen.add(state.cursor);
         state.done = !result.next || state.seen.has(result.next);
         state.cursor = result.next || undefined;
@@ -148,14 +162,25 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
         }).map(item => ({ plugin, item }));
         if (added.length) {
           setQueue(old => [...old, ...added]);
-          if (advance && !appended) setIndex(queue.length);
+          if (advance && !appended) setIndex(baseQueueLength);
           appended = true;
         }
       } catch (e) {
         if (epoch === generation.current) setErrors(old => ({ ...old, [id]: `${plugin.meta.name}：${pluginError(e)}` }));
-        return [];
       }
-    }));
+    };
+
+    while (pool.length > 0 && !appended && epoch === generation.current) {
+      const wave = pool.splice(0, HOME_WAVE_SIZE);
+      const worker = async () => {
+        while (epoch === generation.current) {
+          const plugin = wave.shift();
+          if (!plugin) return;
+          await loadPlugin(plugin);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(HOME_CONCURRENCY, wave.length) }, worker));
+    }
     if (epoch !== generation.current) return;
     setMore(chosen.some(p => !pages.current.get(p.meta.id)?.done));
     setSettledSignature(signature);

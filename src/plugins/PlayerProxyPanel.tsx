@@ -1,0 +1,451 @@
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Button, GlassNativeSelect } from "../components/ui";
+import LoadingStatus from "../components/LoadingStatus";
+import { GlassInput } from "../components/liquid-glass/glass-input";
+import { FREETV_INPUT_OPTICS } from "../components/liquidGlassSupport";
+import {
+  pluginCommand,
+  pluginError,
+  type InstalledPlugin,
+  type PluginProxyMode,
+  type ProxyConfig,
+  type ProxyPolicy,
+  type ProxySource,
+} from "./client";
+import { useHost } from "./HostContext";
+import {
+  isProxyPolicy,
+  PROXY_POLICY_LABELS,
+  PROXY_SOURCE_LABELS,
+  PROXY_SOURCES,
+  ProxyDialog,
+} from "./ProxySettings";
+
+function followAppLabel(plugin: InstalledPlugin, config: ProxyConfig | null) {
+  if (config) return `跟随应用（${PROXY_POLICY_LABELS[config.policy]}）`;
+  const effective = plugin.defaultProxyPolicy === "auto"
+    ? "自动"
+    : plugin.defaultProxyEnabled
+      ? "使用默认代理"
+      : "直连";
+  return `跟随应用（${effective}）`;
+}
+
+function isProxyMode(value: string): value is PluginProxyMode {
+  return value === "default" || isProxyPolicy(value);
+}
+
+function usePlayerProxy(pluginId?: string) {
+  const { plugins, reload } = useHost();
+  const plugin = pluginId ? plugins.find(item => item.meta.id === pluginId) : undefined;
+  const [config, setConfig] = useState<ProxyConfig | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const mounted = useRef(true);
+
+  const loadConfig = useCallback(async () => {
+    try {
+      const next = await pluginCommand<ProxyConfig>("proxy.get");
+      if (mounted.current) setConfig(next);
+    } catch (failure) {
+      if (mounted.current) setError(pluginError(failure));
+    } finally {
+      if (mounted.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    void loadConfig();
+    const onChanged = () => { void loadConfig(); };
+    window.addEventListener("hpp.proxy.changed", onChanged);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener("hpp.proxy.changed", onChanged);
+    };
+  }, [loadConfig]);
+
+  const runMutation = async (work: () => Promise<void>, successText: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await work();
+      if (mounted.current) setNotice(successText);
+    } catch (failure) {
+      if (mounted.current) setError(pluginError(failure));
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+
+  const setPluginMode = (mode: PluginProxyMode) => {
+    if (!plugin || mode === plugin.proxyMode) return;
+    void runMutation(async () => {
+      await pluginCommand<InstalledPlugin>("proxy.plugin.set", { id: plugin.meta.id, mode });
+      await reload();
+    }, "已切换片源代理");
+  };
+
+  const saveAppConfig = (
+    next: { source: ProxySource; policy: ProxyPolicy; url?: string; nodes?: Record<string, string> },
+    successText = "代理设置已更新",
+  ) => {
+    void runMutation(async () => {
+      const saved = await pluginCommand<ProxyConfig>("proxy.set", {
+        source: next.source,
+        policy: next.policy,
+        url: next.source === "custom" ? (next.url ?? "") : "",
+        nodes: next.nodes ?? config?.profile?.nodes,
+      });
+      if (mounted.current) setConfig(saved);
+    }, successText);
+  };
+
+  return {
+    plugin,
+    config,
+    setConfig,
+    loading,
+    busy,
+    error,
+    setError,
+    notice,
+    setNotice,
+    setPluginMode,
+    saveAppConfig,
+  };
+}
+
+export function PlayerProxyQuickSelect({ pluginId }: { pluginId?: string }) {
+  const { plugin, config, busy, setPluginMode, saveAppConfig } = usePlayerProxy(pluginId);
+
+  if (plugin) {
+    return (
+      <label>
+        代理访问
+        <GlassNativeSelect
+          forcedTheme="dark"
+          aria-label="当前片源代理"
+          value={plugin.proxyMode}
+          disabled={busy}
+          onChange={event => {
+            const mode = event.target.value;
+            if (isProxyMode(mode)) setPluginMode(mode);
+          }}
+        >
+          <option value="default">{followAppLabel(plugin, config)}</option>
+          <option value="direct">直连</option>
+          <option value="proxy">使用代理</option>
+          <option value="auto">自动</option>
+        </GlassNativeSelect>
+      </label>
+    );
+  }
+
+  if (!config) return null;
+
+  return (
+    <label>
+      默认选路
+      <GlassNativeSelect
+        forcedTheme="dark"
+        aria-label="默认选路"
+        value={config.policy}
+        disabled={busy}
+        onChange={event => {
+          const policy = event.target.value;
+          if (!isProxyPolicy(policy) || policy === config.policy) return;
+          saveAppConfig({ source: config.source, policy, url: config.url });
+        }}
+      >
+        {Object.entries(PROXY_POLICY_LABELS).map(([value, label]) => (
+          <option key={value} value={value}>{label}</option>
+        ))}
+      </GlassNativeSelect>
+    </label>
+  );
+}
+
+export function ContentPluginProxySelect({ pluginId }: { pluginId: string }) {
+  const { plugin, config, busy, error, setPluginMode } = usePlayerProxy(pluginId);
+  if (!plugin) return null;
+  return (
+    <div>
+      <label>
+        代理访问
+        <select
+          aria-label="当前片源代理"
+          disabled={busy}
+          value={plugin.proxyMode}
+          onChange={event => {
+            const mode = event.target.value;
+            if (isProxyMode(mode)) setPluginMode(mode);
+          }}
+        >
+          <option value="default">{followAppLabel(plugin, config)}</option>
+          <option value="direct">直连</option>
+          <option value="proxy">使用代理</option>
+          <option value="auto">自动</option>
+        </select>
+      </label>
+      {error && <span role="alert">{error}</span>}
+    </div>
+  );
+}
+
+export function PlayerProxyPanel({
+  pluginId,
+  onRetry,
+}: {
+  pluginId?: string;
+  onRetry?: () => void;
+}) {
+  const {
+    plugin,
+    config,
+    setConfig,
+    loading,
+    busy,
+    error,
+    setError,
+    notice,
+    setNotice,
+    setPluginMode,
+    saveAppConfig,
+  } = usePlayerProxy(pluginId);
+  const urlInputId = useId();
+  const [sourceDraft, setSourceDraft] = useState<ProxySource | null>(null);
+  const [customUrl, setCustomUrl] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  useEffect(() => {
+    if (!config) return;
+    setSourceDraft(config.source);
+    setCustomUrl(config.url);
+  }, [config]);
+
+  const activeSource = sourceDraft ?? config?.source ?? "system";
+
+  return (
+    <div className="hg-player-proxy">
+      {plugin && (
+        <section className="hg-player-proxy-section" aria-label="当前片源代理">
+          <label className="hg-player-proxy-field">
+            <span>当前片源（{plugin.meta.name}）</span>
+            <GlassNativeSelect
+              forcedTheme="dark"
+              aria-label="当前片源代理"
+              value={plugin.proxyMode}
+              disabled={busy}
+              onChange={event => {
+                const mode = event.target.value;
+                if (isProxyMode(mode)) setPluginMode(mode);
+              }}
+            >
+              <option value="default">{followAppLabel(plugin, config)}</option>
+              <option value="direct">直连</option>
+              <option value="proxy">使用代理</option>
+              <option value="auto">自动</option>
+            </GlassNativeSelect>
+          </label>
+        </section>
+      )}
+
+      {loading && !config ? (
+        <LoadingStatus media>正在读取代理设置…</LoadingStatus>
+      ) : config && (
+        <section className="hg-player-proxy-section" aria-label="应用代理设置">
+          <label className="hg-player-proxy-field">
+            <span>代理来源</span>
+            <GlassNativeSelect
+              forcedTheme="dark"
+              aria-label="代理来源"
+              value={activeSource}
+              disabled={busy}
+              onChange={event => {
+                const nextSource = event.target.value as ProxySource;
+                setSourceDraft(nextSource);
+                setError("");
+                setNotice("");
+                if (nextSource === "builtin" && !config.profile) {
+                  setAdvancedOpen(true);
+                  return;
+                }
+                if (nextSource === "custom" && !customUrl.trim()) {
+                  return;
+                }
+                saveAppConfig({
+                  source: nextSource,
+                  policy: config.policy,
+                  url: nextSource === "custom" ? customUrl : config.url,
+                });
+              }}
+            >
+              {PROXY_SOURCES.filter(source => source !== "builtin" || config.builtinAvailable).map(source => (
+                <option key={source} value={source}>{PROXY_SOURCE_LABELS[source]}</option>
+              ))}
+            </GlassNativeSelect>
+          </label>
+
+          <label className="hg-player-proxy-field">
+            <span>默认选路</span>
+            <GlassNativeSelect
+              forcedTheme="dark"
+              aria-label="默认选路"
+              value={config.policy}
+              disabled={busy}
+              onChange={event => {
+                const nextPolicy = event.target.value;
+                if (!isProxyPolicy(nextPolicy) || nextPolicy === config.policy) return;
+                if (activeSource === "builtin" && !config.profile) {
+                  setError("请先导入内置代理配置");
+                  return;
+                }
+                if (activeSource === "custom" && !customUrl.trim()) {
+                  setError("请先填写自定义代理地址");
+                  return;
+                }
+                saveAppConfig({
+                  source: activeSource,
+                  policy: nextPolicy,
+                  url: activeSource === "custom" ? customUrl : config.url,
+                });
+              }}
+            >
+              {Object.entries(PROXY_POLICY_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </GlassNativeSelect>
+          </label>
+
+          {activeSource === "custom" && (
+            <form
+              className="hg-player-proxy-custom"
+              onSubmit={event => {
+                event.preventDefault();
+                saveAppConfig({
+                  source: "custom",
+                  policy: config.policy,
+                  url: customUrl,
+                });
+              }}
+            >
+              <label htmlFor={urlInputId}>代理地址</label>
+              <div className="hg-player-proxy-custom-row">
+                <GlassInput
+                  id={urlInputId}
+                  data-theme="dark"
+                  blur={6}
+                  tint={0.62}
+                  optics={FREETV_INPUT_OPTICS}
+                  size="sm"
+                  className="w-full"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="http://127.0.0.1:7890"
+                  value={customUrl}
+                  disabled={busy}
+                  onValueChange={value => {
+                    setCustomUrl(value);
+                    setError("");
+                    setNotice("");
+                  }}
+                />
+                <Button size="sm" variant="primary" type="submit" disabled={busy || !customUrl.trim()}>
+                  应用
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {activeSource === "builtin" && (
+            <div className="hg-player-proxy-builtin">
+              {config.profile ? (
+                <>
+                  <div className="hg-player-proxy-profile">
+                    <span>{config.profile.name}</span>
+                    <Button size="sm" disabled={busy} onClick={() => setAdvancedOpen(true)}>
+                      管理配置
+                    </Button>
+                  </div>
+                  {config.profile.groups.map(group => (
+                    <label className="hg-player-proxy-field" key={group.name}>
+                      <span>{group.name}</span>
+                      <GlassNativeSelect
+                        forcedTheme="dark"
+                        aria-label={`${group.name} 节点`}
+                        value={config.profile!.nodes[group.name] ?? ""}
+                        disabled={busy}
+                        onChange={event => {
+                          const nextNode = event.target.value;
+                          const nextNodes = {
+                            ...config.profile!.nodes,
+                            [group.name]: nextNode,
+                          };
+                          saveAppConfig(
+                            {
+                              source: "builtin",
+                              policy: config.policy,
+                              nodes: nextNodes,
+                            },
+                            `已切换 ${group.name} 节点`,
+                          );
+                        }}
+                      >
+                        <option value="">自动换节点</option>
+                        {group.nodes.map(node => (
+                          <option key={node} value={node}>{node}</option>
+                        ))}
+                      </GlassNativeSelect>
+                    </label>
+                  ))}
+                </>
+              ) : (
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => setAdvancedOpen(true)}>
+                  导入内置代理配置
+                </Button>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {error && <p className="hg-player-proxy-error" role="alert">{error}</p>}
+      {!error && notice && <p className="hg-player-proxy-notice" role="status">{notice}</p>}
+
+      <div className="hg-player-proxy-actions">
+        <Button size="sm" disabled={busy} onClick={() => setAdvancedOpen(true)}>
+          完整代理设置
+        </Button>
+        {onRetry && (
+          <Button size="sm" variant="primary" disabled={busy} onClick={onRetry}>
+            重新加载播放
+          </Button>
+        )}
+      </div>
+
+      {advancedOpen && (
+        <ProxyDialog
+          forcedTheme="dark"
+          onClose={() => {
+            setAdvancedOpen(false);
+            if (config) setSourceDraft(config.source);
+          }}
+          onSaved={saved => {
+            setConfig(saved);
+            setSourceDraft(saved.source);
+            setCustomUrl(saved.url);
+            setError("");
+            setNotice("代理设置已保存");
+            setAdvancedOpen(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}

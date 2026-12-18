@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isAndroidTv, isMobile, platform } from "./environment";
 import { isMotionLevel, type MotionLevel } from "./motion";
@@ -7,6 +7,7 @@ import type { MediaItem } from "./plugins/protocol";
 import type { SourceStart } from "./plugins/sourceMatching";
 import type { RemoteImport } from "./plugins/PluginDistribution";
 import type { CategoryLaunchTarget, SearchLaunchTarget } from "./plugins/detailCategory";
+import type { VideoCategoryType } from "./plugins/categoryTaxonomy";
 export type Tab = "home" | "category" | "search" | "profile";
 export type Theme = "dark" | "light";
 export const NAV_SIZES = {
@@ -37,6 +38,17 @@ function useApplication() {
   const isTv = isAndroidTv;
   const [tab, setTabRaw] = useState<Tab>(startPage), [stack, setStack] = useState<Page[]>([]);
   const [categoryLaunch, setCategoryLaunch] = useState<CategoryLaunchTarget | null>(null);
+  const [categoryPluginId, setCategoryPluginId] = useState("");
+  const categoryChoices = useRef(new Map<string, string>());
+  const getCategoryChoice = useCallback((pluginId: string) => categoryChoices.current.get(pluginId), []);
+  const setCategoryChoice = useCallback((pluginId: string, categoryId: string) => {
+    categoryChoices.current.set(pluginId, categoryId);
+  }, []);
+  const [typeCategorySelection, setTypeCategorySelection] = useState<{
+    activeType: VideoCategoryType;
+    selectedSubTag: string;
+    selectedPluginId: string;
+  }>({ activeType: "movie", selectedSubTag: "", selectedPluginId: "" });
   const [searchLaunch, setSearchLaunch] = useState<SearchLaunchTarget | null>(null);
   const [muteOnStartup, setMuteOnStartup] = useState(() => read<boolean>("hpp.startMuted", false) === true);
   const [volume, setVolume] = useState(() => { const v = read("hpp.volume", 0.7); return typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.7; });
@@ -113,7 +125,7 @@ function useApplication() {
   const push = useCallback((p: PageInput) => setStack(old => [...old, { ...p, key: crypto.randomUUID() }]), []);
   const replace = useCallback((p: PageInput) => setStack(old => [...old.slice(0, -1), { ...p, key: crypto.randomUUID() }]), []);
   const pop = useCallback(() => setStack(old => old.slice(0, -1)), []);
-  return { watching, setWatching, platform, isTv, desktopTvMode, setDesktopTvMode, theme, setTheme, motionLevel, setMotionLevel, navSize, setNavSize, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, openCategory, categoryLaunch, clearCategoryLaunch, openSearch, searchLaunch, clearSearchLaunch, openSettings, openPluginImport, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, rememberWindow, setRememberWindow, windowPreferencePending, error };
+  return { watching, setWatching, platform, isTv, desktopTvMode, setDesktopTvMode, theme, setTheme, motionLevel, setMotionLevel, navSize, setNavSize, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, openCategory, categoryLaunch, clearCategoryLaunch, categoryPluginId, setCategoryPluginId, getCategoryChoice, setCategoryChoice, typeCategorySelection, setTypeCategorySelection, openSearch, searchLaunch, clearSearchLaunch, openSettings, openPluginImport, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, rememberWindow, setRememberWindow, windowPreferencePending, error };
 }
 const Context = createContext<ReturnType<typeof useApplication>>(null!);
 export const useStore = () => useContext(Context);

@@ -840,7 +840,15 @@ impl PluginManager {
                     .cloned();
                 (info, resolver_route, detection_routes, initialized)
             })
-            .buffered(8);
+            .buffered(if cfg!(any(
+                target_os = "android",
+                target_os = "ios",
+                target_env = "ohos"
+            )) {
+                3
+            } else {
+                8
+            });
         futures_util::pin_mut!(pending);
         let mut out = vec![];
         let mut resolver_routes = BTreeMap::new();

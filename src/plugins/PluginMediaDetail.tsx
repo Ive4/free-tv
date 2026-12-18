@@ -908,7 +908,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
       }}/>
     </div>}
     {playbackRequested &&
-    <PluginPlayer {...presentation} handoffEpisode={app.platform === "android" && !app.isTv && fullPlayback
+    <PluginPlayer {...presentation} pluginId={plugin.meta.id} handoffEpisode={app.platform === "android" && !app.isTv && fullPlayback
       && !previewing && active && !busy && media && current.current?.playlistId ? {
         playbackId: JSON.stringify([plugin.meta.id, mediaId, current.current.playlistId, current.current.ep.id, media.sessionId]),
         target: { pluginId: plugin.meta.id, mediaId, playlistId: current.current.playlistId, episodeId: current.current.ep.id },

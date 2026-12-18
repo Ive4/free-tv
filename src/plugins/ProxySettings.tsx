@@ -16,9 +16,12 @@ type ProfileChange = { kind: "replace"; draftId: string } | { kind: "remove" };
 type Editor = { kind: "add" | "edit"; url: string } | { kind: "delete" };
 type Work = "load" | "test" | "save" | "file" | "subscription" | "edit" | "refresh";
 
-const labels: Record<ProxySource, string> = { system: "跟随系统", custom: "自定义", builtin: "内置代理" };
-const proxySources: ProxySource[] = ["system", "custom", "builtin"];
-const policies: Record<ProxyPolicy, string> = { direct: "直连", proxy: "使用代理", auto: "自动" };
+export const PROXY_SOURCE_LABELS: Record<ProxySource, string> = { system: "跟随系统", custom: "自定义", builtin: "内置代理" };
+export const PROXY_SOURCES: ProxySource[] = ["system", "custom", "builtin"];
+export const PROXY_POLICY_LABELS: Record<ProxyPolicy, string> = { direct: "直连", proxy: "使用代理", auto: "自动" };
+const labels = PROXY_SOURCE_LABELS;
+const proxySources = PROXY_SOURCES;
+const policies = PROXY_POLICY_LABELS;
 const progress: Record<Work, string> = {
   load: "正在读取代理设置…",
   test: "正在测试连接…",
@@ -30,9 +33,10 @@ const progress: Record<Work, string> = {
 };
 const updateTime = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
-function isPolicy(value: string): value is ProxyPolicy {
+export function isProxyPolicy(value: string): value is ProxyPolicy {
   return value === "direct" || value === "proxy" || value === "auto";
 }
+const isPolicy = isProxyPolicy;
 
 export default function ProxySettings() {
   const [saved, setSaved] = useState<ProxyConfig | null>(null);
@@ -52,8 +56,13 @@ export default function ProxySettings() {
   </>;
 }
 
-function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (value: ProxyConfig) => void }) {
-  const { theme } = useGlassPreferences();
+export function ProxyDialog({ onClose, onSaved, forcedTheme }: {
+  onClose: () => void;
+  onSaved: (value: ProxyConfig) => void;
+  forcedTheme?: "dark" | "light";
+}) {
+  const { theme: appTheme } = useGlassPreferences();
+  const theme = forcedTheme ?? appTheme;
   const fieldId = useId();
   const { sources } = useHost();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -113,7 +122,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
       dialog.close();
     };
   }, []);
-  useEffect(() => registerBackHandler(() => { back(); return true; }), [editor, onClose]);
+  useEffect(() => registerBackHandler(() => { back(); return true; }, 30), [editor, onClose]);
   useLayoutEffect(() => {
     if (!editor) {
       editorTrigger.current?.focus();
@@ -182,7 +191,7 @@ function ProxyDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (valu
       ? draft?.source === "builtin" ? "保存后移除配置，代理来源切换为跟随系统。" : "保存后移除内置代理配置。"
       : change ? "配置已读取，保存后生效。" : "";
 
-  return <dialog className="hg-settings-dialog hg-proxy-dialog" ref={dialogRef} aria-labelledby="proxy-title"
+  return <dialog className="hg-settings-dialog hg-proxy-dialog" data-theme={forcedTheme} ref={dialogRef} aria-labelledby="proxy-title"
     onCancel={event => { event.preventDefault(); back(); }} onClick={event => { if (event.target === event.currentTarget) back(); }}>
     <GlassCard as="div" blur={12} tint={theme === "dark" ? 0.8 : 0.9} optics={FREETV_DIALOG_OPTICS} className="hg-dialog-glass-frame hg-proxy-frame">
     <header>

@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { IconButton } from "../components/ui";
+import { Button, IconButton } from "../components/ui";
 import { IBack, IChevR, IClose, ISearch, ISource } from "../icons";
 import { registerBackHandler } from "../back";
 import type { InstalledPlugin } from "./client";
@@ -26,6 +26,7 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
   const [query, setQuery] = useState("");
   const [groupKey, setGroupKey] = useState("");
   const [overviewOpen, setOverviewOpen] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(60);
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const overview = useRef<HTMLDialogElement>(null);
   const overviewList = useRef<HTMLDivElement>(null);
@@ -79,6 +80,7 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
     setGroupKey("");
     setSearchOpen(false);
     setQuery("");
+    setVisibleLimit(60);
     setOverviewOpen(true);
   }
 
@@ -156,12 +158,13 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
             {groups.map(group => <button type="button" className="category-overview-group" key={group.key}
               aria-pressed={group.key === activeGroup.key} title={group.name} onClick={() => {
                 setGroupKey(group.key);
+                setVisibleLimit(60);
                 overviewList.current!.scrollTop = 0;
               }}>{group.name}</button>)}
           </nav>
           <div className="category-overview-list" ref={overviewList}>
-            {visiblePlugins.length ? <div className="category-overview-grid">
-              {visiblePlugins.map(plugin => {
+            {visiblePlugins.length ? <><div className="category-overview-grid">
+              {(searchOpen && term ? visiblePlugins : visiblePlugins.slice(0, visibleLimit)).map(plugin => {
                 const { id, label, icon } = sourceItem(plugin);
                 return <button type="button" className="category-overview-choice" key={id} title={label}
                   aria-pressed={id === selectedId} onClick={event => { closeOverview(event.detail > 0); select(id); }}>
@@ -169,7 +172,11 @@ export default function CategorySourcePicker({ plugins, selectedId, onSelect }: 
                   <span className="source-strip-name">{label}</span>
                 </button>;
               })}
-            </div> : <p className="hpp-muted">{searchOpen && term ? "没有符合条件的片源。" : "暂无可选片源"}</p>}
+            </div>{!(searchOpen && term) && visiblePlugins.length > visibleLimit && (
+              <div className="mt-3 flex justify-center">
+                <Button size="sm" onClick={() => setVisibleLimit(limit => limit + 60)}>显示更多（{visibleLimit} / {visiblePlugins.length}）</Button>
+              </div>
+            )}</> : <p className="hpp-muted">{searchOpen && term ? "没有符合条件的片源。" : "暂无可选片源"}</p>}
           </div>
         </div>
       </GlassCard>

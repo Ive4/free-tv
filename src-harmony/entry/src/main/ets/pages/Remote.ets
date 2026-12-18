@@ -59,9 +59,13 @@ const webdavAlias = new util.TextEncoder().encodeInto('webdav-connection');
 class Bridge {
   private discovering?: Promise<RemoteDevice[]>;
   private context: common.UIAbilityContext;
+  private storage: string;
+  private deviceName: string;
 
   constructor(context: common.UIAbilityContext) {
     this.context = context;
+    this.storage = context.filesDir;
+    this.deviceName = deviceInfo.marketName || deviceInfo.productModel;
   }
 
   async execute(json: string): Promise<string> {
@@ -192,7 +196,7 @@ class Bridge {
     execute: (request: string) => Promise<string> = remote.execute): Promise<string> {
     const result: Discovery = refresh ? await this.discover() : { Ok: [] };
     const request: Request<Params> = {
-      platform: { storage: this.context.filesDir, name: deviceInfo.marketName || deviceInfo.productModel, discovery: result },
+      platform: { storage: this.storage, name: this.deviceName, discovery: result },
       command,
     };
     return await execute(JSON.stringify(request));

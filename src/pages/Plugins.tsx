@@ -429,6 +429,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
     }
   };
   const [expanded, setExpanded] = useState<Record<string, number>>({});
+  const [standaloneLimit, setStandaloneLimit] = useState(40);
   const imported = pluginImport.result?.stage === "complete" ? pluginImport.result.installed : null;
   useEffect(() => {
     if (!imported?.length) return;
@@ -662,40 +663,53 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
 
     {!hasPlugins && <div className="hpp-empty"><ICpu size={40}/><h2>还没有安装插件</h2><p>导入数据源开始观看，或添加解析器拓展播放能力。</p><Button variant="primary" onClick={() => setTab("import")}>导入插件</Button></div>}
     {hasPlugins && !matchingGroups.length && <p className="hpp-muted">没有匹配的来源或订阅。</p>}
-    <div className="hpp-installed source-roster">{matchingGroups.map(({ group, matches }) => {
-      const [plugin] = group.plugins;
-      if (!group.address) {
-        const address = plugin.origin?.location;
-        return <div className="source-roster-entry" key={group.key}>{renderPlugin(plugin, true)}
-          {address && <code className="source-roster-address" title={address}>{address}</code>}
-        </div>;
-      }
-      const open = !!query || !!expanded[group.key];
-      const visible = expanded[group.key] || 20;
-      const groupEnabled = plugin.groupEnabled ?? true;
-      const enabled = group.plugins.filter(p => sourceState(p) === "enabled").length;
-      const unavailable = group.plugins.filter(p => sourceState(p) === "invalid").length;
-      return <section className="source-roster-entry" key={group.key}>
-        <div className="source-group-header">
-          <button type="button" className="source-group-heading" aria-label={group.name} aria-pressed={selectedGroup?.key === group.key}
-            onClick={() => selectGroup(group)}>
-            <strong title={group.name}>{group.name}</strong>
-            <span className="source-group-total"><SourceTypeLabel type={group.type}/>
-              {groupEnabled ? `${enabled} / ${group.plugins.length} 已启用${unavailable ? ` · ${unavailable} 无效` : ""}` : "整组已停用"}
-            </span>
-          </button>
-          <IconButton size="sm" className="source-group-expand" aria-expanded={open} disabled={!!query}
-            aria-label={`${open ? "收起" : "展开"} ${group.name}`}
-            onClick={() => setExpanded(old => ({ ...old, [group.key]: open ? 0 : 20 }))}><IChevR size={14}/></IconButton>
-          <Switch size="sm" theme={theme} color="#30d158" className="plugin-enable-switch" checked={groupEnabled} ariaLabel={`启用 ${group.name} 插件组`} disabled={busy}
-            onChange={next => void perform("groups.enable", { id: plugin.meta.id, enabled: next })}/>
-        </div>
-        <code className="source-roster-address" title={group.address}>{group.address}</code>
-        {open && <div className="source-group-members">{matches.slice(0, visible).map(p => renderPlugin(p, group.type === "聚合"))}
-          {matches.length > visible && <Button size="sm" className="source-more" onClick={() => setExpanded(old => ({ ...old, [group.key]: visible + 20 }))}>显示更多（{visible} / {matches.length}）</Button>}
-        </div>}
-      </section>;
-    })}</div>
+    <div className="hpp-installed source-roster">{(() => {
+      let standaloneShown = 0;
+      let standaloneHidden = 0;
+      const entries = matchingGroups.map(({ group, matches }) => {
+        const [plugin] = group.plugins;
+        if (!group.address) {
+          if (!query && standaloneShown >= standaloneLimit) {
+            standaloneHidden++;
+            return null;
+          }
+          standaloneShown++;
+          const address = plugin.origin?.location;
+          return <div className="source-roster-entry" key={group.key}>{renderPlugin(plugin, true)}
+            {address && <code className="source-roster-address" title={address}>{address}</code>}
+          </div>;
+        }
+        const open = !!query || !!expanded[group.key];
+        const visible = expanded[group.key] || 20;
+        const groupEnabled = plugin.groupEnabled ?? true;
+        const enabled = group.plugins.filter(p => sourceState(p) === "enabled").length;
+        const unavailable = group.plugins.filter(p => sourceState(p) === "invalid").length;
+        return <section className="source-roster-entry" key={group.key}>
+          <div className="source-group-header">
+            <button type="button" className="source-group-heading" aria-label={group.name} aria-pressed={selectedGroup?.key === group.key}
+              onClick={() => selectGroup(group)}>
+              <strong title={group.name}>{group.name}</strong>
+              <span className="source-group-total"><SourceTypeLabel type={group.type}/>
+                {groupEnabled ? `${enabled} / ${group.plugins.length} 已启用${unavailable ? ` · ${unavailable} 无效` : ""}` : "整组已停用"}
+              </span>
+            </button>
+            <IconButton size="sm" className="source-group-expand" aria-expanded={open} disabled={!!query}
+              aria-label={`${open ? "收起" : "展开"} ${group.name}`}
+              onClick={() => setExpanded(old => ({ ...old, [group.key]: open ? 0 : 20 }))}><IChevR size={14}/></IconButton>
+            <Switch size="sm" theme={theme} color="#30d158" className="plugin-enable-switch" checked={groupEnabled} ariaLabel={`启用 ${group.name} 插件组`} disabled={busy}
+              onChange={next => void perform("groups.enable", { id: plugin.meta.id, enabled: next })}/>
+          </div>
+          <code className="source-roster-address" title={group.address}>{group.address}</code>
+          {open && <div className="source-group-members">{matches.slice(0, visible).map(p => renderPlugin(p, group.type === "聚合"))}
+            {matches.length > visible && <Button size="sm" className="source-more" onClick={() => setExpanded(old => ({ ...old, [group.key]: visible + 20 }))}>显示更多（{visible} / {matches.length}）</Button>}
+          </div>}
+        </section>;
+      });
+      return <>
+        {entries}
+        {standaloneHidden > 0 && <Button size="sm" className="source-more" onClick={() => setStandaloneLimit(limit => limit + 40)}>显示更多插件（还有 {standaloneHidden} 个）</Button>}
+      </>;
+    })()}</div>
     </div><aside className="refined-plugin-detail" hidden={!hasPlugins && !detailOpen}>{syncOpen ? <PluginConfigSync busy={busy} setBusy={next => setPendingAction(next ? "sync" : null)}/>
       : selectedGroup ? <SourceGroupDetail group={selectedGroup} onSelectPlugin={selectPlugin} onClose={closeDetail} onMark={openMarkDialog} busy={busy}
           pendingAction={pendingAction} pendingUpdateById={pendingUpdateById} updateFeedback={updateFeedback}

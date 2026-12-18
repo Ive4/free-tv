@@ -101,8 +101,10 @@ export function useSourceChecks(
           });
           if (!operation.stopped) {
             results.push({ plugin, revision: result.revision, check: result.check });
-            setPlugins(old => old.map(p => p.meta.id === id && p.revision === result.revision
-              ? { ...p, sourceCheck: result.check } : p));
+            if (!auto) {
+              setPlugins(old => old.map(p => p.meta.id === id && p.revision === result.revision
+                ? { ...p, sourceCheck: result.check } : p));
+            }
           }
         } catch (failure) {
           if (!operation.stopped && !(failure && typeof failure === "object" && "code" in failure && failure.code === "CANCELLED")) {

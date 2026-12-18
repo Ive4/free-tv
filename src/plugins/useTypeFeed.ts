@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { isMobile } from "../environment";
 import { pluginError, type InstalledPlugin } from "./client";
 import type { MediaItem, Page } from "./protocol";
 import { SearchIndex, type SearchGroup, type SearchHit } from "./searchModel";
@@ -40,9 +41,9 @@ type FeedWork = {
   completedFirst: Set<string>;
 };
 
-const CONCURRENCY = 3;
-const INITIAL_WAVE_SIZE = 6;
-const NEXT_WAVE_SIZE = 4;
+const CONCURRENCY = isMobile ? 2 : 3;
+const INITIAL_WAVE_SIZE = isMobile ? 3 : 6;
+const NEXT_WAVE_SIZE = isMobile ? 2 : 4;
 const PAGE_LIMIT = 24;
 const REPEATED_CURSOR = "来源返回了重复分页游标，已停止继续加载。";
 

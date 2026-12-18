@@ -95,7 +95,22 @@ export default function TypeCategoryView({ open, manage, openContent }: {
   openContent?: (kind: "live" | "articles" | "feed", pluginId: string) => void;
 }) {
   const { theme } = useGlassPreferences();
-  const { categoryLaunch, clearCategoryLaunch } = useStore();
+  const {
+    categoryLaunch,
+    clearCategoryLaunch,
+    typeCategorySelection,
+    setTypeCategorySelection,
+  } = useStore();
+  const { activeType, selectedSubTag, selectedPluginId } = typeCategorySelection;
+  const setActiveType = useCallback((activeType: VideoCategoryType) => {
+    setTypeCategorySelection(prev => ({ ...prev, activeType }));
+  }, [setTypeCategorySelection]);
+  const setSelectedSubTag = useCallback((selectedSubTag: string) => {
+    setTypeCategorySelection(prev => ({ ...prev, selectedSubTag }));
+  }, [setTypeCategorySelection]);
+  const setSelectedPluginId = useCallback((selectedPluginId: string) => {
+    setTypeCategorySelection(prev => ({ ...prev, selectedPluginId }));
+  }, [setTypeCategorySelection]);
   const { plugins, discoverySources, prefs, reload } = useHost();
   const handledLaunchNonce = useRef<string | null>(null);
   const [ensuringPlugin, setEnsuringPlugin] = useState<string | null>(null);
@@ -118,9 +133,6 @@ export default function TypeCategoryView({ open, manage, openContent }: {
   const [sampleRefinements, setSampleRefinements] = useState<Map<string, VideoCategoryType>>(() => new Map());
   const pendingRefinements = useRef<Map<string, VideoCategoryType>>(new Map());
 
-  const [activeType, setActiveType] = useState<VideoCategoryType>("movie");
-  const [selectedSubTag, setSelectedSubTag] = useState("");
-  const [selectedPluginId, setSelectedPluginId] = useState("");
   const [searchText, setSearchText] = useState("");
   const [inspectMatch, setInspectMatch] = useState<{ plugin: InstalledPlugin; category: ClassifiedCategory } | null>(null);
   const [choice, setChoice] = useState<readonly SearchHit[] | null>(null);
@@ -192,11 +204,11 @@ export default function TypeCategoryView({ open, manage, openContent }: {
   const activeBucket = index.byType[activeType];
 
   useEffect(() => {
-    if (categoryLaunch && handledLaunchNonce.current !== categoryLaunch.nonce) return;
+    if (!index.hydrated || (categoryLaunch && handledLaunchNonce.current !== categoryLaunch.nonce)) return;
     if (selectedSubTag && !activeBucket.subTags.includes(selectedSubTag)) {
       setSelectedSubTag("");
     }
-  }, [activeBucket.subTags, selectedSubTag, categoryLaunch]);
+  }, [index.hydrated, activeBucket.subTags, selectedSubTag, categoryLaunch, setSelectedSubTag]);
 
   useEffect(() => {
     if (!categoryLaunch || handledLaunchNonce.current === categoryLaunch.nonce) return;
@@ -250,10 +262,11 @@ export default function TypeCategoryView({ open, manage, openContent }: {
   ]);
 
   useEffect(() => {
+    if (!index.hydrated) return;
     if (selectedPluginId && !activeBucket.plugins.some(p => p.meta.id === selectedPluginId)) {
       setSelectedPluginId("");
     }
-  }, [activeBucket.plugins, selectedPluginId]);
+  }, [index.hydrated, activeBucket.plugins, selectedPluginId, setSelectedPluginId]);
 
   const targets = useMemo(
     () => (searchText.trim() || inspectMatch ? [] : selectTargetsForType(activeBucket, selectedPluginId, selectedSubTag)),

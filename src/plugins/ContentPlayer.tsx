@@ -9,6 +9,7 @@ import { PlaybackDiagnosisView } from "./PlaybackDiagnosisView";
 import { Notice } from "./BrowsePages";
 import ResolverChooser from "./ResolverChooser";
 import ExternalPlayback from './ExternalPlayback';
+import { ContentPluginProxySelect } from "./PlayerProxyPanel";
 
 /** Live, article and feed playback share the provider-owned proxy and resolver chain. */
 export default function ContentPlayer({ plugin, action, contentId, active = true, episodeId, playlistId, initialPosition = 0, onPosition, onPlaying, onStopped, onEnded }: {
@@ -67,13 +68,14 @@ export default function ContentPlayer({ plugin, action, contentId, active = true
     }}/> }
     <Notice error={error}/>
     {error && diagnosisId && <PlaybackDiagnosisView key={diagnosisId} requestId={diagnosisId}/>}
-    <div className="hpp-player-box legacy-inline-player">{media && active ? <PluginPlayer autoPlay={!suspendedForHandoff} media={media} preparing={busy} active={!busy} live={action === "live.prepare"} position={action === "live.prepare" ? 0 : position.current} onPosition={(t, duration) => { if (media.sessionId !== session.current?.sessionId || media.version !== session.current?.version) return; position.current = t; onPosition?.(t, duration); }} onPlaying={() => { if (suspendedForHandoff) setSuspendedForHandoff(false); onPlaying?.(); }} onStopped={onStopped} onEnded={onEnded} onFailure={() => {
+    <div className="hpp-player-box legacy-inline-player">{media && active ? <PluginPlayer pluginId={plugin.meta.id} autoPlay={!suspendedForHandoff} media={media} preparing={busy} active={!busy} live={action === "live.prepare"} position={action === "live.prepare" ? 0 : position.current} onPosition={(t, duration) => { if (media.sessionId !== session.current?.sessionId || media.version !== session.current?.version) return; position.current = t; onPosition?.(t, duration); }} onPlaying={() => { if (suspendedForHandoff) setSuspendedForHandoff(false); onPlaying?.(); }} onStopped={onStopped} onEnded={onEnded} onFailure={() => {
       if (busy) return;
       if (!refreshed.current) { refreshed.current = true; void prepare("refresh"); }
       else setError("播放失败，请切换播放流或手动重试。");
     }}/> : <div className="hpp-player-empty">{busy ? "正在解析播放地址…" : "等待播放"}</div>}</div>
     <details className="hpp-content-settings" open={error ? true : undefined}><summary>播放设置</summary><div className="hpp-playback-options">{choices && <><ContentPlaybackOptions label="源" choices={choices.source} disabled={busy} server={serverId => change({ serverId: serverId || undefined, streamIndex: 0, resolverStreamIndex: 0 })} stream={streamIndex => change({ streamIndex, resolverStreamIndex: 0 }, choices.source.streams[streamIndex]?.kind === "external")}/>
       {choices.resolver && <ContentPlaybackOptions label="解析器" choices={choices.resolver} disabled={busy} server={serverId => change({ resolverServers: { ...selection.current.resolverServers, [choices.resolver!.pluginId]: serverId }, resolverStreamIndex: 0 })} stream={resolverStreamIndex => change({ resolverStreamIndex }, choices.resolver?.streams[resolverStreamIndex]?.kind === "external")}/>}</>}
+      <ContentPluginProxySelect pluginId={plugin.meta.id}/>
       <button disabled={busy || !active} onClick={() => { refreshed.current = false; void prepare("refresh"); }}>重试</button>
     </div>
     {choices?.resolverRoute && <ResolverChooser key={choices.resolverRoute.host} route={choices.resolverRoute} busy={busy || !active} select={(resolverId, resolverHost) => {

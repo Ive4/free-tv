@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isMobile } from "../environment";
 import { pluginError, type InstalledPlugin } from "./client";
 import type { Category } from "./protocol";
 import { contentSnapshotWithMeta, metadataCacheGeneration, peekMetadata, readMetadata, storeMetadata } from "./metadataCache";
@@ -70,10 +71,19 @@ export function useCategoryDirectoryIndex({
     scanEpoch.current++;
     scanRequest.cancelAll();
     const epoch = scanEpoch.current;
-    const workerLimit = Math.min(Math.max(1, concurrency || 8), 12);
+    const workerLimit = Math.min(Math.max(1, concurrency || 8), isMobile ? 2 : 6);
     const queue = [...targets];
     let done = 0;
     const total = queue.length;
+    let pendingTrees: Record<string, TreeEntry> = {};
+    let pendingCount = 0;
+    const flushTrees = () => {
+      if (!pendingCount) return;
+      const batch = pendingTrees;
+      pendingTrees = {};
+      pendingCount = 0;
+      setTrees(prev => ({ ...prev, ...batch }));
+    };
 
     setScanning(true);
     setScanProgress({ done: 0, total });
@@ -90,7 +100,9 @@ export function useCategoryDirectoryIndex({
             forceRefresh,
           );
           if (epoch !== scanEpoch.current) return;
-          setTrees(prev => ({ ...prev, [plugin.meta.id]: { revision: plugin.revision, categories } }));
+          pendingTrees[plugin.meta.id] = { revision: plugin.revision, categories };
+          pendingCount++;
+          if (pendingCount >= 4) flushTrees();
           setScanErrors(prev => {
             if (!(plugin.meta.id in prev)) return prev;
             const next = { ...prev };
@@ -115,6 +127,7 @@ export function useCategoryDirectoryIndex({
     const workerCount = Math.min(workerLimit, queue.length);
     await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     if (epoch === scanEpoch.current) {
+      flushTrees();
       setScanning(false);
     }
   }, [concurrency, scanRequest]);
@@ -165,12 +178,19 @@ export function useCategoryDirectoryIndex({
     }
 
     const cacheEpoch = metadataCacheGeneration();
-    void Promise.all(
-      needDisk.map(async plugin => {
+    const snapshotQueue = [...needDisk];
+    const results: { plugin: InstalledPlugin; hit: Awaited<ReturnType<typeof contentSnapshotWithMeta<Category[]>>> | null }[] = [];
+    const hydrateWorker = async () => {
+      while (live && epoch === hydrateEpoch.current) {
+        const plugin = snapshotQueue.shift();
+        if (!plugin) return;
         const hit = await contentSnapshotWithMeta<Category[]>(plugin, "catalog.getCategories", {}).catch(() => null);
-        return { plugin, hit };
-      }),
-    ).then(results => {
+        results.push({ plugin, hit });
+      }
+    };
+    void Promise.all(
+      Array.from({ length: Math.min(6, snapshotQueue.length) }, hydrateWorker),
+    ).then(() => {
       if (!live || epoch !== hydrateEpoch.current) return;
       const diskUpdates: Record<string, TreeEntry> = {};
       for (const { plugin, hit } of results) {
@@ -188,7 +208,7 @@ export function useCategoryDirectoryIndex({
       const merged = { ...treesRef.current, ...immediate, ...diskUpdates };
       const indexedCount = catalogPlugins.filter(p => merged[p.meta.id]?.revision === p.revision).length;
       const unindexed = catalogPlugins.filter(p => merged[p.meta.id]?.revision !== p.revision);
-      const initialBudget = Math.max(0, 8 - indexedCount);
+      const initialBudget = Math.max(0, (isMobile ? 4 : 8) - indexedCount);
       if (initialBudget > 0 && unindexed.length > 0 && autoScannedSig.current !== catalogSig) {
         autoScannedSig.current = catalogSig;
         void runScan(unindexed.slice(0, initialBudget), false);

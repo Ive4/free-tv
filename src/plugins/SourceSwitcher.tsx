@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { isMobile } from "../environment";
 import { Button, GlassNativeSelect } from "../components/ui";
 import LoadingStatus, { InlineLoading } from "../components/LoadingStatus";
 import { Checkbox } from "../components/liquid-glass/controls/Checkbox";
@@ -11,6 +12,9 @@ import { usePluginRequests } from "./usePluginRequests";
 import type { Episode, MediaDetail, MediaItem, Page } from "./protocol";
 import { Notice } from "./BrowsePages";
 import { matchedSourceEpisode, metadataCompatible, sourceEpisodes, sourceScore, type LinkedSourceChoice, type SourceCandidate, type SourceStart } from "./sourceMatching";
+
+const SWITCH_WAVE_SIZE = isMobile ? 6 : 12;
+const SWITCH_CONCURRENCY = isMobile ? 2 : 3;
 
 export default function SourceSwitcher({ plugin, detail, previousEpisode, initialChoice, getPosition, beforeSwitch, onConfirm, onClose }: {
   plugin: InstalledPlugin; detail: MediaDetail; previousEpisode?: Episode;
@@ -27,6 +31,8 @@ export default function SourceSwitcher({ plugin, detail, previousEpisode, initia
   const [episodeKey, setEpisodeKey] = useState(""), [saved, setSaved] = useState<LocalProgress | null>(null), [usePosition, setUsePosition] = useState(false);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [progressReady, setProgressReady] = useState(false);
   const [pages, setPages] = useState<Record<string, Page<MediaItem>>>({});
+  const [remainingSources, setRemainingSources] = useState<InstalledPlugin[]>([]);
+  const [waveBusy, setWaveBusy] = useState(false);
   const commitLock = useRef(false), dialog = useRef<HTMLDivElement>(null);
   const available = host.discoverySources.filter(p => p.meta.id !== plugin.meta.id && p.methods.includes("media.getDetail"));
   const searchable = available.filter(p => p.methods.includes("search.search"));
@@ -45,12 +51,39 @@ export default function SourceSwitcher({ plugin, detail, previousEpisode, initia
     } catch (e) { if (n === searchEpoch.current && (e as { code?: string }).code !== "CANCELLED") setErrors(old => ({ ...old, [p.meta.id]: pluginError(e) })); }
     finally { if (n === searchEpoch.current) setLoading(old => ({ ...old, [p.meta.id]: false })); }
   };
+  const runWave = async (wave: InstalledPlugin[], n: number) => {
+    if (!wave.length) return;
+    setWaveBusy(true);
+    const queue = [...wave];
+    const worker = async () => {
+      while (n === searchEpoch.current) {
+        const source = queue.shift();
+        if (!source) return;
+        await search(source, n);
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(SWITCH_CONCURRENCY, queue.length) }, worker));
+    } finally {
+      if (n === searchEpoch.current) setWaveBusy(false);
+    }
+  };
+  const loadMoreSources = () => {
+    if (waveBusy || !remainingSources.length) return;
+    const wave = remainingSources.slice(0, SWITCH_WAVE_SIZE);
+    setRemainingSources(remainingSources.slice(SWITCH_WAVE_SIZE));
+    void runWave(wave, searchEpoch.current);
+  };
   useEffect(() => {
     const n = ++searchEpoch.current; let live = true;
     setHits(initialChoice ? [initialChoice.candidate] : []); setPages({}); setErrors({}); setLoading({});
     setChosen(initialChoice?.candidate ?? null); setTarget(initialChoice?.detail ?? null); setBusy(false);
+    setRemainingSources([]); setWaveBusy(false);
     void request<LibraryEntry[]>("library.sources.get", { pluginId: plugin.meta.id, mediaId: detail.id }).then(result => { if (live) setLinked(result); }).catch(e => { if (live) setError(pluginError(e)); });
-    if (!initialChoice) for (const source of searchable) void search(source, n);
+    if (!initialChoice && searchable.length) {
+      setRemainingSources(searchable.slice(SWITCH_WAVE_SIZE));
+      void runWave(searchable.slice(0, SWITCH_WAVE_SIZE), n);
+    }
     return () => { live = false; searchEpoch.current++; targetEpoch.current++; request.cancelAll(); };
   }, [availableIds, plugin.meta.id, detail.id, initialChoice]);
   useEffect(() => {
@@ -128,8 +161,12 @@ export default function SourceSwitcher({ plugin, detail, previousEpisode, initia
       {!chosen ? <><p className="hpp-muted">确认其他来源后保留原来源的收藏和进度。</p>
         {!available.length && <p>没有其他可用数据源，请先导入并启用数据源。</p>}
         <div className="hpp-source-candidates">{candidates.map(hit => <button key={JSON.stringify([hit.pluginId, hit.item.id])} onClick={() => void choose(hit)}><strong>{hit.item.title}</strong><span>{available.find(p => p.meta.id === hit.pluginId)?.meta.name} · {[hit.item.year, hit.item.type].filter(Boolean).join(" · ")}</span><small>{!metadataCompatible(detail, hit.item) ? "年份或类型不同，请确认作品" : sourceScore(detail, hit.item) >= 1000 ? "标题一致" : "相似候选，请确认作品"}{linked.some(e => e.pluginId === hit.pluginId && e.mediaId === hit.item.id) ? " · 已关联" : ""}</small></button>)}</div>
-        {searchable.map(p => <section key={p.meta.id}><Notice error={errors[p.meta.id] || ""}/>{loading[p.meta.id] && <InlineLoading>{`正在搜索 ${p.meta.name}…`}</InlineLoading>}{errors[p.meta.id] && <Button size="sm" onClick={() => void search(p, searchEpoch.current)}>重试 · {p.meta.name}</Button>}{pages[p.meta.id]?.next && <Button size="sm" loading={loading[p.meta.id]} onClick={() => void search(p, searchEpoch.current, pages[p.meta.id].next!)}>加载更多 · {p.meta.name}</Button>}</section>)}
-        {!candidates.length && !Object.values(loading).some(Boolean) && <p>未找到候选，可重试其他来源或先在搜索页查找。</p>}</>
+        {searchable.map(p => {
+          if (!loading[p.meta.id] && !errors[p.meta.id] && !pages[p.meta.id]?.next) return null;
+          return <section key={p.meta.id}><Notice error={errors[p.meta.id] || ""}/>{loading[p.meta.id] && <InlineLoading>{`正在搜索 ${p.meta.name}…`}</InlineLoading>}{errors[p.meta.id] && <Button size="sm" onClick={() => void search(p, searchEpoch.current)}>重试 · {p.meta.name}</Button>}{pages[p.meta.id]?.next && <Button size="sm" loading={loading[p.meta.id]} onClick={() => void search(p, searchEpoch.current, pages[p.meta.id].next!)}>加载更多 · {p.meta.name}</Button>}</section>;
+        })}
+        {remainingSources.length > 0 && <Button size="sm" loading={waveBusy} onClick={loadMoreSources}>{`继续搜索更多来源（剩余 ${remainingSources.length} 个）`}</Button>}
+        {!candidates.length && !waveBusy && !Object.values(loading).some(Boolean) && <p>{remainingSources.length > 0 ? "已搜索部分来源，未找到候选，可继续搜索更多来源或先在搜索页查找。" : "未找到候选，可重试其他来源或先在搜索页查找。"}</p>}</>
         : <><Button size="sm" disabled={busy} onClick={() => { targetEpoch.current++; setChosen(null); setTarget(null); setError(""); }}>返回</Button>
           <h3>{available.find(p => p.meta.id === chosen.pluginId)?.meta.name} · {target?.title || chosen.item.title}</h3>
           {busy && !target && <LoadingStatus>正在读取候选详情…</LoadingStatus>}
