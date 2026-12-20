@@ -354,6 +354,7 @@ pub(crate) struct Dial {
     is_ip_literal: bool,
     strict: bool,
     dns_resolver: Option<Arc<meow_dns::Resolver>>,
+    host_hook: Option<Arc<meow_dns::ResolverHostHook>>,
     candidates: Vec<Candidate>,
     addresses: Vec<SocketAddr>,
     choices: Arc<Mutex<Choices>>,
@@ -365,24 +366,28 @@ pub(crate) struct Dial {
 
 impl Dial {
     pub(super) async fn connect(&self) -> Result<Box<dyn ProxyConn>, MeowError> {
-        let start = {
-            let mut state = self.state.lock().unwrap();
-            let DialState::Ready(index) = *state else {
-                return Err(MeowError::NoProxyAvailable);
-            };
-            *state = DialState::Started;
-            index
-        };
-        if start == 0 && self.candidates.len() >= 2 {
-            if let Some((store, member, override_ms)) = self.candidates[0].hedge.clone() {
-                if !rejected(self.candidates[0].adapter.as_ref())
-                    && !rejected(self.candidates[1].adapter.as_ref())
-                {
-                    return self.connect_hedged(store, member, override_ms).await;
+        SCOPED_HOST_RESOLVER
+            .scope(self.host_hook.clone(), async move {
+                let start = {
+                    let mut state = self.state.lock().unwrap();
+                    let DialState::Ready(index) = *state else {
+                        return Err(MeowError::NoProxyAvailable);
+                    };
+                    *state = DialState::Started;
+                    index
+                };
+                if start == 0 && self.candidates.len() >= 2 {
+                    if let Some((store, member, override_ms)) = self.candidates[0].hedge.clone() {
+                        if !rejected(self.candidates[0].adapter.as_ref())
+                            && !rejected(self.candidates[1].adapter.as_ref())
+                        {
+                            return self.connect_hedged(store, member, override_ms).await;
+                        }
+                    }
                 }
-            }
-        }
-        self.connect_sequential(start, None).await
+                self.connect_sequential(start, None).await
+            })
+            .await
     }
 
     async fn connect_hedged(
@@ -916,24 +921,39 @@ fn collect_candidates(
     }
 }
 
-const BOOTSTRAP_DNS_SERVERS: [&str; 5] = [
-    "223.5.5.5",
-    "114.114.114.114",
-    "119.29.29.29",
-    "8.8.8.8",
-    "1.0.0.1",
+const BOOTSTRAP_DOH_SERVERS: [(&str, &str, &str); 6] = [
+    ("223.5.5.5", "dns.alidns.com", "/dns-query"),
+    ("223.6.6.6", "dns.alidns.com", "/dns-query"),
+    ("1.12.12.12", "doh.pub", "/dns-query"),
+    ("120.53.53.53", "doh.pub", "/dns-query"),
+    ("1.1.1.1", "cloudflare-dns.com", "/dns-query"),
+    ("8.8.8.8", "dns.google", "/dns-query"),
 ];
 
 static ACTIVE_HOST_RESOLVER: parking_lot::RwLock<Option<Arc<meow_dns::ResolverHostHook>>> =
     parking_lot::RwLock::new(None);
 
+tokio::task_local! {
+    static SCOPED_HOST_RESOLVER: Option<Arc<meow_dns::ResolverHostHook>>;
+}
+
+fn active_host_resolver() -> Option<Arc<meow_dns::ResolverHostHook>> {
+    if let Ok(scoped) = SCOPED_HOST_RESOLVER.try_with(Clone::clone) {
+        return scoped;
+    }
+    ACTIVE_HOST_RESOLVER.read().clone()
+}
+
 static BOOTSTRAP_RESOLVER: once_cell::sync::Lazy<Arc<meow_dns::Resolver>> =
     once_cell::sync::Lazy::new(|| {
-        let clients = BOOTSTRAP_DNS_SERVERS
+        let clients = BOOTSTRAP_DOH_SERVERS
             .iter()
-            .map(|ip| {
-                let addr = SocketAddr::new(ip.parse().expect("valid bootstrap DNS IP"), 53);
-                Arc::new(meow_dns::DnsClient::udp(addr))
+            .map(|(ip, sni, path)| {
+                let addr = SocketAddr::new(ip.parse().expect("valid bootstrap DoH IP"), 443);
+                Arc::new(
+                    meow_dns::DnsClient::doh(addr, sni, path)
+                        .with_timeout(Duration::from_secs(4)),
+                )
             })
             .collect();
         Arc::new(meow_dns::Resolver::from_clients(clients, true))
@@ -956,6 +976,27 @@ fn strip_fake_ips(ips: Vec<IpAddr>) -> (Vec<IpAddr>, bool) {
     (non_fake, had_fake)
 }
 
+fn filter_ips_for_version(
+    ips: Vec<IpAddr>,
+    ip_version: meow_common::IpVersion,
+) -> Option<Vec<IpAddr>> {
+    if ip_version == meow_common::IpVersion::Dual {
+        return (!ips.is_empty()).then_some(ips);
+    }
+    let want_v4 = matches!(
+        ip_version,
+        meow_common::IpVersion::Ipv4 | meow_common::IpVersion::Ipv4Prefer
+    );
+    let (primary, secondary): (Vec<IpAddr>, Vec<IpAddr>) = ips
+        .into_iter()
+        .partition(|ip| ip.to_canonical().is_ipv4() == want_v4);
+    let filtered = match ip_version {
+        meow_common::IpVersion::Ipv4 | meow_common::IpVersion::Ipv6 => primary,
+        _ => primary.into_iter().chain(secondary).collect(),
+    };
+    (!filtered.is_empty()).then_some(filtered)
+}
+
 async fn resolve_bootstrap_ips(host: &str, timeout: Duration) -> io::Result<Vec<IpAddr>> {
     let ips = tokio::time::timeout(timeout, BOOTSTRAP_RESOLVER.resolve_ips(host))
         .await
@@ -971,23 +1012,46 @@ async fn resolve_bootstrap_ips(host: &str, timeout: Duration) -> io::Result<Vec<
     Ok(non_fake)
 }
 
-async fn resolve_system_non_fake_ips(host: &str, timeout: Duration) -> io::Result<Vec<IpAddr>> {
-    let raw: Vec<IpAddr> = tokio::time::timeout(timeout, tokio::net::lookup_host((host, 0)))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS lookup timed out"))??
-        .map(|addr| addr.ip())
-        .collect();
-    let (non_fake, had_fake) = strip_fake_ips(raw);
+async fn resolve_non_fake_or_fallback<F, Fut>(
+    ips: Vec<IpAddr>,
+    allow_fake_fallback: bool,
+    bootstrap: F,
+) -> io::Result<Vec<IpAddr>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = io::Result<Vec<IpAddr>>>,
+{
+    let (non_fake, had_fake) = strip_fake_ips(ips.clone());
     if !non_fake.is_empty() {
         return Ok(non_fake);
     }
     if had_fake {
-        return resolve_bootstrap_ips(host, timeout).await;
+        return match bootstrap().await {
+            Ok(real) => Ok(real),
+            Err(_) if allow_fake_fallback => Ok(ips),
+            Err(err) => Err(err),
+        };
     }
     Err(io::Error::new(
         io::ErrorKind::NotFound,
         "DNS lookup returned no addresses",
     ))
+}
+
+async fn resolve_system_non_fake_ips(
+    host: &str,
+    timeout: Duration,
+    allow_fake_fallback: bool,
+) -> io::Result<Vec<IpAddr>> {
+    let raw: Vec<IpAddr> = tokio::time::timeout(timeout, tokio::net::lookup_host((host, 0)))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS lookup timed out"))??
+        .map(|addr| addr.ip())
+        .collect();
+    resolve_non_fake_or_fallback(raw, allow_fake_fallback, || {
+        resolve_bootstrap_ips(host, timeout)
+    })
+    .await
 }
 
 async fn resolve_direct_addresses(
@@ -1003,18 +1067,11 @@ async fn resolve_direct_addresses(
             .map_err(|_| MeowError::Dns("内置代理 DNS 查询超时".into()))?
             .map_err(|_| MeowError::Dns("内置代理 DNS 查询失败".into()))?
             .ok_or_else(|| MeowError::Dns("内置代理 DNS 没有返回地址".into()))?;
-        let (non_fake, had_fake) = strip_fake_ips(resolved);
-        if !non_fake.is_empty() {
-            non_fake
-        } else if had_fake {
-            resolve_bootstrap_ips(host, timeout)
-                .await
-                .map_err(|_| MeowError::Dns("内置代理 DNS 没有返回地址".into()))?
-        } else {
-            return Err(MeowError::Dns("内置代理 DNS 没有返回地址".into()));
-        }
+        resolve_non_fake_or_fallback(resolved, true, || resolve_bootstrap_ips(host, timeout))
+            .await
+            .map_err(|_| MeowError::Dns("内置代理 DNS 没有返回地址".into()))?
     } else {
-        resolve_system_non_fake_ips(host, timeout)
+        resolve_system_non_fake_ips(host, timeout, true)
             .await
             .map_err(|err| {
                 if err.kind() == io::ErrorKind::TimedOut {
@@ -1043,34 +1100,39 @@ impl meow_common::HostResolver for FreeTvHostResolver {
     }
 
     async fn resolve_all(&self, host: &str) -> io::Result<Vec<IpAddr>> {
-        let timeout = Duration::from_secs(5);
-        let hook = ACTIVE_HOST_RESOLVER.read().clone();
-        if let Some(hook) = hook {
-            if let Ok(ips) = meow_common::HostResolver::resolve_all(hook.as_ref(), host).await {
-                let (non_fake, had_fake) = strip_fake_ips(ips);
+        let hook_timeout = Duration::from_millis(2500);
+        let fallback_timeout = Duration::from_secs(4);
+        if let Some(hook) = active_host_resolver() {
+            if let Ok(Ok(ips)) = tokio::time::timeout(
+                hook_timeout,
+                meow_common::HostResolver::resolve_all(hook.as_ref(), host),
+            )
+            .await
+            {
+                let (non_fake, had_fake) = strip_fake_ips(ips.clone());
                 if !non_fake.is_empty() {
                     return Ok(non_fake);
                 }
                 if had_fake {
-                    return resolve_bootstrap_ips(host, timeout).await;
+                    return Ok(resolve_bootstrap_ips(host, fallback_timeout)
+                        .await
+                        .unwrap_or(ips));
                 }
             }
         }
-        resolve_system_non_fake_ips(host, timeout).await
+        resolve_system_non_fake_ips(host, fallback_timeout, true).await
     }
 
     fn resolve_all_local(&self, host: &str) -> Option<Vec<IpAddr>> {
-        let hook = ACTIVE_HOST_RESOLVER.read().clone()?;
+        let hook = active_host_resolver()?;
         let ips = meow_common::HostResolver::resolve_all_local(hook.as_ref(), host)?;
         let (non_fake, _) = strip_fake_ips(ips);
         (!non_fake.is_empty()).then_some(non_fake)
     }
 
     async fn resolve_all_bootstrap(&self, host: &str) -> Option<Vec<IpAddr>> {
-        let hook = ACTIVE_HOST_RESOLVER.read().clone()?;
-        let ips = meow_common::HostResolver::resolve_all_bootstrap(hook.as_ref(), host).await?;
-        let (non_fake, _) = strip_fake_ips(ips);
-        (!non_fake.is_empty()).then_some(non_fake)
+        self.resolve_all_bootstrap_for(host, meow_common::IpVersion::Dual)
+            .await
     }
 
     async fn resolve_all_bootstrap_for(
@@ -1078,15 +1140,24 @@ impl meow_common::HostResolver for FreeTvHostResolver {
         host: &str,
         ip_version: meow_common::IpVersion,
     ) -> Option<Vec<IpAddr>> {
-        let hook = ACTIVE_HOST_RESOLVER.read().clone()?;
-        let ips = meow_common::HostResolver::resolve_all_bootstrap_for(
-            hook.as_ref(),
-            host,
-            ip_version,
-        )
-        .await?;
-        let (non_fake, _) = strip_fake_ips(ips);
-        (!non_fake.is_empty()).then_some(non_fake)
+        if let Some(hook) = active_host_resolver() {
+            if let Some(ips) = meow_common::HostResolver::resolve_all_bootstrap_for(
+                hook.as_ref(),
+                host,
+                ip_version,
+            )
+            .await
+            {
+                let (non_fake, _) = strip_fake_ips(ips);
+                if !non_fake.is_empty() {
+                    return Some(non_fake);
+                }
+            }
+        }
+        let ips = resolve_bootstrap_ips(host, Duration::from_secs(4))
+            .await
+            .ok()?;
+        filter_ips_for_version(ips, ip_version)
     }
 }
 
@@ -1421,19 +1492,16 @@ impl Engine {
             let ips = if self.dns {
                 match tokio::time::timeout(timeout, self.tunnel.resolver().resolve_ips(host)).await {
                     Ok(Ok(Some(ips))) => {
-                        let (non_fake, had_fake) = strip_fake_ips(ips);
-                        if !non_fake.is_empty() {
-                            Some(non_fake)
-                        } else if had_fake {
-                            resolve_bootstrap_ips(host, timeout).await.ok()
-                        } else {
-                            None
-                        }
+                        resolve_non_fake_or_fallback(ips, false, || {
+                            resolve_bootstrap_ips(host, timeout)
+                        })
+                        .await
+                        .ok()
                     }
                     _ => None,
                 }
             } else {
-                resolve_system_non_fake_ips(host, timeout).await.ok()
+                resolve_system_non_fake_ips(host, timeout, false).await.ok()
             };
             metadata.dst_ip = ips.and_then(|list| list.into_iter().next());
         }
@@ -1495,6 +1563,7 @@ impl Engine {
             is_ip_literal,
             strict,
             dns_resolver: self.dns.then(|| self.tunnel.resolver()),
+            host_hook: self.host_hook.clone(),
             candidates,
             addresses: dial_addresses,
             choices: self.choices.clone(),
@@ -1618,19 +1687,27 @@ impl Engine {
             return Ok(report);
         }
 
+        let host_hook = self.host_hook.clone();
         let stream = futures_util::stream::iter(tasks)
-            .map(|task| async move {
-                probe_single_node(
-                    task.name,
-                    task.proxy,
-                    task.url,
-                    task.expected,
-                    task.parsed,
-                    task.custom,
-                    timeout,
-                    strict,
-                )
-                .await
+            .map(move |task| {
+                let host_hook = host_hook.clone();
+                async move {
+                    SCOPED_HOST_RESOLVER
+                        .scope(
+                            host_hook,
+                            probe_single_node(
+                                task.name,
+                                task.proxy,
+                                task.url,
+                                task.expected,
+                                task.parsed,
+                                task.custom,
+                                timeout,
+                                strict,
+                            ),
+                        )
+                        .await
+                }
             })
             .buffer_unordered(NODE_TEST_CONCURRENCY);
         tokio::pin!(stream);
@@ -1769,7 +1846,12 @@ async fn probe_single_node(
     }
 }
 
-const DEFAULT_DNS_BOOTSTRAP: [&str; 4] = ["114.114.114.114", "223.5.5.5", "8.8.8.8", "1.0.0.1"];
+const DEFAULT_DNS_BOOTSTRAP: [&str; 4] = [
+    "https://223.5.5.5/dns-query?h3=false#dns.alidns.com",
+    "https://1.12.12.12/dns-query?h3=false#doh.pub",
+    "https://1.1.1.1/dns-query?h3=false#cloudflare-dns.com",
+    "https://8.8.8.8/dns-query?h3=false#dns.google",
+];
 
 fn collect_adapter_names(raw: &RawConfig) -> BTreeSet<String> {
     let mut adapters = [
@@ -2458,5 +2540,129 @@ rules:
         let (filtered_clean, had_fake_clean) = strip_fake_ips(clean.clone());
         assert!(!had_fake_clean);
         assert_eq!(filtered_clean, clean);
+    }
+
+    #[test]
+    fn bootstrap_resolver_uses_valid_doh_upstreams() {
+        let _resolver = &*BOOTSTRAP_RESOLVER;
+        assert_eq!(BOOTSTRAP_DOH_SERVERS.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn resolve_non_fake_or_fallback_handles_clean_bootstrap_and_last_resort_fake_ip() {
+        let real: IpAddr = "93.184.216.34".parse().unwrap();
+        let fake: IpAddr = "198.18.0.42".parse().unwrap();
+
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called_clone = called.clone();
+        let clean = resolve_non_fake_or_fallback(vec![real, fake], false, || async move {
+            called_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(vec!["1.1.1.1".parse().unwrap()])
+        })
+        .await
+        .unwrap();
+        assert_eq!(clean, vec![real]);
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+
+        let replacement: IpAddr = "104.20.23.15".parse().unwrap();
+        let bootstrapped = resolve_non_fake_or_fallback(vec![fake], false, || async move {
+            Ok(vec![replacement])
+        })
+        .await
+        .unwrap();
+        assert_eq!(bootstrapped, vec![replacement]);
+
+        let fallback = resolve_non_fake_or_fallback(vec![fake], true, || async move {
+            Err(io::Error::new(io::ErrorKind::TimedOut, "offline"))
+        })
+        .await
+        .unwrap();
+        assert_eq!(fallback, vec![fake]);
+
+        let err = resolve_non_fake_or_fallback(vec![fake], false, || async move {
+            Err(io::Error::new(io::ErrorKind::TimedOut, "offline"))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn filter_ips_for_version_handles_exact_prefer_and_v4_mapped() {
+        let v4: IpAddr = "1.1.1.1".parse().unwrap();
+        let v4_mapped: IpAddr = "::ffff:1.1.1.1".parse().unwrap();
+        let v6: IpAddr = "2606:4700:4700::1111".parse().unwrap();
+        let mixed = vec![v6, v4, v4_mapped];
+
+        assert_eq!(
+            filter_ips_for_version(mixed.clone(), meow_common::IpVersion::Dual),
+            Some(mixed.clone())
+        );
+        assert_eq!(
+            filter_ips_for_version(mixed.clone(), meow_common::IpVersion::Ipv4),
+            Some(vec![v4, v4_mapped])
+        );
+        assert_eq!(
+            filter_ips_for_version(mixed.clone(), meow_common::IpVersion::Ipv6),
+            Some(vec![v6])
+        );
+        assert_eq!(
+            filter_ips_for_version(mixed.clone(), meow_common::IpVersion::Ipv4Prefer),
+            Some(vec![v4, v4_mapped, v6])
+        );
+        assert_eq!(
+            filter_ips_for_version(mixed, meow_common::IpVersion::Ipv6Prefer),
+            Some(vec![v6, v4, v4_mapped])
+        );
+        assert_eq!(
+            filter_ips_for_version(vec![v6], meow_common::IpVersion::Ipv4),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_host_resolver_overrides_global_resolver() {
+        let global_hook = Arc::new(meow_dns::ResolverHostHook::new(Arc::new(
+            meow_dns::Resolver::from_clients(vec![], true),
+        )));
+        let scoped_hook = Arc::new(meow_dns::ResolverHostHook::new(Arc::new(
+            meow_dns::Resolver::from_clients(vec![], false),
+        )));
+        let previous = ACTIVE_HOST_RESOLVER.write().replace(global_hook.clone());
+        assert!(Arc::ptr_eq(
+            &active_host_resolver().unwrap(),
+            &global_hook
+        ));
+        SCOPED_HOST_RESOLVER
+            .scope(Some(scoped_hook.clone()), async {
+                assert!(Arc::ptr_eq(
+                    &active_host_resolver().unwrap(),
+                    &scoped_hook
+                ));
+            })
+            .await;
+        SCOPED_HOST_RESOLVER
+            .scope(None, async {
+                assert!(active_host_resolver().is_none());
+            })
+            .await;
+        *ACTIVE_HOST_RESOLVER.write() = previous;
+    }
+
+    #[test]
+    fn normalize_dns_populates_doh_default_bootstrap_with_h3_disabled() {
+        let raw = RawDns {
+            enable: Some(true),
+            respect_rules: Some(true),
+            prefer_h3: Some(true),
+            ..Default::default()
+        };
+        let normalized = normalize_dns(raw, &BTreeSet::new(), &BTreeSet::new());
+        let expected: Vec<String> = DEFAULT_DNS_BOOTSTRAP
+            .iter()
+            .map(|entry| (*entry).to_owned())
+            .collect();
+        assert_eq!(normalized.default_nameserver.as_ref(), Some(&expected));
+        assert_eq!(normalized.proxy_server_nameserver.as_ref(), Some(&expected));
     }
 }

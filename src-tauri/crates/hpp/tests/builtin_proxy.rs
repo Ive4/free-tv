@@ -1174,3 +1174,67 @@ export default hg => ({{
     origin_task.abort();
     proxy_task.abort();
 }
+
+#[tokio::test]
+async fn draft_proxy_and_node_tests_use_scoped_host_resolver() {
+    let _serial = PROXY_TEST_SERIAL.lock().await;
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let origin_task = tokio::spawn(async move {
+        let routes = axum::Router::new().fallback(|| async {
+            axum::http::StatusCode::NO_CONTENT
+        });
+        axum::serve(origin, routes).await.unwrap();
+    });
+
+    let (connected, mut evidence) = tokio::sync::mpsc::unbounded_channel();
+    let (proxy_port, proxy_task) = node(
+        origin_addr,
+        "draft-host-node",
+        connected,
+        Arc::new(AtomicU16::new(200)),
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let yaml = format!(
+        "mode: rule\ndns:\n  enable: true\nhosts:\n  'draft-proxy.test': 127.0.0.1\nproxies:\n  - {{ name: DraftHostNode, type: http, server: draft-proxy.test, port: {proxy_port} }}\nproxy-groups:\n  - {{ name: DraftGroup, type: select, proxies: [DraftHostNode] }}\nrules: [ 'MATCH,DraftGroup' ]\n"
+    );
+    let draft = dispatch(
+        &manager,
+        "proxy.prepare".into(),
+        json!({"input":{"kind":"yaml","name":"DraftHostResolver","yaml":yaml}}),
+    )
+    .await
+    .unwrap();
+    let draft_id = draft["draftId"].as_str().unwrap();
+    let target = format!("http://{origin_addr}/generate_204");
+
+    let node_report = dispatch(
+        &manager,
+        "proxy.nodes.test".into(),
+        json!({"draftId":draft_id,"group":"DraftGroup","target":target,"timeoutMs":3000}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(node_report["total"], 1, "{node_report}");
+    assert_eq!(node_report["available"], 1, "{node_report}");
+    assert_eq!(node_report["results"][0]["ok"], true, "{node_report}");
+    assert_eq!(evidence.try_recv(), Ok("draft-host-node"));
+
+    let probe = dispatch(
+        &manager,
+        "proxy.test".into(),
+        json!({"source":"builtin","policy":"proxy","draftId":draft_id,"target":target}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(probe["ok"], true, "{probe}");
+    assert_eq!(probe["route"], "builtin", "{probe}");
+    assert_eq!(evidence.try_recv(), Ok("draft-host-node"));
+
+    origin_task.abort();
+    proxy_task.abort();
+}
