@@ -9,6 +9,7 @@ import { IChevR, IClose, IFileText, ILink, IPlus, IRefresh } from "../icons";
 import { registerBackHandler } from "../back";
 import { pluginCommand, pluginError, type ProxyConfig, type ProxyDraft, type ProxyPolicy, type ProxySource } from "./client";
 import { useHost } from "./HostContext";
+import { ProxyNodeGroups, useProxyNodeTest } from "./ProxyNodeGroups";
 import { Setting } from "./Setting";
 
 type Probe = { ok: boolean; ms: number; error?: string; route?: ProxySource | "direct" };
@@ -130,6 +131,12 @@ export function ProxyDialog({ onClose, onSaved, forcedTheme }: {
     }
   }, [editor]);
 
+  const profile = draft?.profile ?? null;
+  const nodeTest = useProxyNodeTest({
+    profile: draft?.source === "builtin" ? profile : null,
+    draftId,
+  });
+
   const edit = (fields: Partial<ProxyConfig>) => {
     setDraft(current => current && { ...current, ...fields });
     setProbe(null);
@@ -137,6 +144,7 @@ export function ProxyDialog({ onClose, onSaved, forcedTheme }: {
   };
   const submit = (action: "test" | "save") => {
     if (!draft) return;
+    if (action === "save") nodeTest.stopTest();
     const config = {
       source: draft.source,
       policy: draft.policy,
@@ -157,7 +165,9 @@ export function ProxyDialog({ onClose, onSaved, forcedTheme }: {
       }
     });
   };
-  const prepare = (kind: "file" | "subscription" | "refresh", url?: string) => run(kind, async () => {
+  const prepare = (kind: "file" | "subscription" | "refresh", url?: string) => {
+    nodeTest.stopTest();
+    return run(kind, async () => {
     const result = kind === "file"
       ? await invoke<ProxyDraft | null>("pick_proxy_yaml")
       : await pluginCommand<ProxyDraft>("proxy.prepare", {
@@ -177,13 +187,13 @@ export function ProxyDialog({ onClose, onSaved, forcedTheme }: {
     setEditor(null);
     edit({ profile });
   });
+  };
   const modify = () => run("edit", async () => {
     const url = await pluginCommand<string>("proxy.subscription.get", { draftId });
     if (mounted.current) setEditor({ kind: "edit", url });
   });
 
   const disabled = !draft || busy !== null;
-  const profile = draft?.profile;
   const profileRequired = draft?.source === "builtin" && !profile && !removing;
   const status = busy ? progress[busy] : probe
     ? [probe.ok ? "连接正常" : probe.error || "连接失败", probe.route === "direct" ? "直连" : probe.route && labels[probe.route], `${probe.ms} ms`].filter(Boolean).join(" · ")
@@ -203,7 +213,11 @@ export function ProxyDialog({ onClose, onSaved, forcedTheme }: {
       {draft && <>
         <SegmentedControl className="hg-proxy-modes" label="代理来源" disabled={disabled} value={draft.source}
           options={proxySources.filter(source => source !== "builtin" || draft.builtinAvailable).map(source => ({ value: source, label: labels[source] }))}
-          onChange={source => { setEditor(null); edit({ source }); }}/>
+          onChange={source => {
+            if (source !== "builtin") nodeTest.stopTest();
+            setEditor(null);
+            edit({ source });
+          }}/>
         <label className="hg-proxy-line">
           <span>默认选路</span>
           <GlassNativeSelect aria-label="默认选路" value={draft.policy} disabled={disabled} onChange={event => {
@@ -258,6 +272,7 @@ export function ProxyDialog({ onClose, onSaved, forcedTheme }: {
               <div className="hg-proxy-actions">
                 <Button autoFocus onClick={dismissEditor}>取消</Button>
                 <Button className="hg-proxy-danger" onClick={() => {
+                  nodeTest.stopTest();
                   setEditor(null);
                   setChange({ kind: "remove" });
                   edit({ profile: null });
@@ -281,18 +296,24 @@ export function ProxyDialog({ onClose, onSaved, forcedTheme }: {
             </form>}
           </section>
 
-          {!!profile?.groups.length && <section className="hg-proxy-groups" aria-labelledby="proxy-groups-title">
-            <h3 id="proxy-groups-title">代理组</h3>
-            {profile.groups.map(group => <label className="hg-proxy-line" key={group.name}>
-              <span>{group.name}</span>
-              <GlassNativeSelect aria-label={`${group.name} 节点`} value={profile.nodes[group.name] ?? ""} disabled={disabled} onChange={event =>
-                edit({ profile: { ...profile, nodes: { ...profile.nodes, [group.name]: event.target.value } } })
-              }>
-                <option value="">自动换节点</option>
-                {group.nodes.map(node => <option key={node} value={node}>{node}</option>)}
-              </GlassNativeSelect>
-            </label>)}
-          </section>}
+          {!!profile?.groups.length && (
+            <ProxyNodeGroups
+              profile={profile}
+              disabled={disabled || editor !== null}
+              forcedTheme={forcedTheme}
+              results={nodeTest.results}
+              testing={nodeTest.testing}
+              testingNodes={nodeTest.testingNodes}
+              progress={nodeTest.progress}
+              error={nodeTest.error}
+              onSelectNode={(groupName, nodeName) => edit({
+                profile: { ...profile, nodes: { ...profile.nodes, [groupName]: nodeName } },
+              })}
+              onTestAll={() => void nodeTest.testNodes()}
+              onTestGroup={groupName => void nodeTest.testNodes({ group: groupName })}
+              onStopTest={nodeTest.stopTest}
+            />
+          )}
         </>}
 
         <div className="hg-proxy-test-address">

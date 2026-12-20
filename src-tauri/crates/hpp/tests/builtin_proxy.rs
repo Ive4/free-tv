@@ -564,3 +564,324 @@ async fn auto_group_tls_failover_retries_all_three_candidates_without_panicking(
     n2.abort();
     n3.abort();
 }
+
+async fn probe_node(
+    origin: std::net::SocketAddr,
+    delay: std::time::Duration,
+    hang: bool,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        while let Ok((incoming, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buffered = BufReader::new(incoming);
+                let mut line = String::new();
+                if buffered.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                loop {
+                    let mut header = String::new();
+                    if buffered.read_line(&mut header).await.unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                }
+                if hang {
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    return;
+                }
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                let mut incoming = buffered.into_inner();
+                let Ok(mut upstream) = TcpStream::connect(origin).await else {
+                    let _ = incoming
+                        .write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                        .await;
+                    return;
+                };
+                if incoming
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = tokio::io::copy_bidirectional(&mut incoming, &mut upstream).await;
+            });
+        }
+    });
+    (port, task)
+}
+
+#[tokio::test]
+async fn node_test_reports_available_failed_and_cancelled_nodes() {
+    let _serial = PROXY_TEST_SERIAL.lock().await;
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let origin_task = tokio::spawn(async move {
+        let routes = axum::Router::new()
+            .route("/204", axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }))
+            .route(
+                "/redirect",
+                axum::routing::get(|| async {
+                    (
+                        axum::http::StatusCode::FOUND,
+                        [(axum::http::header::LOCATION, "/204")],
+                    )
+                }),
+            )
+            .route(
+                "/fail",
+                axum::routing::get(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+            )
+            .fallback(|| async { "origin" });
+        axum::serve(origin, routes).await.unwrap();
+    });
+
+    let (fast_port, fast_task) = probe_node(origin_addr, std::time::Duration::ZERO, false).await;
+    let (slow_port, slow_task) =
+        probe_node(origin_addr, std::time::Duration::from_millis(80), false).await;
+    let (hang_port, hang_task) = probe_node(origin_addr, std::time::Duration::ZERO, true).await;
+    let broken_port = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let yaml = format!(
+        "mode: rule\nproxies:\n  - {{ name: Fast, type: http, server: 127.0.0.1, port: {fast_port} }}\n  - {{ name: Slow, type: http, server: 127.0.0.1, port: {slow_port} }}\n  - {{ name: Broken, type: http, server: 127.0.0.1, port: {broken_port} }}\n  - {{ name: Hang, type: http, server: 127.0.0.1, port: {hang_port} }}\nproxy-groups:\n  - {{ name: Main, type: select, proxies: [Fast, Slow, Broken, Hang, DIRECT, REJECT] }}\n  - {{ name: Auto, type: url-test, url: http://{origin_addr}/204, proxies: [Fast, Slow, Broken] }}\nrules: [ 'MATCH,Main' ]\n"
+    );
+    let draft = dispatch(
+        &manager,
+        "proxy.prepare".into(),
+        json!({"input":{"kind":"yaml","name":"NodeTest","yaml":yaml}}),
+    )
+    .await
+    .unwrap();
+    let draft_id = draft["draftId"].as_str().unwrap().to_owned();
+
+    let by_name = |report: &serde_json::Value, name: &str| {
+        report["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == name)
+            .unwrap()
+            .clone()
+    };
+
+    // Unsaved draft test across all groups (deduplicated) with explicit target.
+    let all = dispatch(
+        &manager,
+        "proxy.nodes.test".into(),
+        json!({
+            "draftId": draft_id,
+            "target": format!("http://{origin_addr}/204"),
+            "timeoutMs": 1000,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(all["total"], 6);
+    assert_eq!(all["tested"], 6);
+    assert_eq!(all["available"], 3);
+    assert_eq!(all["cancelled"], false);
+    for ok_name in ["Fast", "Slow", "DIRECT"] {
+        let entry = by_name(&all, ok_name);
+        assert_eq!(entry["ok"], true, "{ok_name}: {entry}");
+        assert!(entry["ms"].as_u64().unwrap() >= 1);
+    }
+    let broken = by_name(&all, "Broken");
+    assert_eq!(broken["ok"], false);
+    let broken_err = broken["error"].as_str().unwrap();
+    assert!(!broken_err.contains("127.0.0.1"), "leaked host: {broken_err}");
+    assert!(
+        !broken_err.contains(&broken_port.to_string()),
+        "leaked port: {broken_err}"
+    );
+    assert_eq!(by_name(&all, "Hang")["error"], "超时");
+    assert_eq!(by_name(&all, "REJECT")["error"], "拒绝连接");
+
+    // Single group test without explicit target uses the group's configured URL.
+    let auto_group = dispatch(
+        &manager,
+        "proxy.nodes.test".into(),
+        json!({
+            "draftId": draft_id,
+            "group": "Auto",
+            "timeoutMs": 1000,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(auto_group["total"], 3);
+    assert_eq!(auto_group["tested"], 3);
+    assert_eq!(auto_group["available"], 2);
+    assert_eq!(by_name(&auto_group, "Fast")["ok"], true);
+    assert_eq!(by_name(&auto_group, "Slow")["ok"], true);
+    assert_eq!(by_name(&auto_group, "Broken")["ok"], false);
+
+    // Subset filter tests only the requested node.
+    let subset = dispatch(
+        &manager,
+        "proxy.nodes.test".into(),
+        json!({
+            "draftId": draft_id,
+            "nodes": ["Fast"],
+            "target": format!("http://{origin_addr}/204"),
+            "timeoutMs": 1000,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(subset["total"], 1);
+    assert_eq!(subset["tested"], 1);
+    assert_eq!(subset["available"], 1);
+    assert_eq!(subset["results"][0]["name"], "Fast");
+
+    // Explicit redirect target passes (200-399); 503 reports HTTP 503.
+    let redirect = dispatch(
+        &manager,
+        "proxy.nodes.test".into(),
+        json!({
+            "draftId": draft_id,
+            "nodes": ["Fast"],
+            "target": format!("http://{origin_addr}/redirect"),
+            "timeoutMs": 1000,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(redirect["results"][0]["ok"], true);
+    let fail = dispatch(
+        &manager,
+        "proxy.nodes.test".into(),
+        json!({
+            "draftId": draft_id,
+            "nodes": ["Fast"],
+            "target": format!("http://{origin_addr}/fail"),
+            "timeoutMs": 1000,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fail["results"][0]["ok"], false);
+    assert_eq!(fail["results"][0]["error"], "HTTP 503");
+
+    // Save profile and verify a failed node test does not corrupt live routing.
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({
+            "source": "builtin",
+            "policy": "proxy",
+            "draftId": draft_id,
+            "nodes": { "Main": "Fast" },
+        }),
+    )
+    .await
+    .unwrap();
+    let failed_saved = dispatch(
+        &manager,
+        "proxy.nodes.test".into(),
+        json!({
+            "nodes": ["Fast"],
+            "target": format!("http://{origin_addr}/fail"),
+            "timeoutMs": 1000,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(failed_saved["results"][0]["ok"], false);
+    let live = dispatch(
+        &manager,
+        "proxy.test".into(),
+        json!({
+            "source": "builtin",
+            "policy": "proxy",
+            "target": format!("http://{origin_addr}/204"),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(live["ok"], true, "failed node probe must not kill live select node: {live}");
+
+    // Cancellation stops in-flight test and clears progress state.
+    let cancel_manager = manager.clone();
+    let cancel_target = format!("http://{origin_addr}/204");
+    let cancel_task = tokio::spawn(async move {
+        dispatch(
+            &cancel_manager,
+            "proxy.nodes.test".into(),
+            json!({
+                "group": "Main",
+                "nodes": ["Hang"],
+                "target": cancel_target,
+                "timeoutMs": 5000,
+                "requestId": "cancel-node-test",
+            }),
+        )
+        .await
+    });
+    let mut saw_progress = false;
+    for _ in 0..40 {
+        let progress = dispatch(
+            &manager,
+            "proxy.nodes.progress".into(),
+            json!({"requestId": "cancel-node-test"}),
+        )
+        .await
+        .unwrap();
+        if !progress.is_null() {
+            saw_progress = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(saw_progress, "expected active node test progress snapshot");
+    dispatch(
+        &manager,
+        "cancel".into(),
+        json!({"requestId": "cancel-node-test"}),
+    )
+    .await
+    .unwrap();
+    let cancelled = tokio::time::timeout(std::time::Duration::from_secs(2), cancel_task)
+        .await
+        .expect("cancelled node test must return promptly")
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled["cancelled"], true);
+    let cleared = dispatch(
+        &manager,
+        "proxy.nodes.progress".into(),
+        json!({"requestId": "cancel-node-test"}),
+    )
+    .await
+    .unwrap();
+    assert!(cleared.is_null(), "progress entry must be cleared on exit");
+
+    // Strict security rejects private IP targets.
+    let strict_manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(true)).unwrap());
+    assert!(
+        dispatch(
+            &strict_manager,
+            "proxy.nodes.test".into(),
+            json!({
+                "target": "http://127.0.0.1:80/test",
+                "timeoutMs": 1000,
+            }),
+        )
+        .await
+        .is_err(),
+        "strict mode must reject private IP target"
+    );
+
+    origin_task.abort();
+    fast_task.abort();
+    slow_task.abort();
+    hang_task.abort();
+}

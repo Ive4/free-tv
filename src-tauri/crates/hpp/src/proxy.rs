@@ -72,15 +72,20 @@ impl Eq for Builtin {}
 
 impl Builtin {
     #[cfg(feature = "builtin-proxy")]
-    async fn engine(&self) -> Result<&embedded::Engine, String> {
+    async fn engine_for_probe(&self, start_background: bool) -> Result<&embedded::Engine, String> {
         let engine = self
             .engine
             .get_or_try_init(|| futures_util::FutureExt::boxed(embedded::Engine::build(self)))
             .await?;
-        if self.persistent.load(std::sync::atomic::Ordering::Acquire) {
+        if start_background && self.persistent.load(std::sync::atomic::Ordering::Acquire) {
             engine.start_background_tasks();
         }
         Ok(engine)
+    }
+
+    #[cfg(feature = "builtin-proxy")]
+    async fn engine(&self) -> Result<&embedded::Engine, String> {
+        self.engine_for_probe(true).await
     }
 
     fn live_groups(&self) -> Vec<Value> {
@@ -625,6 +630,118 @@ pub(crate) async fn probe_options(network: &crate::network::Network, input: &Val
         Ok(Err(error)) => json!({"ok":false,"ms":ms,"error":error.message}),
         Err(_) => json!({"ok":false,"ms":ms,"error":"连接测试超时（12 秒）"}),
     })
+}
+
+#[cfg(feature = "builtin-proxy")]
+static NODE_TEST_PROGRESS: Lazy<Mutex<std::collections::HashMap<String, Value>>> =
+    Lazy::new(|| Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(feature = "builtin-proxy")]
+struct NodeTestProgressGuard(String);
+
+#[cfg(feature = "builtin-proxy")]
+impl Drop for NodeTestProgressGuard {
+    fn drop(&mut self) {
+        NODE_TEST_PROGRESS.lock().unwrap().remove(&self.0);
+    }
+}
+
+pub(crate) fn node_test_progress(request_id: &str) -> Option<Value> {
+    #[cfg(feature = "builtin-proxy")]
+    {
+        NODE_TEST_PROGRESS.lock().unwrap().get(request_id).cloned()
+    }
+    #[cfg(not(feature = "builtin-proxy"))]
+    {
+        let _ = request_id;
+        None
+    }
+}
+
+pub(crate) async fn test_nodes(
+    input: &Value,
+    strict: bool,
+    request_id: Option<&str>,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<Value, String> {
+    #[cfg(feature = "builtin-proxy")]
+    {
+        let draft_id = match input.get("draftId").and_then(|v| (!v.is_null()).then_some(v)) {
+            Some(value) => Some(value.as_str().ok_or("draftId 无效")?),
+            None => None,
+        };
+        let group = match input.get("group").and_then(|v| (!v.is_null()).then_some(v)) {
+            Some(value) => {
+                let raw = value.as_str().ok_or("代理组名称无效")?.trim();
+                (!raw.is_empty()).then_some(raw)
+            }
+            None => None,
+        };
+        let node_filter = match input.get("nodes").and_then(|v| (!v.is_null()).then_some(v)) {
+            Some(value) => {
+                let list = value.as_array().ok_or("节点列表格式无效")?;
+                let mut set = std::collections::HashSet::with_capacity(list.len());
+                for item in list {
+                    let name = item.as_str().ok_or("节点名称无效")?;
+                    if !name.is_empty() {
+                        set.insert(name.to_owned());
+                    }
+                }
+                Some(set)
+            }
+            None => None,
+        };
+        let target = match input.get("target").and_then(|v| (!v.is_null()).then_some(v)) {
+            Some(value) => Some(value.as_str().ok_or("测试地址无效")?),
+            None => None,
+        };
+        let timeout_ms = match input.get("timeoutMs").and_then(|v| (!v.is_null()).then_some(v)) {
+            Some(value) => value
+                .as_u64()
+                .filter(|ms| (1000..=15000).contains(ms))
+                .ok_or("测试超时必须为 1000 至 15000 毫秒")?,
+            None => meow_common::health_check::DEFAULT_DELAY_TEST_TIMEOUT_MS,
+        };
+
+        let (profile, start_background) = {
+            let state = STATE.read().unwrap();
+            let profile = state
+                .profile(draft_id)?
+                .cloned()
+                .ok_or("请先导入内置代理配置")?;
+            let start_background = draft_id.is_none() && state.config.source == Source::Builtin;
+            (profile, start_background)
+        };
+
+        let engine = profile.engine_for_probe(start_background).await?;
+        let _guard = request_id.map(|id| NodeTestProgressGuard(id.to_owned()));
+        let on_progress = request_id.map(|id| {
+            let id = id.to_owned();
+            Arc::new(move |report: &embedded::NodeTestReport| {
+                if let Ok(value) = serde_json::to_value(report) {
+                    NODE_TEST_PROGRESS.lock().unwrap().insert(id.clone(), value);
+                }
+            }) as Arc<dyn Fn(&embedded::NodeTestReport) + Send + Sync>
+        });
+
+        let report = engine
+            .test_nodes(
+                group,
+                node_filter.as_ref(),
+                target,
+                std::time::Duration::from_millis(timeout_ms),
+                strict,
+                cancel,
+                on_progress,
+            )
+            .await?;
+        Ok(serde_json::to_value(report).expect("node test report serializable"))
+    }
+    #[cfg(not(feature = "builtin-proxy"))]
+    {
+        let _ = (input, strict, request_id, cancel);
+        Err("当前平台未启用内置代理".into())
+    }
 }
 
 async fn probe_route(route: Route, target: &str) -> Result<Value, String> {

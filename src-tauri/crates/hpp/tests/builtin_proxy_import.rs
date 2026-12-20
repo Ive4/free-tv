@@ -122,6 +122,8 @@ async fn imports_mihomo_yaml_with_encrypted_dns_and_expanded_protocols() {
     let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
     let yaml = r#"
 mode: rule
+allow-inbound-loopback: true
+disallow-inbound-private: true
 global-client-fingerprint: chrome
 dns:
   enable: true
@@ -146,12 +148,13 @@ proxies:
   - { name: SsrNode, type: ssr, server: 192.0.2.3, port: 8388, cipher: aes-128-cfb, password: fixture-password, protocol: origin, obfs: plain }
   - { name: HysteriaNode, type: hysteria, server: 192.0.2.4, port: 443, auth-str: fixture-password, up: "10 mbps", down: "10 mbps", alpn: ["h3"] }
   - { name: SnellNode, type: snell, server: 192.0.2.5, port: 443, psk: fixture-psk, version: 4 }
-  - { name: WireGuardNode, type: wireguard, server: 192.0.2.6, port: 51820, ip: 10.0.0.2, private-key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", public-key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=" }
+  - { name: WireGuardNode, type: wireguard, server: 192.0.2.6, port: 51820, ip: 10.0.0.2, dns: [1.1.1.1], private-key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", public-key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=" }
   - { name: SsObfsNode, type: ss, server: 192.0.2.7, port: 8388, cipher: aes-128-gcm, password: fixture-password, plugin: obfs, plugin-opts: { mode: http, host: example.test } }
   - { name: VlessRealityNode, type: vless, server: 192.0.2.8, port: 443, uuid: "11111111-1111-1111-1111-111111111111", tls: true, network: tcp, flow: xtls-rprx-vision, servername: example.test, reality-opts: { public-key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", short-id: "1a2b" } }
   - { name: SshNode, type: ssh, server: 192.0.2.9, port: 22, username: fixture, password: fixture-password }
 proxy-groups:
   - { name: Proxy, type: select, proxies: [AnyTlsNode, TuicNode, SsrNode, HysteriaNode, SnellNode, WireGuardNode, SsObfsNode, VlessRealityNode, SshNode] }
+  - { name: FallbackChain, type: fallback, url: "https://www.gstatic.com/generate_204", chain-url: "https://www.gstatic.com/generate_204", proxies: [AnyTlsNode, SsObfsNode] }
 rules:
   - 'MATCH,Proxy'
 "#;
@@ -163,8 +166,9 @@ rules:
     .await
     .unwrap();
     let groups = prepared["profile"]["groups"].as_array().unwrap();
-    assert_eq!(groups.len(), 1);
+    assert_eq!(groups.len(), 2);
     assert_eq!(groups[0]["name"], "Proxy");
+    assert_eq!(groups[1]["name"], "FallbackChain");
     assert_eq!(
         groups[0]["nodes"],
         json!([

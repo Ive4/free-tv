@@ -983,7 +983,7 @@ export default () => ({
   await page.getByRole("button", { name: "返回", exact: true }).click();
   assert((await dispatch({ action:"remove", params:{id:"fixture.selection-resolver"} })).ok);
   await page.evaluate(() => window.dispatchEvent(new Event("hpp.changed")));
-  await page.getByRole("textbox", { name: "搜索所有插件" }).fill("fail"); await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click(); await page.getByRole("alert").filter({ hasText: "虚构源暂时不可用" }).waitFor();
+  await page.getByRole("textbox", { name: "搜索所有插件" }).fill("fail"); await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click(); await page.getByText("搜索失败", { exact: true }).waitFor(); assert.equal(await page.getByRole("alert").count(), 0);
   await openPluginCenter(page);
   const sourceSwitch = checked => page.getByRole("switch", { name: /^启用 /, checked });
   await sourceSwitch(true).click();
@@ -1070,8 +1070,9 @@ export default () => ({
   await page.getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByRole("textbox", { name: "搜索所有插件" }).fill("fail");
   await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click();
-  await page.getByRole("alert").filter({hasText:"虚构源暂时不可用"}).waitFor();
   await page.locator(".legacy-search-poster").filter({hasText:"合成影像"}).waitFor();
+  await page.getByText("已搜索 2/2 个来源", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("alert").count(), 0);
   await dispatch({action:"remove",params:{id:"fixture.echo"}});
   report.passed.push("Two-source aggregate search merges matching titles, requires explicit provider choice and keeps successful results when another provider fails");
   await openPluginCenter(page);

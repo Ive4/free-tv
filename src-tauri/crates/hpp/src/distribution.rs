@@ -894,6 +894,24 @@ impl PluginManager {
         let network = Self::new_distribution_network(&self.root, self.strict, self.cooldown.clone())?;
         crate::proxy::probe_options(&network, input, target).await.map_err(PluginError::invalid)
     }
+    pub(crate) async fn test_proxy_nodes(&self, input: &Value) -> Result<Value> {
+        let strict = self.strict.unwrap_or_else(crate::network_policy::strict_security);
+        let request_id = match input.get("requestId").and_then(|v| (!v.is_null()).then_some(v)) {
+            Some(value) => Some(value.as_str().ok_or_else(|| PluginError::invalid("requestId 无效"))?),
+            None => None,
+        };
+        let op = match request_id {
+            Some(id) => Some(self.distribution.begin(id)?),
+            None => None,
+        };
+        let cancel = op
+            .as_ref()
+            .map(|operation| operation.cancel.clone())
+            .unwrap_or_default();
+        crate::proxy::test_nodes(input, strict, request_id, cancel)
+            .await
+            .map_err(PluginError::invalid)
+    }
     async fn cached_document(
         &self,
         network: &Network,

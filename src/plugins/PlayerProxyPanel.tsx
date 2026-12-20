@@ -20,6 +20,7 @@ import {
   PROXY_SOURCES,
   ProxyDialog,
 } from "./ProxySettings";
+import { ProxyNodeGroups, useProxyNodeTest } from "./ProxyNodeGroups";
 
 function followAppLabel(plugin: InstalledPlugin, config: ProxyConfig | null) {
   if (config) return `跟随应用（${PROXY_POLICY_LABELS[config.policy]}）`;
@@ -229,6 +230,13 @@ export function PlayerProxyPanel({
   }, [config]);
 
   const activeSource = sourceDraft ?? config?.source ?? "system";
+  const nodeTest = useProxyNodeTest({
+    profile: activeSource === "builtin" ? (config?.profile ?? null) : null,
+  });
+  const openAdvanced = () => {
+    nodeTest.stopTest();
+    setAdvancedOpen(true);
+  };
 
   return (
     <div className="hg-player-proxy">
@@ -268,11 +276,12 @@ export function PlayerProxyPanel({
               disabled={busy}
               onChange={event => {
                 const nextSource = event.target.value as ProxySource;
+                if (nextSource !== "builtin") nodeTest.stopTest();
                 setSourceDraft(nextSource);
                 setError("");
                 setNotice("");
                 if (nextSource === "builtin" && !config.profile) {
-                  setAdvancedOpen(true);
+                  openAdvanced();
                   return;
                 }
                 if (nextSource === "custom" && !customUrl.trim()) {
@@ -369,44 +378,35 @@ export function PlayerProxyPanel({
                 <>
                   <div className="hg-player-proxy-profile">
                     <span>{config.profile.name}</span>
-                    <Button size="sm" disabled={busy} onClick={() => setAdvancedOpen(true)}>
+                    <Button size="sm" disabled={busy} onClick={openAdvanced}>
                       管理配置
                     </Button>
                   </div>
-                  {config.profile.groups.map(group => (
-                    <label className="hg-player-proxy-field" key={group.name}>
-                      <span>{group.name}</span>
-                      <GlassNativeSelect
-                        forcedTheme="dark"
-                        aria-label={`${group.name} 节点`}
-                        value={config.profile!.nodes[group.name] ?? ""}
-                        disabled={busy}
-                        onChange={event => {
-                          const nextNode = event.target.value;
-                          const nextNodes = {
-                            ...config.profile!.nodes,
-                            [group.name]: nextNode,
-                          };
-                          saveAppConfig(
-                            {
-                              source: "builtin",
-                              policy: config.policy,
-                              nodes: nextNodes,
-                            },
-                            `已切换 ${group.name} 节点`,
-                          );
-                        }}
-                      >
-                        <option value="">自动换节点</option>
-                        {group.nodes.map(node => (
-                          <option key={node} value={node}>{node}</option>
-                        ))}
-                      </GlassNativeSelect>
-                    </label>
-                  ))}
+                  <ProxyNodeGroups
+                    compact
+                    forcedTheme="dark"
+                    profile={config.profile}
+                    disabled={busy}
+                    results={nodeTest.results}
+                    testing={nodeTest.testing}
+                    testingNodes={nodeTest.testingNodes}
+                    progress={nodeTest.progress}
+                    error={nodeTest.error}
+                    onSelectNode={(groupName, nextNode) => saveAppConfig(
+                      {
+                        source: "builtin",
+                        policy: config.policy,
+                        nodes: { ...config.profile!.nodes, [groupName]: nextNode },
+                      },
+                      nextNode ? `已切换 ${groupName} 节点` : `${groupName} 已设为自动换节点`,
+                    )}
+                    onTestAll={() => void nodeTest.testNodes()}
+                    onTestGroup={groupName => void nodeTest.testNodes({ group: groupName })}
+                    onStopTest={nodeTest.stopTest}
+                  />
                 </>
               ) : (
-                <Button size="sm" variant="primary" disabled={busy} onClick={() => setAdvancedOpen(true)}>
+                <Button size="sm" variant="primary" disabled={busy} onClick={openAdvanced}>
                   导入内置代理配置
                 </Button>
               )}
@@ -419,7 +419,7 @@ export function PlayerProxyPanel({
       {!error && notice && <p className="hg-player-proxy-notice" role="status">{notice}</p>}
 
       <div className="hg-player-proxy-actions">
-        <Button size="sm" disabled={busy} onClick={() => setAdvancedOpen(true)}>
+        <Button size="sm" disabled={busy} onClick={openAdvanced}>
           完整代理设置
         </Button>
         {onRetry && (

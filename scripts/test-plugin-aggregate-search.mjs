@@ -80,14 +80,14 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
   };
 
   const more = page.getByRole("button", { name: "加载更多 · 聚合片源 01", exact: true });
-  const repeatedCursor = page.getByRole("alert").filter({ hasText: "重复分页游标" });
   await submit("单源综合分页");
   await progress(1, 1).waitFor();
   await scrollToMore();
   assert.deepEqual(queryCalls("单源综合分页").map(call => call.cursor), [undefined], "All mode remains manual with only one eligible source");
   await more.click();
   await result("单源综合分页 · 下一页").waitFor();
-  await repeatedCursor.waitFor();
+  await more.waitFor({ state: "detached" });
+  assert.equal(await page.getByRole("alert").count(), 0);
 
   await submit("空字符串游标");
   await progress(1, 1).waitFor();
@@ -95,7 +95,8 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
   assert.deepEqual(queryCalls("空字符串游标").map(call => call.cursor), [undefined]);
   await more.click();
   await result("空字符串游标 · 下一页").waitFor();
-  await repeatedCursor.waitFor();
+  await more.waitFor({ state: "detached" });
+  assert.equal(await page.getByRole("alert").count(), 0);
   assert.deepEqual(queryCalls("空字符串游标").map(call => call.cursor), [undefined, ""]);
   assert.equal(await more.count(), 0);
 
@@ -108,7 +109,8 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
   await waitUntil(() => queryCalls("all 片源分页").some(call => call.id === "all" && call.cursor === "opaque:next"),
     "A plugin with ID all still paginates automatically in single-source mode");
   await result("all 片源分页 · 下一页").waitFor();
-  await repeatedCursor.waitFor();
+  await more.waitFor({ state: "detached" });
+  assert.equal(await page.getByRole("alert").count(), 0);
   report.passed.push("A literal all plugin ID maintains single-source automatic pagination");
 
   await rail.getByRole("button", { name: "分类", exact: true }).click();
@@ -116,7 +118,7 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
   await categoryCard("空游标分类 · 0").waitFor();
   await scrollToMore();
   await categoryCard("空游标分类 · 下一页").waitFor();
-  await repeatedCursor.waitFor();
+  await page.getByRole("alert").filter({ hasText: "重复分页游标" }).waitFor();
   report.passed.push("All mode with only one source still needs a click, and search plus category pagination pass an empty cursor unchanged and stop on repeats");
 
   assert((await dispatch({ action: "remove", params: { id: "all" } })).ok);
@@ -158,7 +160,8 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
   const nextPageCursorAfterClick = queryCalls("混合查询").find(call => call.cursor !== undefined)?.cursor;
   assert.equal(nextPageCursorAfterClick, "opaque:next");
   assert.equal(await result("混合查询 · 01").count(), 1);
-  await page.getByRole("alert").filter({ hasText: "重复分页游标" }).waitFor();
+  await more.waitFor({ state: "detached" });
+  assert.equal(await page.getByRole("alert").count(), 0);
   assert.equal(await progress(60).count(), 1);
   report.passed.push("Three in-flight aggregate searches, all sixty first pages, fast result detail and return with a slow source pending, duplicate submit coalescing, manual opaque-cursor pagination and deduplication");
 

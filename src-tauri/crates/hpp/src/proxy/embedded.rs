@@ -1074,6 +1074,7 @@ impl Engine {
             vec![HealthCheckSpec {
                 group_name: LINK_GROUP.into(),
                 url: "https://www.gstatic.com/generate_204".into(),
+                chain_url: None,
                 interval_secs: 180,
                 timeout_ms: meow_common::health_check::DEFAULT_DELAY_TEST_TIMEOUT_MS,
                 lazy: true,
@@ -1278,6 +1279,263 @@ impl Engine {
             .await?;
         Ok((ingress.configure(builder, dial.clone())?, dial))
     }
+
+    pub(super) async fn test_nodes(
+        &self,
+        group: Option<&str>,
+        node_filter: Option<&HashSet<String>>,
+        target: Option<&str>,
+        timeout: Duration,
+        strict: bool,
+        cancel: CancellationToken,
+        on_progress: Option<Arc<dyn Fn(&NodeTestReport) + Send + Sync>>,
+    ) -> Result<NodeTestReport, String> {
+        let _route_guard = self.tunnel.route_snapshot();
+        let custom_target = match target.map(str::trim).filter(|raw| !raw.is_empty()) {
+            Some(raw) => {
+                let parsed = crate::network_policy::parse_target_with_mode(raw, strict)?;
+                let expected = (!parsed.path().ends_with("/generate_204"))
+                    .then(|| "200-399".to_owned());
+                Some((parsed, expected))
+            }
+            None => None,
+        };
+
+        struct ProbeTask {
+            name: String,
+            proxy: Arc<dyn Proxy>,
+            url: String,
+            expected: Option<String>,
+            parsed: Option<Url>,
+            custom: bool,
+            has_group_url: bool,
+        }
+
+        let default_url = meow_common::health_check::DEFAULT_HEALTH_CHECK_URL;
+        let groups: Vec<&(String, Arc<dyn Proxy>)> = if let Some(group_name) = group {
+            let found = self
+                .selectable_groups
+                .iter()
+                .find(|(name, _)| name == group_name)
+                .ok_or("找不到指定的代理组")?;
+            vec![found]
+        } else {
+            self.selectable_groups.iter().collect()
+        };
+
+        let mut tasks: Vec<ProbeTask> = Vec::new();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for (_, group_proxy) in groups {
+            let (group_url, group_expected, has_group_url) = if let Some((parsed, expected)) = &custom_target {
+                (parsed.as_str().to_owned(), expected.clone(), true)
+            } else if let Some(url) = group_proxy
+                .test_url()
+                .filter(|u| crate::network_policy::parse_target_with_mode(u, strict).is_ok())
+            {
+                let expected = group_proxy
+                    .expected_status()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                (url.to_owned(), expected, true)
+            } else {
+                (default_url.to_owned(), None, false)
+            };
+            let Some(members) = group_proxy.member_proxies() else {
+                continue;
+            };
+            for proxy in members {
+                let name = proxy.name().to_owned();
+                if let Some(&idx) = seen.get(&name) {
+                    if custom_target.is_none() && !tasks[idx].has_group_url && has_group_url {
+                        tasks[idx].url = group_url.clone();
+                        tasks[idx].expected = group_expected.clone();
+                        tasks[idx].has_group_url = true;
+                    }
+                    continue;
+                }
+                seen.insert(name.clone(), tasks.len());
+                tasks.push(ProbeTask {
+                    name,
+                    proxy,
+                    url: group_url.clone(),
+                    expected: group_expected.clone(),
+                    parsed: custom_target.as_ref().map(|(parsed, _)| parsed.clone()),
+                    custom: custom_target.is_some(),
+                    has_group_url,
+                });
+            }
+        }
+
+        if let Some(filter) = node_filter.filter(|set| !set.is_empty()) {
+            tasks.retain(|task| filter.contains(&task.name));
+            if tasks.is_empty() {
+                return Err("找不到指定的代理节点".into());
+            }
+        }
+
+        let mut report = NodeTestReport {
+            total: tasks.len(),
+            tested: 0,
+            available: 0,
+            cancelled: false,
+            results: Vec::with_capacity(tasks.len()),
+        };
+        if let Some(cb) = &on_progress {
+            cb(&report);
+        }
+        if tasks.is_empty() {
+            return Ok(report);
+        }
+
+        let stream = futures_util::stream::iter(tasks)
+            .map(|task| async move {
+                probe_single_node(
+                    task.name,
+                    task.proxy,
+                    task.url,
+                    task.expected,
+                    task.parsed,
+                    task.custom,
+                    timeout,
+                    strict,
+                )
+                .await
+            })
+            .buffer_unordered(NODE_TEST_CONCURRENCY);
+        tokio::pin!(stream);
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    report.cancelled = true;
+                    break;
+                }
+                next = stream.next() => {
+                    let Some(result) = next else {
+                        break;
+                    };
+                    report.tested += 1;
+                    if result.ok {
+                        report.available += 1;
+                    }
+                    report.results.push(result);
+                    if let Some(cb) = &on_progress {
+                        cb(&report);
+                    }
+                }
+            }
+        }
+        if report.cancelled {
+            if let Some(cb) = &on_progress {
+                cb(&report);
+            }
+        }
+        Ok(report)
+    }
+}
+
+const NODE_TEST_CONCURRENCY: usize = 12;
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub(super) struct NodeTestResult {
+    pub(super) name: String,
+    pub(super) ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) ms: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) error: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub(super) struct NodeTestReport {
+    pub(super) total: usize,
+    pub(super) tested: usize,
+    pub(super) available: usize,
+    pub(super) cancelled: bool,
+    pub(super) results: Vec<NodeTestResult>,
+}
+
+fn describe_url_test_error(error: &meow_proxy::health::UrlTestError) -> String {
+    match error {
+        meow_proxy::health::UrlTestError::Timeout => "超时".into(),
+        meow_proxy::health::UrlTestError::Transport(message) => {
+            if let Some((_, rest)) = message.split_once("unexpected status ") {
+                let code: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                if !code.is_empty() {
+                    return format!("HTTP {code}");
+                }
+            }
+            if message.starts_with("tls") {
+                "TLS 失败".into()
+            } else if message.starts_with("dial:") {
+                "连接失败".into()
+            } else {
+                "不可用".into()
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn probe_single_node(
+    name: String,
+    proxy: Arc<dyn Proxy>,
+    url: String,
+    expected: Option<String>,
+    parsed: Option<Url>,
+    custom_target: bool,
+    timeout: Duration,
+    strict: bool,
+) -> NodeTestResult {
+    match proxy.adapter_type() {
+        AdapterType::Reject | AdapterType::RejectDrop => {
+            return NodeTestResult {
+                name,
+                ok: false,
+                ms: None,
+                error: Some("拒绝连接".into()),
+            };
+        }
+        AdapterType::Pass | AdapterType::PassRule | AdapterType::Rematch => {
+            return NodeTestResult {
+                name,
+                ok: false,
+                ms: None,
+                error: Some("跳过规则".into()),
+            };
+        }
+        AdapterType::Direct | AdapterType::Compatible if strict && custom_target => {
+            if let Some(target_url) = parsed.as_ref() {
+                if crate::network_policy::resolve_target(target_url, true)
+                    .await
+                    .is_err()
+                {
+                    return NodeTestResult {
+                        name,
+                        ok: false,
+                        ms: None,
+                        error: Some("目标地址受限".into()),
+                    };
+                }
+            }
+        }
+        _ => {}
+    }
+    match meow_proxy::health::url_test(proxy.as_ref(), &url, expected.as_deref(), timeout).await {
+        Ok(ms) => NodeTestResult {
+            name,
+            ok: true,
+            ms: Some(ms),
+            error: None,
+        },
+        Err(error) => NodeTestResult {
+            name,
+            ok: false,
+            ms: None,
+            error: Some(describe_url_test_error(&error)),
+        },
+    }
 }
 
 const DEFAULT_DNS_BOOTSTRAP: [&str; 4] = ["114.114.114.114", "223.5.5.5", "8.8.8.8", "1.0.0.1"];
@@ -1333,6 +1591,8 @@ fn sanitize_raw_config(
     raw.listeners = None;
     raw.tun = None;
     raw.allow_lan = None;
+    raw.allow_inbound_loopback = None;
+    raw.disallow_inbound_private = None;
     raw.bind_address = None;
     raw.authentication = None;
     raw.skip_auth_prefixes = None;

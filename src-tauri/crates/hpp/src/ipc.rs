@@ -70,6 +70,8 @@ async fn dispatch_inner(
         "proxy.get" => crate::proxy::get(),
         "proxy.set" => manager.set_default_proxy(p).await?,
         "proxy.test" => Box::pin(manager.probe_proxy(p, text(p, "target")?)).await?,
+        "proxy.nodes.test" => Box::pin(manager.test_proxy_nodes(p)).await?,
+        "proxy.nodes.progress" => json!(crate::proxy::node_test_progress(text(p, "requestId")?)),
         "proxy.subscription.get" => json!(crate::proxy::subscription(p["draftId"].as_str())
             .map_err(PluginError::invalid)?),
         "proxy.prepare" => {

@@ -37,6 +37,19 @@ export type ProxyConfig = {
   source: ProxySource; policy: ProxyPolicy; url: string;
   builtinAvailable: boolean; profile: ProxyProfile | null;
 };
+export interface ProxyNodeTestResult {
+  name: string;
+  ok: boolean;
+  ms?: number;
+  error?: string;
+}
+export interface ProxyNodeTestReport {
+  total: number;
+  tested: number;
+  available: number;
+  cancelled: boolean;
+  results: ProxyNodeTestResult[];
+}
 
 export interface SiteOverride {
   fromOrigin?: string;

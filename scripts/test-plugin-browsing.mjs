@@ -125,6 +125,11 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await nextSource.click();
   await page.getByRole("button", { name: /分页影院乙 · 分类默认 · 0/ }).waitFor();
   assert.equal(await categorySearchInput.inputValue(), "");
+  await categorySearchInput.fill("partial");
+  await categorySearchInput.press("Enter");
+  await page.locator(".category-search-listing").getByText("搜索失败", { exact: true }).waitFor();
+  await page.locator(".category-search-listing").getByRole("button", { name: "重试", exact: true }).waitFor();
+  assert.equal(await page.getByRole("alert").count(), 0);
   await prevSource.click();
   await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();
   await page.getByRole("navigation", { name: "分类目录" }).getByRole("button", { name: "分页短剧", exact: true }).click();
@@ -146,10 +151,13 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   const search = async q => { await page.getByRole("textbox", { name: "搜索所有插件", exact: true }).fill(q); await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click(); };
   await search("slow"); await search("fast");
   await page.getByRole("button", { name: /搜索fast · 0/ }).waitFor();
-  await scrollToBottom(); await page.getByRole("alert").filter({ hasText: "虚构下一页失败" }).waitFor();
+  await scrollToBottom(); await page.getByRole("button", { name: "重试", exact: true }).waitFor();
+  assert.equal(await page.getByRole("alert").count(), 0);
   await page.getByRole("button", { name: "重试", exact: true }).click();
   await page.getByRole("button", { name: /搜索fast · 21/ }).waitFor();
-  await scrollToBottom(); await page.getByRole("alert").filter({ hasText: "重复分页游标" }).waitFor();
+  await scrollToBottom(); await page.getByRole("button", { name: /搜索fast · 22/ }).waitFor();
+  assert.equal(await page.getByRole("alert").count(), 0);
+  assert.equal(await page.locator(".hpp-more:visible").count(), 0);
   assert.equal(await page.locator(".legacy-search-poster:visible").count(), 23);
   assert.equal(await page.getByRole("button", { name: /搜索slow/ }).count(), 0);
   await page.screenshot({ path: join(output, "browsing-pagination.png") });
@@ -169,8 +177,8 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   assert.equal(await searchStrip.count(), 0, "An empty search has no result strip");
   await search("partial");
   await allResults.click();
-  await page.getByRole("alert").filter({ hasText: "虚构单源搜索失败" }).waitFor();
   await page.getByRole("button", { name: `重试 ${names[1]}`, exact: true }).waitFor();
+  assert.equal(await page.getByRole("alert").count(), 0);
   assert.equal(await searchStrip.getByTitle(names[1], { exact: true }).count(), 0);
   await page.getByRole("button", { name: `${names[0]} · 18`, exact: true }).click();
   await page.getByRole("button", { name: /搜索partial · 0/ }).waitFor();

@@ -1,5 +1,7 @@
 import { openPluginCenter, openSettings, installedTab } from "./frontend-navigation.mjs";
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
 import { join } from 'node:path';
 
 export async function testPreferences({page,browser,dispatch,base,ui,output,report}) {
@@ -51,6 +53,61 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
     assert.equal(removed.value.profile, null);
     assert.equal(removed.value.source, "system");
     assert.equal(removed.value.policy, "auto");
+
+    const closedListener = net.createServer();
+    await new Promise(resolve => closedListener.listen(0, "127.0.0.1", resolve));
+    const closedPort = closedListener.address().port;
+    await new Promise(resolve => closedListener.close(resolve));
+
+    const connectProxy = http.createServer();
+    connectProxy.on("connect", (req, clientSocket, head) => {
+      const targetUrl = new URL(`http://${req.url}`);
+      const upstream = net.connect(Number(targetUrl.port), targetUrl.hostname, () => {
+        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length) upstream.write(head);
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      });
+      const closeBoth = () => {
+        upstream.destroy();
+        clientSocket.destroy();
+      };
+      upstream.on("error", closeBoth);
+      clientSocket.on("error", closeBoth);
+    });
+    await new Promise(resolve => connectProxy.listen(0, "127.0.0.1", resolve));
+    try {
+      const proxyPort = connectProxy.address().port;
+      const yaml = [
+        "mode: rule",
+        "proxies:",
+        `  - { name: Good, type: http, server: 127.0.0.1, port: ${proxyPort} }`,
+        `  - { name: Broken, type: http, server: 127.0.0.1, port: ${closedPort} }`,
+        "proxy-groups:",
+        `  - { name: Proxy, type: fallback, url: ${base}/, proxies: [Good, Broken] }`,
+        "rules: [ 'MATCH,Proxy' ]",
+      ].join("\n");
+      await page.evaluate(data => { window.__HPP_TEST_PROXY_YAML__ = data; }, yaml);
+      await openProxy();
+      await dialog.getByRole("button", { name: "内置代理", exact: true }).click();
+      await dialog.getByRole("button", { name: "导入文件", exact: true }).click();
+      await dialog.getByLabel("Proxy 节点", { exact: true }).waitFor();
+      await dialog.getByRole("button", { name: "测试节点", exact: true }).click();
+      const goodItem = dialog.locator(".hg-proxy-node-item").filter({ hasText: "Good" });
+      const brokenItem = dialog.locator(".hg-proxy-node-item").filter({ hasText: "Broken" });
+      await goodItem.filter({ hasText: /\d+\s*ms/ }).waitFor({ timeout: 10000 });
+      await brokenItem.and(dialog.locator('[data-state="fail"]')).waitFor({ timeout: 10000 });
+      await dialog.getByRole("button", { name: /仅看可用/ }).click();
+      assert.equal(await brokenItem.count(), 0);
+      assert.equal(await goodItem.count(), 1);
+      await goodItem.click();
+      assert.equal(await dialog.getByLabel("Proxy 节点", { exact: true }).inputValue(), "Good");
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+    } finally {
+      await new Promise(resolve => connectProxy.close(resolve));
+      await dispatch({ action: "proxy.set", params: { source: "system", policy: "auto", removeProfile: true } });
+    }
 
     await openPluginCenter(page);
     await installedTab(page);

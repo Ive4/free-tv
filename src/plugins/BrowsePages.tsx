@@ -988,7 +988,6 @@ function CategorySearchListing({
   const loadingFirst = !source || source.kind === "queued" || source.kind === "loading";
   const loadingMore = pagination?.kind === "queued" || pagination?.kind === "loading";
   const error = source?.kind === "failed" ? source.message : pagination?.kind === "failed" ? pagination.message : "";
-  const warning = pagination?.kind === "stopped" ? pagination.message : "";
 
   return (
     <section className="category-listing category-search-listing" aria-label={`搜索 ${query}`}>
@@ -1001,12 +1000,14 @@ function CategorySearchListing({
           <FilterControls filters={filters} values={values} change={setValues} tvMenuKey/>
         </div>
       )}
-      <Notice error={error || warning}/>
       {error && (
-        <div className="category-state-actions">
-          <Button size="sm" onClick={() => retry(plugin.meta.id)}>重试</Button>
-          <Button size="sm" disabled={marking} onClick={() => onDiagnose({ scene: `分类搜索 · ${query}`, error, onRetry: () => retry(plugin.meta.id) })}>诊断</Button>
-          <Button size="sm" className="danger" disabled={marking} onClick={onMarkInvalid}>设为无效</Button>
+        <div className="category-source-feedback">
+          {!page && <p className="hpp-muted">搜索失败</p>}
+          <div className="category-state-actions">
+            <Button size="sm" onClick={() => retry(plugin.meta.id)}>重试</Button>
+            <Button size="sm" disabled={marking} onClick={() => onDiagnose({ scene: `分类搜索 · ${query}`, error, onRetry: () => retry(plugin.meta.id) })}>诊断</Button>
+            <Button size="sm" className="danger" disabled={marking} onClick={onMarkInvalid}>设为无效</Button>
+          </div>
         </div>
       )}
       {loadingFirst && !page ? <CategoryLoading label="正在搜索"/>
@@ -1205,13 +1206,11 @@ export function PluginSearch({open,manage,active,initialQuery}:{open:OpenMedia;m
           const source = run.sources.get(id);
           const pagination = source?.kind === "ready" ? source.pagination : null;
           const failed = source?.kind === "failed" || pagination?.kind === "failed";
-          const message = source?.kind === "failed" ? source.message : pagination && "message" in pagination ? pagination.message : "";
           const next = source?.kind === "ready" ? source.page.next : null;
-          if (!message && next == null) return null;
+          if (!failed && next == null) return null;
           return <section key={id}>
-            <Notice error={message}/>
             {failed && <Button size="sm" className="text-primary text-xs" onClick={() => retry(id)}>{aggregate ? `重试 ${name}` : "重试"}</Button>}
-            {next != null && <PageLoadMore next={next} busy={paging(source)} error={message} more={() => failed ? retry(id) : more(id)} label={`加载更多 · ${name}`} auto={!aggregate}/>}
+            {next != null && <PageLoadMore next={next} busy={paging(source)} error={pagination?.kind === "failed" ? "failed" : ""} more={() => failed ? retry(id) : more(id)} label={`加载更多 · ${name}`} auto={!aggregate}/>}
           </section>;
         })}
       </>}</div>

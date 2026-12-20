@@ -35,7 +35,8 @@ export async function testPluginSourceSwitch({ page, dispatch, root, base, outpu
   await details.getByRole("button", { name: "追更这部作品", exact: true }).click();
   await playerPanel(page, '播放设置'); await page.getByRole('button', { name: '换源', exact: true }).click();
   let dialog = page.getByRole("dialog", { name: "换源 · 跨源合成作品", exact: true });
-  await dialog.getByRole("alert").filter({ hasText: "虚构换源搜索失败" }).waitFor();
+  await dialog.getByRole("button", { name: "重试 · 失败虚构源", exact: true }).waitFor();
+  assert.equal(await dialog.getByRole("alert").count(), 0);
   await dialog.locator(".hpp-source-candidates button").filter({ hasText: "候选虚构源" }).first().waitFor();
   const ranked = await dialog.locator(".hpp-source-candidates button").allTextContents();
   assert(ranked[0].includes("标题一致"), "Exact compatible titles rank first");
