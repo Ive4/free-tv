@@ -925,3 +925,131 @@ async fn auto_switches_to_proxy_when_direct_drops_after_tcp_connect_or_fails_tls
     tls_task.abort();
     proxy_task.abort();
 }
+
+#[tokio::test]
+async fn auto_proxy_image_cache_writes_on_first_visit_and_hits_after_restart() {
+    use axum::body::Body;
+    let _proxy_guard = PROXY_LOCK.lock().await;
+
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_base = format!("http://{}", origin.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_for_origin = hits.clone();
+    let origin_task = tokio::spawn(async move {
+        axum::serve(
+            origin,
+            Router::new().route(
+                "/poster.png",
+                axum::routing::get(move || {
+                    let hits = hits_for_origin.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        axum::http::Response::builder()
+                            .status(StatusCode::OK)
+                            .header("cache-control", "public, max-age=60")
+                            .header("content-type", "image/png")
+                            .body(Body::from(b"\x89PNG\r\n\x1a\nfirst-visit".as_slice()))
+                            .unwrap()
+                    }
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+    });
+
+    let p1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p1_url = format!("http://{}", p1.local_addr().unwrap());
+    let p1_task = tokio::spawn(async move {
+        axum::serve(
+            p1,
+            Router::new().fallback(|| async { axum::http::Response::new(Body::empty()) }),
+        )
+        .await
+        .unwrap();
+    });
+    let p2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p2_url = format!("http://{}", p2.local_addr().unwrap());
+    let p2_task = tokio::spawn(async move {
+        axum::serve(
+            p2,
+            Router::new().fallback(|| async { axum::http::Response::new(Body::empty()) }),
+        )
+        .await
+        .unwrap();
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        proxy::bind(dir.path());
+        Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap())
+    };
+    let fetch_poster = |manager: Arc<PluginManager>, base: String| async move {
+        let assets = dispatch(
+            &manager,
+            "assets.prepare".into(),
+            json!({"id":"fixture.auto-img","assets":[format!("{base}/poster.png")],"cacheArtwork":true}),
+        )
+        .await
+        .unwrap();
+        let resp = reqwest::Client::new()
+            .get(assets["urls"][0].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let cc = resp
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let body = resp.bytes().await.unwrap();
+        manager
+            .sessions
+            .release(assets["sessionId"].as_str().unwrap());
+        (cc, body)
+    };
+
+    let manager = open();
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"custom","policy":"auto","url":p1_url}),
+    )
+    .await
+    .unwrap();
+    let code = "export const meta={id:'fixture.auto-img',name:'AutoImg',version:'1.0.0',protocol:1,allowInsecureHttp:true};
+        export default ()=>({media:{getDetail(){},resolvePlayback(){return {streams:[]};}}});";
+    manager.import_code(code.into(), None, false).await.unwrap();
+
+    // First visit under Auto must write to disk cache even before route is known.
+    let (cc1, body1) = fetch_poster(manager.clone(), origin_base.clone()).await;
+    assert_eq!(body1.as_ref(), b"\x89PNG\r\n\x1a\nfirst-visit");
+    assert!(cc1.starts_with("private, max-age="), "unexpected cc: {cc1}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // Restart must reuse persisted auto-routes.json and hit disk cache with 0 upstream hits.
+    drop(manager);
+    let restarted = open();
+    let (cc2, body2) = fetch_poster(restarted.clone(), origin_base.clone()).await;
+    assert_eq!(body2.as_ref(), b"\x89PNG\r\n\x1a\nfirst-visit");
+    assert!(cc2.starts_with("private, max-age="), "unexpected cc: {cc2}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // Changing proxy config must isolate the disk cache.
+    dispatch(
+        &restarted,
+        "proxy.set".into(),
+        json!({"source":"custom","policy":"auto","url":p2_url}),
+    )
+    .await
+    .unwrap();
+    let _ = fetch_poster(restarted, origin_base).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    origin_task.abort();
+    p1_task.abort();
+    p2_task.abort();
+}

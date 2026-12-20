@@ -23,6 +23,7 @@ pub(super) struct Outgoing {
     body: Option<Vec<u8>>,
     cookies: bool,
     generation: Option<String>,
+    explicit_credentialed: bool,
 }
 
 struct SendFailure {
@@ -55,6 +56,7 @@ pub(super) struct BufferedResponse {
     pub headers: HeaderMap,
     pub bytes: Vec<u8>,
     pub anonymous: bool,
+    pub explicit_private: bool,
     pub egress_path: Option<String>,
 }
 
@@ -78,6 +80,7 @@ impl BufferedResponse {
             headers,
             bytes: self.bytes.clone(),
             anonymous: true,
+            explicit_private: false,
             egress_path: response.egress_path.clone().or_else(|| self.egress_path.clone()),
         }
     }
@@ -169,14 +172,19 @@ impl Network {
         body: Option<Vec<u8>>,
         cookies: bool,
     ) -> Result<Outgoing> {
-        let (generation, cookie) =
-            self.request_cookies(&target, cookies && !headers.contains_key("cookie"));
+        let explicit_cookie_header = headers.contains_key("cookie");
+        let (generation, has_explicit, cookie) =
+            self.request_cookies_detail(&target, cookies && !explicit_cookie_header);
         if !cookie.is_empty() {
             headers.insert(
                 "cookie",
                 HeaderValue::from_str(&cookie).map_err(|_| PluginError::invalid("Cookie 无效"))?,
             );
         }
+        let explicit_credentialed = generation.is_some()
+            || headers.contains_key("authorization")
+            || explicit_cookie_header
+            || has_explicit;
         headers
             .entry("user-agent")
             .or_insert(HeaderValue::from_static("HGhub/HPP-dev"));
@@ -188,6 +196,7 @@ impl Network {
             body,
             cookies,
             generation,
+            explicit_credentialed,
         })
     }
 
@@ -236,6 +245,7 @@ impl Network {
         queue: Queue,
         cancel: &CancellationToken,
     ) -> Result<Response> {
+        let proxy_key = outgoing.route.persistent_key();
         let Route::Auto(proxy, generation, plan) = outgoing.route.clone() else {
             return self
                 .send_once(outgoing, queue, cancel, Duration::from_secs(10), None)
@@ -250,7 +260,7 @@ impl Network {
                 .map_err(|failure| failure.error);
         };
         let origin = outgoing.target.origin().ascii_serialization();
-        let (sequence, recent) = self.auto_routes.lock().unwrap().start(&origin, generation);
+        let (sequence, recent) = self.auto_routes.lock().unwrap().start(&origin, generation, &proxy_key);
         let mut use_proxy = {
             let plan = plan.lock().unwrap();
             plan.switched.as_ref().filter(|(site, _)| site == &origin)
@@ -284,7 +294,7 @@ impl Network {
             match result {
                 Ok(response) => {
                     if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
-                        self.auto_routes.lock().unwrap().remember(origin, generation, sequence, use_proxy);
+                        self.auto_routes.lock().unwrap().remember(origin, generation, sequence, use_proxy, &proxy_key);
                     }
                     return Ok(response);
                 }
@@ -330,6 +340,7 @@ impl Network {
             SendFailure { error, connection }
         })?;
         let credentialed = outgoing.credentialed();
+        let explicit_credentialed = outgoing.explicit_credentialed;
         let mut request = client
             .request(outgoing.method, outgoing.target.clone())
             .headers(outgoing.headers);
@@ -393,6 +404,11 @@ impl Network {
         });
         if credentialed {
             response.extensions_mut().insert(super::CredentialedResponse);
+        }
+        if explicit_credentialed {
+            response
+                .extensions_mut()
+                .insert(super::ExplicitCredentialedResponse);
         }
         if self.receive_cookies(
             &outgoing.target,
@@ -541,6 +557,11 @@ impl Network {
             anonymous: response.extensions().get::<RedactedSetCookie>().is_none()
                 && response.extensions().get::<super::CredentialedResponse>().is_none()
                 && !response.headers().contains_key("set-cookie"),
+            explicit_private: response.extensions().get::<RedactedSetCookie>().is_some()
+                || response
+                    .extensions()
+                    .get::<super::ExplicitCredentialedResponse>()
+                    .is_some(),
             egress_path: response
                 .extensions()
                 .get::<super::Egress>()

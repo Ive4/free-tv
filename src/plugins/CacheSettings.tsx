@@ -34,6 +34,7 @@ async function cacheCommand(action: "state" | "set" | "clear", params: Record<st
   ]);
   if (cache.status === "rejected") throw cache.reason;
   if (action === "clear" && params.kind === "content") notifyContentCacheCleared();
+  if (action === "clear" && params.kind === "images") window.dispatchEvent(new Event("hpp.cache.images.cleared"));
   if (clearModel && model.status === "rejected") throw model.reason;
   return { ...cache.value, model: model.status === "fulfilled" ? model.value : { error: pluginError(model.reason) } };
 }

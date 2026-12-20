@@ -273,6 +273,10 @@ impl DiskCache {
         Ok(value)
     }
 
+    pub(crate) fn is_enabled(&self, kind: Kind) -> bool {
+        self.state.lock().unwrap().limits.limit(kind) > 0
+    }
+
     pub(crate) fn remove_provider(&self, provider: &str) {
         let prefix = digest(provider);
         let mut state = self.state.lock().unwrap();
@@ -504,6 +508,16 @@ impl Metadata {
         !self.revalidate && store::now().saturating_sub(self.fresh_until) <= milliseconds
     }
 
+    pub(crate) fn remaining_ttl_secs(&self) -> Option<u64> {
+        if self.revalidate {
+            return Some(0);
+        }
+        if self.fresh_until == u64::MAX {
+            return None;
+        }
+        Some(self.fresh_until.saturating_sub(store::now()) / 1000)
+    }
+
     pub(crate) fn response_headers(&self) -> HeaderMap {
         self.headers
             .iter()
@@ -535,6 +549,22 @@ impl Metadata {
         Self::with_ttl(headers, previous, fallback_ms, cap_ms, false)
     }
 
+    pub(crate) fn refreshed_artwork(
+        headers: &HeaderMap,
+        previous: Option<&Self>,
+        public_only: bool,
+        allow_passive_set_cookie: bool,
+    ) -> Option<Self> {
+        Self::with_ttl_inner(
+            headers,
+            previous,
+            u64::MAX,
+            u64::MAX,
+            public_only,
+            allow_passive_set_cookie,
+        )
+    }
+
     pub(crate) fn with_ttl(
         headers: &HeaderMap,
         previous: Option<&Self>,
@@ -542,7 +572,18 @@ impl Metadata {
         cap_ms: u64,
         public_only: bool,
     ) -> Option<Self> {
-        if headers.contains_key("set-cookie") {
+        Self::with_ttl_inner(headers, previous, fallback_ms, cap_ms, public_only, false)
+    }
+
+    fn with_ttl_inner(
+        headers: &HeaderMap,
+        previous: Option<&Self>,
+        fallback_ms: u64,
+        cap_ms: u64,
+        public_only: bool,
+        allow_passive_set_cookie: bool,
+    ) -> Option<Self> {
+        if !allow_passive_set_cookie && headers.contains_key("set-cookie") {
             return None;
         }
         let mut saved = previous.map_or_else(BTreeMap::new, |meta| meta.headers.clone());

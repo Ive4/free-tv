@@ -150,6 +150,35 @@ impl PluginManager {
     }
 }
 
+fn is_sensitive_query_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "token"
+            | "auth"
+            | "authorization"
+            | "sig"
+            | "signature"
+            | "sign"
+            | "key"
+            | "apikey"
+            | "api_key"
+            | "access_token"
+            | "refresh_token"
+            | "session"
+            | "sessionid"
+            | "sid"
+            | "cookie"
+            | "secret"
+            | "password"
+            | "passwd"
+            | "pwd"
+            | "ticket"
+            | "credential"
+            | "expires"
+            | "exp"
+    )
+}
+
 fn contains_private_reference(value: &Value) -> bool {
     match value {
         Value::Array(items) => items.iter().any(contains_private_reference),
@@ -160,10 +189,81 @@ fn contains_private_reference(value: &Value) -> bool {
                     .and_then(|id| url::Url::parse(id).ok())
                     .is_some_and(|url| {
                         matches!(url.scheme(), "http" | "https")
-                            && (url.query().is_some() || !url.username().is_empty())
+                            && (!url.username().is_empty()
+                                || url.password().is_some()
+                                || url
+                                    .query_pairs()
+                                    .any(|(key, _)| is_sensitive_query_key(&key)))
                     }))
                 || contains_private_reference(value)
         }),
+        _ => false,
+    }
+}
+
+fn is_public_artwork_url(raw: &str) -> bool {
+    url::Url::parse(raw).ok().is_some_and(|url| {
+        matches!(url.scheme(), "https" | "http")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && crate::network::public_artwork_query(&url)
+    })
+}
+
+fn sanitize_image_ref(value: &mut Value) -> bool {
+    match value {
+        Value::String(raw) => is_public_artwork_url(raw),
+        Value::Object(fields) => {
+            if fields.contains_key("transform") {
+                return false;
+            }
+            if !fields
+                .get("url")
+                .and_then(Value::as_str)
+                .is_some_and(is_public_artwork_url)
+            {
+                return false;
+            }
+            if let Some(headers) = fields.get_mut("headers") {
+                let Some(map) = headers.as_object_mut() else {
+                    return false;
+                };
+                if map.keys().any(|name| {
+                    matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "authorization" | "cookie" | "proxy-authorization"
+                    )
+                }) {
+                    return false;
+                }
+                map.retain(|name, val| {
+                    matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "accept"
+                            | "accept-encoding"
+                            | "accept-language"
+                            | "origin"
+                            | "referer"
+                            | "user-agent"
+                    ) && val.is_string()
+                });
+                if map.is_empty() {
+                    fields.remove("headers");
+                }
+            }
+            if let Some(fallbacks) = fields.get_mut("fallbacks") {
+                if let Some(items) = fallbacks.as_array_mut() {
+                    items.retain_mut(sanitize_image_ref);
+                    if items.is_empty() {
+                        fields.remove("fallbacks");
+                    }
+                } else {
+                    fields.remove("fallbacks");
+                }
+            }
+            fields.retain(|name, _| matches!(name.as_str(), "url" | "headers" | "fallbacks"));
+            true
+        }
         _ => false,
     }
 }
@@ -175,18 +275,14 @@ fn sanitize(value: &mut Value) {
             fields.retain(|name, value| match name.as_str() {
                 "interaction" | "trailers" | "headers" | "transform" | "entryEpisodeId" => false,
                 "next" => value.as_str().is_none_or(|cursor| !cursor.contains("://")),
-                "cover" | "backdrop" | "thumbnail" | "avatar" => value
-                    .as_str()
-                    .and_then(|raw| url::Url::parse(raw).ok())
-                    .is_some_and(|url| {
-                        matches!(url.scheme(), "https" | "http")
-                            && url.username().is_empty()
-                            && url.password().is_none()
-                            && crate::network::public_artwork_query(&url)
-                    }),
+                "cover" | "backdrop" | "thumbnail" | "avatar" => sanitize_image_ref(value),
                 _ => true,
             });
-            fields.values_mut().for_each(sanitize);
+            for (name, value) in fields.iter_mut() {
+                if !matches!(name.as_str(), "cover" | "backdrop" | "thumbnail" | "avatar") {
+                    sanitize(value);
+                }
+            }
         }
         _ => {}
     }

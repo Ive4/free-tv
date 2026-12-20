@@ -35,6 +35,8 @@ struct SavedCookie {
     secure: bool,
     http_only: bool,
     expires_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    explicit: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct WebLoginSession {
@@ -83,6 +85,12 @@ pub struct Network {
 struct RedactedSetCookie;
 #[derive(Clone)]
 struct CredentialedResponse;
+#[derive(Clone)]
+struct ExplicitCredentialedResponse;
+#[derive(Clone)]
+struct RedirectTainted;
+#[derive(Clone)]
+struct RedirectExplicitTainted;
 #[derive(Clone)]
 pub(crate) struct Egress {
     pub(crate) path: Option<String>,
@@ -149,7 +157,7 @@ impl Network {
             cache: Default::default(),
             private_requests: AtomicU64::new(0),
             clients: Default::default(),
-            auto_routes: Default::default(),
+            auto_routes: Mutex::new(proxy::auto::Routes::open(dir.join("auto-routes.json"))),
             site_rewrite: Default::default(),
             active_site_origin: Default::default(),
             detected_redirect: Default::default(),
@@ -300,6 +308,7 @@ impl Network {
             secure: v["secure"].as_bool().unwrap_or(false),
             http_only: v["httpOnly"].as_bool().unwrap_or(false),
             expires_at: v["expiresAt"].as_u64(),
+            explicit: false,
         };
         if c.name.is_empty()
             || c.name.len() + c.value.len() > 16384
@@ -378,13 +387,24 @@ impl Network {
                     .ordinary
                     .iter()
                     .filter(|c| Self::matches(c, &u))
+                    .map(|c| json!({
+                        "name": c.name,
+                        "value": c.value,
+                        "domain": c.domain,
+                        "path": c.path,
+                        "hostOnly": c.host_only,
+                        "secure": c.secure,
+                        "httpOnly": c.http_only,
+                        "expiresAt": c.expires_at,
+                    }))
                     .collect::<Vec<_>>()))
             }
             "set" => {
-                let c = Self::parse_cookie(
+                let mut c = Self::parse_cookie(
                     &u.ok_or_else(|| PluginError::invalid("缺少 Cookie URL"))?,
                     p["cookie"].clone(),
                 )?;
+                c.explicit = true;
                 let mut guard = self.jar.lock().unwrap();
                 let mut next = guard.clone();
                 Self::upsert(&mut next.ordinary, c);
@@ -409,24 +429,33 @@ impl Network {
             _ => Err(PluginError::invalid("未知 Cookie 操作")),
         }
     }
-    fn request_cookies(&self, url: &Url, attach: bool) -> (Option<String>, String) {
+    fn request_cookies_detail(&self, url: &Url, attach: bool) -> (Option<String>, bool, String) {
         let jars = self.jar.lock().unwrap();
         let session = jars.web_logins.get(&url.origin().ascii_serialization());
         let generation = session.map(|s| s.generation.clone());
         if !attach {
-            return (generation, String::new());
+            return (generation, false, String::new());
         }
         let cookies = session.map_or(&jars.ordinary, |s| &s.cookies);
         let mut matched: Vec<_> = cookies.iter().filter(|c| Self::matches(c, url)).collect();
         matched.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
+        let has_explicit = session.is_some() || matched.iter().any(|c| c.explicit);
         (
             generation,
+            has_explicit,
             matched
                 .iter()
                 .map(|c| format!("{}={}", c.name, c.value))
                 .collect::<Vec<_>>()
                 .join("; "),
         )
+    }
+    fn request_cookies(&self, url: &Url, attach: bool) -> (Option<String>, String) {
+        let (generation, _, header) = self.request_cookies_detail(url, attach);
+        (generation, header)
+    }
+    pub(crate) fn has_web_login(&self) -> bool {
+        !self.jar.lock().unwrap().web_logins.is_empty()
     }
     fn receive_cookies(
         &self,
@@ -536,6 +565,7 @@ impl Network {
                         return Some("direct".into());
                     };
                     let origin = target.origin().ascii_serialization();
+                    let proxy_key = route.persistent_key();
                     let selected = {
                         let guard = plan.lock().unwrap();
                         guard
@@ -545,7 +575,7 @@ impl Network {
                             .map(|(_, selected)| *selected)
                             .or(guard.preferred)
                     }
-                    .or_else(|| self.auto_routes.lock().unwrap().known(&origin, *generation));
+                    .or_else(|| self.auto_routes.lock().unwrap().known(&origin, *generation, &proxy_key));
                     match selected {
                         Some(false) => Some("direct".into()),
                         Some(true) => self.cache_route_key(&concrete, target).await,
@@ -629,19 +659,50 @@ impl Network {
     }
 
     pub(crate) fn cache_target(&self, raw: &str, headers: &HeaderMap) -> Option<Url> {
-        self.cache_target_for(raw, headers, false)
+        self.cache_target_for(raw, headers, false, false)
     }
 
-    pub(crate) fn cache_target_for(&self, raw: &str, headers: &HeaderMap, artwork: bool) -> Option<Url> {
+    pub(crate) fn cache_target_for(
+        &self,
+        raw: &str,
+        headers: &HeaderMap,
+        artwork: bool,
+        allow_passive_cookies: bool,
+    ) -> Option<Url> {
         if matches!(self.proxy_route(), crate::proxy::Route::Unavailable) {
             return None;
         }
         let target = self.rewrite_url(self.target(raw).ok()?).ok()?;
-        let (session, cookies) = self.request_cookies(&target, true);
+        let (session, has_explicit, cookies) = self.request_cookies_detail(&target, true);
         if (target.query().is_some() && !(artwork && public_artwork_query(&target)))
-            || target.fragment().is_some() || session.is_some() || !cookies.is_empty()
-            || headers.keys().any(|name| !matches!(name.as_str(),
-                "accept" | "accept-encoding" | "accept-language" | "origin" | "referer" | "user-agent"))
+            || target.fragment().is_some()
+            || session.is_some()
+        {
+            return None;
+        }
+        if allow_passive_cookies {
+            if has_explicit
+                || headers.keys().any(|name| {
+                    matches!(
+                        name.as_str(),
+                        "authorization" | "cookie" | "proxy-authorization"
+                    )
+                })
+            {
+                return None;
+            }
+        } else if !cookies.is_empty()
+            || headers.keys().any(|name| {
+                !matches!(
+                    name.as_str(),
+                    "accept"
+                        | "accept-encoding"
+                        | "accept-language"
+                        | "origin"
+                        | "referer"
+                        | "user-agent"
+                )
+            })
         {
             return None;
         }
@@ -653,8 +714,14 @@ impl Network {
             return false;
         }
         let jar = self.jar.lock().unwrap();
-        jar.len() == 0 && jar.web_logins.is_empty()
-            && self.meta.default_headers.keys().all(|name| is_public_header(&name.to_ascii_lowercase()))
+        jar.web_logins.is_empty()
+            && !jar.ordinary.iter().any(|c| c.explicit)
+            && self.meta.default_headers.keys().all(|name| {
+                !matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "authorization" | "cookie" | "proxy-authorization"
+                )
+            })
     }
 
     pub(crate) fn private_requests(&self) -> u64 {
@@ -665,6 +732,41 @@ impl Network {
         response.url() == target
             && response.extensions().get::<CredentialedResponse>().is_none()
             && response.extensions().get::<RedactedSetCookie>().is_none()
+    }
+
+    pub(crate) fn cacheable_artwork_response(
+        response: &Response,
+        target: &Url,
+        allow_passive_cookies: bool,
+    ) -> bool {
+        let final_url = response.url();
+        let url_ok = final_url == target
+            || (matches!(final_url.scheme(), "http" | "https")
+                && final_url.username().is_empty()
+                && final_url.password().is_none()
+                && final_url.fragment().is_none()
+                && (final_url.query().is_none() || public_artwork_query(final_url)));
+        if !url_ok
+            || response.extensions().get::<RedactedSetCookie>().is_some()
+            || response.extensions().get::<ExplicitCredentialedResponse>().is_some()
+            || response.extensions().get::<RedirectExplicitTainted>().is_some()
+        {
+            return false;
+        }
+        allow_passive_cookies
+            || (response.extensions().get::<CredentialedResponse>().is_none()
+                && response.extensions().get::<RedirectTainted>().is_none())
+    }
+
+    fn has_cache_control_directive(headers: &HeaderMap, names: &[&str]) -> bool {
+        headers.get_all("cache-control").iter().any(|header| {
+            header.to_str().is_ok_and(|value| {
+                value.split(',').any(|directive| {
+                    let name = directive.split('=').next().unwrap_or("").trim();
+                    names.iter().any(|target| name.eq_ignore_ascii_case(target))
+                })
+            })
+        })
     }
 
     pub(crate) async fn request_with_validator(
@@ -684,6 +786,8 @@ impl Network {
         let initial = target.origin();
         let mut explicit = headers;
         self.rewrite_headers(&mut explicit);
+        let mut redirect_tainted = false;
+        let mut redirect_explicit_tainted = false;
         for hop in 0..=5 {
             if target.origin() != initial {
                 explicit.remove("authorization");
@@ -702,12 +806,32 @@ impl Network {
                     outgoing.add_cache_validator(name, value.clone());
                 }
             }
-            let response = self.send(outgoing, queue, cancel).await?;
+            let mut response = self.send(outgoing, queue, cancel).await?;
             if let Some(next) =
                 self.redirect(&target, response.status(), response.headers(), follow, hop)?
             {
+                let has_explicit = response
+                    .extensions()
+                    .get::<ExplicitCredentialedResponse>()
+                    .is_some()
+                    || response.extensions().get::<RedactedSetCookie>().is_some()
+                    || Self::has_cache_control_directive(
+                        response.headers(),
+                        &["no-store", "private"],
+                    );
+                let has_any = has_explicit
+                    || response.extensions().get::<CredentialedResponse>().is_some()
+                    || response.headers().contains_key("set-cookie");
+                redirect_explicit_tainted |= has_explicit;
+                redirect_tainted |= has_any;
                 target = next;
             } else {
+                if redirect_tainted {
+                    response.extensions_mut().insert(RedirectTainted);
+                }
+                if redirect_explicit_tainted {
+                    response.extensions_mut().insert(RedirectExplicitTainted);
+                }
                 return Ok(response);
             }
         }
@@ -786,12 +910,19 @@ impl Network {
         let controls: Vec<_> = effective.get_all("cache-control").iter()
             .filter_map(|value| value.to_str().ok()).flat_map(|s| s.split(','))
             .map(|s| s.trim().to_ascii_lowercase()).collect();
+        let explicit_credentialed = || {
+            let (login, has_explicit, _) = self.request_cookies_detail(&target, credentials);
+            credentials && (login.is_some() || has_explicit)
+        };
         let credentialed = || {
             let (login, cookies) = self.request_cookies(&target, credentials);
             credentials && (login.is_some() || !cookies.is_empty())
         };
-        if method != "GET" || credentialed() || !effective.keys().all(|name| is_public_header(name.as_str()))
-            || controls.iter().any(|value| value == "no-store") {
+        if effective.contains_key("authorization")
+            || effective.contains_key("cookie")
+            || explicit_credentialed()
+            || controls.iter().any(|value| value == "no-store")
+        {
             self.private_requests.fetch_add(1, Ordering::AcqRel);
         }
         let eligible = !matches!(route, Route::Unavailable)
@@ -891,12 +1022,9 @@ impl Network {
             {
                 continue;
             }
-            if !response.anonymous || response.headers.get_all("cache-control").iter().any(|header| {
-                header.to_str().is_ok_and(|value| value.split(',').any(|directive| {
-                    let name = directive.split('=').next().unwrap_or("").trim();
-                    name.eq_ignore_ascii_case("no-store") || name.eq_ignore_ascii_case("private")
-                }))
-            }) {
+            if response.explicit_private
+                || Self::has_cache_control_directive(&response.headers, &["no-store"])
+            {
                 self.private_requests.fetch_add(1, Ordering::AcqRel);
             }
             if let Some(make) = make_key.as_ref() {

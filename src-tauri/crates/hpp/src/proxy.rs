@@ -102,7 +102,7 @@ impl Builtin {
         target: &'a url::Url,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
         Box::pin(async move {
-            let engine = self.engine.get()?;
+            let engine = self.engine().await.ok()?;
             engine.predicted_egress(self, target).await
         })
     }

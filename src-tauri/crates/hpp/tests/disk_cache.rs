@@ -904,3 +904,273 @@ async fn headerless_vod_media_and_legacy_zero_ttl_snapshots_reuse_cache() {
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn redirected_public_artwork_is_cached_while_signed_and_tainted_redirects_skip_cache() {
+    use axum::body::Body;
+    let hits = Arc::new(Mutex::new(std::collections::HashMap::<String, usize>::new()));
+    let hits_state = hits.clone();
+    let router = Router::new().route(
+        "/:name",
+        get(move |Path(name): Path<String>| {
+            let hits = hits_state.clone();
+            async move {
+                *hits.lock().unwrap().entry(name.clone()).or_default() += 1;
+                match name.as_str() {
+                    "redir-ok" => axum::http::Response::builder()
+                        .status(StatusCode::FOUND)
+                        .header("location", "/final-ok.png")
+                        .body(Body::empty())
+                        .unwrap(),
+                    "redir-signed" => axum::http::Response::builder()
+                        .status(StatusCode::FOUND)
+                        .header("location", "/final-signed.png?signature=secret")
+                        .body(Body::empty())
+                        .unwrap(),
+                    "redir-tainted" => axum::http::Response::builder()
+                        .status(StatusCode::FOUND)
+                        .header("cache-control", "no-store")
+                        .header("location", "/final-tainted.png")
+                        .body(Body::empty())
+                        .unwrap(),
+                    _ => axum::http::Response::builder()
+                        .status(StatusCode::OK)
+                        .header("cache-control", "public, max-age=60")
+                        .header("content-type", "image/png")
+                        .body(Body::from(b"\x89PNG\r\n\x1a\nredir-img".as_slice()))
+                        .unwrap(),
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    manager.import_code(PLUGIN.into(), None, false).await.unwrap();
+
+    let fetch_all = |mgr: Arc<PluginManager>| {
+        let base = base.clone();
+        async move {
+            let urls: Vec<_> = ["redir-ok", "redir-signed", "redir-tainted"]
+                .into_iter()
+                .map(|p| format!("{base}/{p}"))
+                .collect();
+            let assets = dispatch(
+                &mgr,
+                "assets.prepare".into(),
+                json!({"id":"fixture.disk-cache","assets":urls,"cacheArtwork":true}),
+            )
+            .await
+            .unwrap();
+            let client = reqwest::Client::new();
+            for url in assets["urls"].as_array().unwrap() {
+                client
+                    .get(url.as_str().unwrap())
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .bytes()
+                    .await
+                    .unwrap();
+            }
+            mgr.sessions.release(assets["sessionId"].as_str().unwrap());
+        }
+    };
+    fetch_all(manager.clone()).await;
+    fetch_all(manager.clone()).await;
+
+    let counts = hits.lock().unwrap();
+    assert_eq!(counts["final-ok.png"], 1);
+    assert_eq!(counts["final-signed.png"], 2);
+    assert_eq!(counts["final-tainted.png"], 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn passive_set_cookie_on_public_plugin_still_allows_snapshots_and_artwork_cache() {
+    use axum::{body::Body, routing::post};
+    let hits = Arc::new(Mutex::new(std::collections::HashMap::<String, usize>::new()));
+    let hits_for_get = hits.clone();
+    let hits_for_post = hits.clone();
+    let router = Router::new()
+        .route(
+            "/api.json",
+            post(move || {
+                let hits = hits_for_post.clone();
+                async move {
+                    *hits.lock().unwrap().entry("api.json".into()).or_default() += 1;
+                    axum::http::Response::builder()
+                        .status(StatusCode::OK)
+                        .header("set-cookie", "PHPSESSID=passive123; Path=/")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"title":"被动Cookie公开片源"}"#))
+                        .unwrap()
+                }
+            }),
+        )
+        .route(
+            "/passive.png",
+            get(move || {
+                let hits = hits_for_get.clone();
+                async move {
+                    *hits.lock().unwrap().entry("passive.png".into()).or_default() += 1;
+                    axum::http::Response::builder()
+                        .status(StatusCode::OK)
+                        .header("set-cookie", "PHPSESSID=img456; Path=/")
+                        .header("cache-control", "public, max-age=60")
+                        .header("content-type", "image/png")
+                        .body(Body::from(b"\x89PNG\r\n\x1a\npassive-img".as_slice()))
+                        .unwrap()
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let manager = open();
+    let code = format!(
+        r#"export const meta = {{id:'fixture.passive',name:'Passive',version:'1.0.0',protocol:1,allowInsecureHttp:true}};
+        export default hg => ({{
+          media: {{
+            async getDetail({{id}}) {{
+              if (id === 'explicit') {{
+                await hg.cookies.set({{url:'{base}/',cookie:{{name:'sid',value:'secret',path:'/'}}}});
+              }}
+              const r = await hg.http.fetch({{url:'{base}/api.json',method:'POST',headers:{{'X-Requested-With':'XMLHttpRequest'}},body:'{{}}'}});
+              return {{
+                id: '{base}/detail.php?id=' + id,
+                title: JSON.parse(r.data).title,
+                cover: {{ url: '{base}/passive.png', headers: {{ referer: '{base}/' }} }},
+                playlists: [{{id:'main',episodes:[{{id:'ep1',index:1}}]}}]
+              }};
+            }},
+            resolvePlayback() {{ return {{streams:[]}}; }}
+          }}
+        }});"#
+    );
+    manager.import_code(code, None, false).await.unwrap();
+
+    // First call receives passive Set-Cookie, uses POST + harmless header + query URL ID + object ImageRef.
+    dispatch(
+        &manager,
+        "call".into(),
+        json!({"id":"fixture.passive","method":"media.getDetail","args":{"id":"42"},"requestId":"r1","saveSnapshot":true}),
+    )
+    .await
+    .unwrap();
+    // Second call sends the passive PHPSESSID cookie back; image must still hit disk cache.
+    let fetch_img = |mgr: Arc<PluginManager>| {
+        let base = base.clone();
+        async move {
+            let assets = dispatch(
+                &mgr,
+                "assets.prepare".into(),
+                json!({"id":"fixture.passive","assets":[{"url":format!("{base}/passive.png"),"headers":{"referer":format!("{base}/")}}],"cacheArtwork":true}),
+            )
+            .await
+            .unwrap();
+            reqwest::Client::new()
+                .get(assets["urls"][0].as_str().unwrap())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            mgr.sessions.release(assets["sessionId"].as_str().unwrap());
+        }
+    };
+    fetch_img(manager.clone()).await;
+    fetch_img(manager.clone()).await;
+    assert_eq!(hits.lock().unwrap()["passive.png"], 1);
+
+    // Snapshot survived restart with query ID and object cover referer intact.
+    drop(manager);
+    let reopened = open();
+    let snap = dispatch(
+        &reopened,
+        "content.snapshot".into(),
+        json!({"id":"fixture.passive","method":"media.getDetail","args":{"id":"42"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(snap["title"], "被动Cookie公开片源");
+    assert_eq!(snap["id"], format!("{base}/detail.php?id=42"));
+    assert_eq!(snap["cover"]["url"], format!("{base}/passive.png"));
+    assert_eq!(snap["cover"]["headers"]["referer"], format!("{base}/"));
+
+    // Explicit hg.cookies.set disables content snapshots.
+    dispatch(
+        &reopened,
+        "call".into(),
+        json!({"id":"fixture.passive","method":"media.getDetail","args":{"id":"explicit"},"requestId":"r2","saveSnapshot":true}),
+    )
+    .await
+    .unwrap();
+    let blocked = dispatch(
+        &reopened,
+        "content.snapshot".into(),
+        json!({"id":"fixture.passive","method":"media.getDetail","args":{"id":"explicit"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(blocked, Value::Null);
+    server.abort();
+}
+
+#[tokio::test]
+async fn home_snapshot_also_populates_standard_category_list_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Arc::new(PluginManager::open(dir.path().into()).unwrap());
+    let manager = open();
+    let code = PLUGIN.replace(
+        "({ media:",
+        r#"({ catalog: {
+      getCategories() { return [{ id: "featured", label: "Featured" }]; },
+      list({ categoryId }) { return { items: [{ id: categoryId, title: categoryId }] }; }
+    }, media:"#,
+    );
+    manager.import_code(code, None, false).await.unwrap();
+    dispatch(
+        &manager,
+        "call".into(),
+        json!({
+            "id":"fixture.disk-cache",
+            "method":"catalog.list",
+            "args":{"categoryId":"featured","limit":20},
+            "requestId":"home-dual",
+            "saveSnapshot":"home"
+        }),
+    )
+    .await
+    .unwrap();
+
+    drop(manager);
+    let reopened = open();
+    let home = dispatch(
+        &reopened,
+        "content.snapshot".into(),
+        json!({"id":"fixture.disk-cache","method":"catalog.list","args":"home"}),
+    )
+    .await
+    .unwrap();
+    let standard = dispatch(
+        &reopened,
+        "content.snapshot".into(),
+        json!({"id":"fixture.disk-cache","method":"catalog.list","args":{"categoryId":"featured","limit":20}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(home["items"][0]["id"], "featured");
+    assert_eq!(standard["items"][0]["id"], "featured");
+}

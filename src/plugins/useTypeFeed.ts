@@ -3,6 +3,7 @@ import { isMobile } from "../environment";
 import { pluginError, type InstalledPlugin } from "./client";
 import type { MediaItem, Page } from "./protocol";
 import { SearchIndex, type SearchGroup, type SearchHit } from "./searchModel";
+import { peekMetadata } from "./metadataCache";
 import { usePluginRequests } from "./usePluginRequests";
 import { overrideKey, type ClassifiedCategory } from "./categoryTaxonomy";
 
@@ -282,14 +283,32 @@ export function useTypeFeed({
     const targetMap = new Map<string, TypeFeedTarget>();
     const states = new Map<string, TargetState>();
     const queue: FeedJob[] = [];
+    const index = new SearchIndex();
+    const completedFirst = new Set<string>();
+    let groups: readonly SearchGroup[] = [];
 
     nextTargets.forEach((target, idx) => {
       const targetKey = overrideKey(target.plugin.meta.id, target.category.categoryId);
       if (targetMap.has(targetKey)) return;
       targetMap.set(targetKey, target);
       if (idx < INITIAL_WAVE_SIZE) {
-        states.set(targetKey, { kind: "queued" });
-        queue.push({ kind: "first", target, refresh: forceRefresh });
+        const cached = !forceRefresh
+          ? peekMetadata<Page<MediaItem>>(target.plugin, "catalog.list", {
+              categoryId: target.category.categoryId,
+              cursor: undefined,
+              limit: PAGE_LIMIT,
+            })
+          : undefined;
+        if (cached !== undefined) {
+          const deduped = dedupePage(undefined, cached, new Set<string>(), target.plugin.meta.id);
+          states.set(targetKey, { kind: "ready", page: deduped.page, pagination: deduped.pagination });
+          completedFirst.add(targetKey);
+          if (deduped.added.length) groups = index.append(deduped.added);
+          if (cached.items.length) onSamplesRef.current?.(targetKey, cached.items);
+        } else {
+          states.set(targetKey, { kind: "queued" });
+          queue.push({ kind: "first", target, refresh: forceRefresh });
+        }
       } else {
         states.set(targetKey, { kind: "deferred" });
       }
@@ -301,11 +320,11 @@ export function useTypeFeed({
       targets: [...targetMap.values()],
       targetMap,
       states,
-      index: new SearchIndex(),
-      groups: [],
+      index,
+      groups,
       queue,
       consumed: new Map(),
-      completedFirst: new Set(),
+      completedFirst,
     };
     active.current = work;
     publish(work);

@@ -428,19 +428,25 @@ async fn dispatch_inner(
             let id = text(p, "id")?;
             let method = text(p, "method")?;
             let request_id = text(p, "requestId")?;
-            let snapshot = match (method, &p["saveSnapshot"]) {
+            let (snapshot, extra_snapshot) = match (method, &p["saveSnapshot"]) {
                 ("catalog.list", scope @ Value::String(name))
                     if name == "home" && p["args"]["cursor"].is_null() =>
                 {
-                    manager.content_ticket(id, method, scope).await
+                    (
+                        manager.content_ticket(id, method, scope).await,
+                        manager.content_ticket(id, method, &p["args"]).await,
+                    )
                 }
-                (_, Value::Bool(true)) => manager.content_ticket(id, method, &p["args"]).await,
-                _ => None,
+                (_, Value::Bool(true)) => (manager.content_ticket(id, method, &p["args"]).await, None),
+                _ => (None, None),
             };
             let result = Box::pin(manager.call_scoped(id, method, crate::wire::Transfer::from_json(p["args"].clone()),
                 request_id.into(), false, p["refreshHttp"] == true)).await?.json();
             if let Some(snapshot) = snapshot {
                 manager.save_content_snapshot(snapshot, id, result.clone()).await;
+            }
+            if let Some(extra_snapshot) = extra_snapshot {
+                manager.save_content_snapshot(extra_snapshot, id, result.clone()).await;
             }
             result
         }

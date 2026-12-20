@@ -1238,3 +1238,107 @@ async fn draft_proxy_and_node_tests_use_scoped_host_resolver() {
     origin_task.abort();
     proxy_task.abort();
 }
+
+#[tokio::test]
+async fn builtin_proxy_cold_start_image_cache_hits_disk_before_any_api_call() {
+    let _serial = PROXY_TEST_SERIAL.lock().await;
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let origin_base = format!("http://{origin_addr}");
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_for_origin = hits.clone();
+    let origin_task = tokio::spawn(async move {
+        let routes = axum::Router::new().route(
+            "/poster.png",
+            axum::routing::get(move || {
+                let hits = hits_for_origin.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    axum::http::Response::builder()
+                        .status(axum::http::StatusCode::OK)
+                        .header("cache-control", "public, max-age=60")
+                        .header("content-type", "image/png")
+                        .body(axum::body::Body::from(b"\x89PNG\r\n\x1a\nbuiltin-cold".as_slice()))
+                        .unwrap()
+                }
+            }),
+        );
+        axum::serve(origin, routes).await.unwrap();
+    });
+
+    let (connected, mut evidence) = tokio::sync::mpsc::unbounded_channel();
+    let (proxy_port, proxy_task) = node(
+        origin_addr,
+        "cold-img-node",
+        connected,
+        Arc::new(AtomicU16::new(200)),
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        proxy::bind(dir.path());
+        Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap())
+    };
+    let fetch_poster = |manager: Arc<PluginManager>, base: String| async move {
+        let assets = dispatch(
+            &manager,
+            "assets.prepare".into(),
+            json!({"id":"fixture.builtin-img","assets":[format!("{base}/poster.png")],"cacheArtwork":true}),
+        )
+        .await
+        .unwrap();
+        let body = reqwest::Client::new()
+            .get(assets["urls"][0].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        manager
+            .sessions
+            .release(assets["sessionId"].as_str().unwrap());
+        body
+    };
+
+    let manager = open();
+    let yaml = format!(
+        "mode: rule\nproxies:\n  - {{ name: ColdNode, type: http, server: 127.0.0.1, port: {proxy_port} }}\nproxy-groups:\n  - {{ name: ColdGroup, type: select, proxies: [ColdNode] }}\nrules: [ 'MATCH,ColdGroup' ]\n"
+    );
+    let draft = dispatch(
+        &manager,
+        "proxy.prepare".into(),
+        json!({"input":{"kind":"yaml","name":"ColdCache","yaml":yaml}}),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"builtin","policy":"proxy","draftId":draft["draftId"]}),
+    )
+    .await
+    .unwrap();
+    let code = "export const meta={id:'fixture.builtin-img',name:'BuiltinImg',version:'1.0.0',protocol:1,allowInsecureHttp:true};
+        export default ()=>({media:{getDetail(){},resolvePlayback(){return {streams:[]};}}});";
+    manager.import_code(code.into(), None, false).await.unwrap();
+
+    let first = fetch_poster(manager.clone(), origin_base.clone()).await;
+    assert_eq!(first.as_ref(), b"\x89PNG\r\n\x1a\nbuiltin-cold");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(evidence.try_recv(), Ok("cold-img-node"));
+
+    // Cold restart with NO API calls beforehand must initialize engine prediction and hit disk.
+    drop(manager);
+    let restarted = open();
+    let second = fetch_poster(restarted, origin_base).await;
+    assert_eq!(second.as_ref(), b"\x89PNG\r\n\x1a\nbuiltin-cold");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(evidence.try_recv().is_err());
+
+    origin_task.abort();
+    proxy_task.abort();
+}

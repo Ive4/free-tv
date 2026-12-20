@@ -1639,6 +1639,17 @@ impl PluginManager {
             .then(|| json!([plugin.code_digest, plugin.entry.endpoint, plugin.entry.site_override, plugin.entry.settings, plugin.entry.image_rules]))
     }
 
+    pub(crate) async fn is_public_artwork_provider(&self, id: &str) -> bool {
+        let Ok(plugin) = self.get(id).await else {
+            return false;
+        };
+        let plugin = plugin.lock().await;
+        !plugin.network.has_web_login()
+            && self.methods(&plugin).is_some_and(|methods| {
+                !methods.iter().any(|method| method.starts_with("auth."))
+            })
+    }
+
     pub(crate) async fn http_cache_bytes(&self, clear: bool) -> usize {
         let mut total = self.sessions.playlist_cache_bytes(clear);
         let plugins: Vec<_> = self.plugins.read().await.values().cloned().collect();

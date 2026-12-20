@@ -43,7 +43,17 @@ export function useCategoryDirectoryIndex({
   sampleRefinements?: ReadonlyMap<string, VideoCategoryType>;
 }) {
   const scanRequest = usePluginRequests();
-  const [trees, setTrees] = useState<Record<string, TreeEntry>>({});
+  const [trees, setTrees] = useState<Record<string, TreeEntry>>(() => {
+    const initial: Record<string, TreeEntry> = {};
+    for (const plugin of plugins) {
+      if (!plugin.methods.includes("catalog.getCategories")) continue;
+      const l1 = peekMetadata<Category[]>(plugin, "catalog.getCategories", {});
+      if (l1 !== undefined) {
+        initial[plugin.meta.id] = { revision: plugin.revision, categories: l1 };
+      }
+    }
+    return initial;
+  });
   const [scanErrors, setScanErrors] = useState<Record<string, string>>({});
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState({ done: 0, total: 0 });

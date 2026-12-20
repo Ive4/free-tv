@@ -43,6 +43,52 @@ fn preserved_304_headers(upstream: &HeaderMap, saved: &Metadata) -> HeaderMap {
     out
 }
 
+fn artwork_cache_control(meta: &Metadata) -> String {
+    match meta.remaining_ttl_secs() {
+        None => "private, max-age=300".into(),
+        Some(0) => "no-store".into(),
+        Some(secs) => format!("private, max-age={}", secs.min(300)),
+    }
+}
+
+async fn resolve_write_ticket(
+    manager: &PluginManager,
+    kind: CacheKind,
+    owner: &str,
+    make_identity: impl Fn(&str) -> Value,
+    cancel: &CancellationToken,
+    ticket: Option<Ticket>,
+    pre_route_key: Option<&str>,
+    actual_route_key: Option<&str>,
+    can_write: bool,
+    is_server_error: bool,
+) -> Option<Ticket> {
+    let same_egress = pre_route_key.is_some() && actual_route_key == pre_route_key;
+    if can_write {
+        if same_egress && ticket.is_some() {
+            ticket
+        } else {
+            drop(ticket);
+            let actual_rk = actual_route_key?;
+            manager
+                .disk_cache
+                .start(kind, owner, make_identity(actual_rk), cancel)
+                .await
+                .ok()
+                .flatten()
+        }
+    } else {
+        if same_egress && !is_server_error {
+            if let Some(ticket) = ticket {
+                ticket.finish(None).await;
+            }
+        } else {
+            drop(ticket);
+        }
+        None
+    }
+}
+
 pub(super) enum CandidateFetch {
     Hit(Response<Body>),
     Uncacheable,
@@ -58,44 +104,53 @@ pub(super) async fn proxy_buffered_image(
 ) -> Result<CandidateFetch> {
     let (network, revision) = &session.providers[&resource.provider];
     let headers = network::headers(&resource.headers)?;
-    let Some(target) = network.cache_target_for(&resource.url, &headers, true) else {
+    let allow_passive_cookies = manager.is_public_artwork_provider(&resource.provider).await;
+    let Some(target) = network.cache_target_for(&resource.url, &headers, true, allow_passive_cookies) else {
         return Ok(CandidateFetch::Uncacheable);
     };
     let Some(scope) = manager.disk_media_scope(&resource.provider, revision).await else {
         return Ok(CandidateFetch::Uncacheable);
     };
-    route.prefer_proxy(resource.proxy_hint);
-    let Some(route_key) = network.cache_route_key(route, &target).await else {
+    if !manager.disk_cache.is_enabled(kind) {
         return Ok(CandidateFetch::Uncacheable);
-    };
-    let image_transform = (!resource.transforms["image"].is_null()).then(|| &resource.transforms["image"]);
-    let mut identity = json!([
-        target.as_str(),
-        resource.headers,
-        scope,
-        network.strict(),
-        route_key
-    ]);
-    if let Some(tx) = image_transform {
-        identity = json!(["image-transform", tx, identity]);
     }
-    let Some(mut ticket) = manager
-        .disk_cache
-        .start(kind, &resource.provider, identity, &session.cancel)
-        .await?
-    else {
-        return Ok(CandidateFetch::Uncacheable);
+    route.prefer_proxy(resource.proxy_hint);
+    let image_transform = (!resource.transforms["image"].is_null()).then(|| &resource.transforms["image"]);
+    let make_identity = |route_key: &str| {
+        let mut identity = json!([
+            target.as_str(),
+            resource.headers,
+            scope,
+            network.strict(),
+            route_key
+        ]);
+        if let Some(tx) = image_transform {
+            identity = json!(["image-transform", tx, identity]);
+        }
+        identity
+    };
+    let pre_route_key = network.cache_route_key(route, &target).await;
+    let mut ticket = if let Some(route_key) = pre_route_key.as_deref() {
+        manager
+            .disk_cache
+            .start(kind, &resource.provider, make_identity(route_key), &session.cancel)
+            .await?
+    } else {
+        None
     };
     if session.cancel.is_cancelled() {
         return Err(PluginError::cancelled());
     }
-    if network.cache_target_for(&resource.url, &headers, true).is_none() {
+    if network
+        .cache_target_for(&resource.url, &headers, true, allow_passive_cookies)
+        .is_none()
+    {
         return Ok(CandidateFetch::Uncacheable);
     }
-    let old = ticket.entry.take();
+    let old = ticket.as_mut().and_then(|t| t.entry.take());
     if old.as_ref().is_some_and(|entry| entry.meta.fresh()) {
         let entry = old.unwrap();
-        return Ok(CandidateFetch::Hit(cached(&entry.meta, entry.body, false)));
+        return Ok(CandidateFetch::Hit(cached(&entry.meta, entry.body, false, true)));
     }
     let validator = old.as_ref().and_then(|entry| entry.meta.validator());
     let send_upstream = |validator| {
@@ -151,36 +206,37 @@ pub(super) async fn proxy_buffered_image(
         Ok(res) => res,
         Err(failed) => return Ok(failed),
     };
-    let same_egress = |response: &reqwest::Response| {
+    let egress_path = |response: &reqwest::Response| {
         response
             .extensions()
             .get::<network::Egress>()
-            .and_then(|egress| egress.path.as_deref())
-            == Some(route_key.as_str())
+            .and_then(|egress| egress.path.clone())
     };
+    let mut actual_route_key = egress_path(&upstream);
+    let same_egress = pre_route_key.is_some() && actual_route_key == pre_route_key;
     if upstream.status() == StatusCode::NOT_MODIFIED
-        && !(Network::cacheable_response(&upstream, &target) && same_egress(&upstream))
+        && !(Network::cacheable_artwork_response(&upstream, &target, allow_passive_cookies) && same_egress)
     {
         upstream = match map_fetch_error(send_upstream(None).await)? {
             Ok(res) => res,
             Err(failed) => return Ok(failed),
         };
+        actual_route_key = egress_path(&upstream);
     }
     let status = upstream.status();
     let final_url = upstream.url().to_string();
-    let allowed = Network::cacheable_response(&upstream, &target) && same_egress(&upstream);
+    let same_egress = pre_route_key.is_some() && actual_route_key == pre_route_key;
+    let is_cacheable = Network::cacheable_artwork_response(&upstream, &target, allow_passive_cookies);
+    let allowed = is_cacheable && actual_route_key.is_some();
+    let public_only = target.query().is_some() || upstream.url().query().is_some();
     let freshness = |headers: &HeaderMap, previous: Option<&Metadata>| {
-        if target.query().is_some() {
-            Metadata::with_ttl(headers, previous, u64::MAX, u64::MAX, true)
-        } else {
-            Metadata::refreshed(headers, previous, kind)
-        }
+        Metadata::refreshed_artwork(headers, previous, public_only, allow_passive_cookies)
     };
-    if status == StatusCode::NOT_MODIFIED && allowed {
-        if let Some(entry) = old {
+    if status == StatusCode::NOT_MODIFIED && is_cacheable && same_egress {
+        if let (Some(entry), Some(ticket)) = (old, ticket.take()) {
             let refreshed_headers = preserved_304_headers(upstream.headers(), &entry.meta);
             let meta = freshness(&refreshed_headers, Some(&entry.meta));
-            let response = cached(meta.as_ref().unwrap_or(&entry.meta), entry.body.clone(), false);
+            let response = cached(meta.as_ref().unwrap_or(&entry.meta), entry.body.clone(), false, true);
             ticket
                 .finish(meta.map(|meta| Entry {
                     meta,
@@ -197,9 +253,19 @@ pub(super) async fn proxy_buffered_image(
         .unwrap_or("")
         .to_owned();
     if !status.is_success() {
-        if !status.is_server_error() {
-            ticket.finish(None).await;
-        }
+        resolve_write_ticket(
+            manager,
+            kind,
+            &resource.provider,
+            make_identity,
+            &session.cancel,
+            ticket,
+            pre_route_key.as_deref(),
+            actual_route_key.as_deref(),
+            false,
+            status.is_server_error(),
+        )
+        .await;
         let sample = crate::repair::make_failure_sample(
             super::issue_kind_for_status(status),
             &final_url,
@@ -218,7 +284,19 @@ pub(super) async fn proxy_buffered_image(
         match super::image::decrypt_aes_cbc_image(tx, &upstream_ct, data) {
             Ok((plain, norm_ct, _)) => (plain, norm_ct),
             Err(err) => {
-                ticket.finish(None).await;
+                resolve_write_ticket(
+                    manager,
+                    kind,
+                    &resource.provider,
+                    make_identity,
+                    &session.cancel,
+                    ticket,
+                    pre_route_key.as_deref(),
+                    actual_route_key.as_deref(),
+                    false,
+                    false,
+                )
+                .await;
                 let sample = crate::repair::make_failure_sample(
                     crate::repair::ImageIssueKind::DecryptFailed,
                     &final_url,
@@ -242,7 +320,19 @@ pub(super) async fn proxy_buffered_image(
         };
         (data, ct)
     } else {
-        ticket.finish(None).await;
+        resolve_write_ticket(
+            manager,
+            kind,
+            &resource.provider,
+            make_identity,
+            &session.cancel,
+            ticket,
+            pre_route_key.as_deref(),
+            actual_route_key.as_deref(),
+            false,
+            false,
+        )
+        .await;
         let issue = super::image::classify_non_image(&upstream_ct, &data)
             .unwrap_or(crate::repair::ImageIssueKind::EncryptedOrNonImage);
         let sample = crate::repair::make_failure_sample(
@@ -268,13 +358,28 @@ pub(super) async fn proxy_buffered_image(
             meta,
             body: plain.clone(),
         });
-    ticket.finish(entry).await;
-    Ok(CandidateFetch::Hit(super::bounded_response(
-        plain,
-        &norm_ct,
-        Method::GET,
-        &HeaderMap::new(),
-    )?))
+    let cache_control = entry.as_ref().map(|e| artwork_cache_control(&e.meta));
+    let write_ticket = resolve_write_ticket(
+        manager,
+        kind,
+        &resource.provider,
+        make_identity,
+        &session.cancel,
+        ticket,
+        pre_route_key.as_deref(),
+        actual_route_key.as_deref(),
+        entry.is_some(),
+        false,
+    )
+    .await;
+    if let Some(write_ticket) = write_ticket {
+        write_ticket.finish(entry).await;
+    }
+    let mut response = super::bounded_response(plain, &norm_ct, Method::GET, &HeaderMap::new())?;
+    if let Some(cc) = cache_control.and_then(|v| HeaderValue::from_str(&v).ok()) {
+        response.headers_mut().insert("cache-control", cc);
+    }
+    Ok(CandidateFetch::Hit(response))
 }
 
 pub(super) async fn proxy(
@@ -290,56 +395,67 @@ pub(super) async fn proxy(
     let subtitle = resource.subtitle_format.as_deref();
     let image_transform = (artwork && !resource.transforms["image"].is_null())
         .then(|| &resource.transforms["image"]);
-    let Some(target) = network.cache_target_for(&resource.url, &headers, artwork) else {
+    let allow_passive_cookies =
+        artwork && manager.is_public_artwork_provider(&resource.provider).await;
+    let Some(target) =
+        network.cache_target_for(&resource.url, &headers, artwork, allow_passive_cookies)
+    else {
         return Ok(None);
     };
     let Some(scope) = manager.disk_media_scope(&resource.provider, revision).await else {
         return Ok(None);
     };
+    if !manager.disk_cache.is_enabled(kind) {
+        return Ok(None);
+    }
     route.prefer_proxy(resource.proxy_hint);
-    let Some(route_key) = network.cache_route_key(route, &target).await else {
-        return Ok(None);
+    let make_identity = |route_key: &str| {
+        let mut identity = json!([
+            target.as_str(),
+            resource.headers,
+            scope,
+            network.strict(),
+            route_key
+        ]);
+        if let Some(format) = subtitle {
+            identity = json!(["subtitle", format, identity]);
+        }
+        if let Some(tx) = image_transform {
+            identity = json!(["image-transform", tx, identity]);
+        }
+        identity
     };
-    let mut identity = json!([
-        target.as_str(),
-        resource.headers,
-        scope,
-        network.strict(),
-        route_key
-    ]);
-    if let Some(format) = subtitle {
-        identity = json!(["subtitle", format, identity]);
-    }
-    if let Some(tx) = image_transform {
-        identity = json!(["image-transform", tx, identity]);
-    }
-    let Some(mut ticket) = manager
-        .disk_cache
-        .start(kind, &resource.provider, identity, &session.cancel)
-        .await?
-    else {
-        return Ok(None);
+    let pre_route_key = network.cache_route_key(route, &target).await;
+    let mut ticket = if let Some(route_key) = pre_route_key.as_deref() {
+        manager
+            .disk_cache
+            .start(kind, &resource.provider, make_identity(route_key), &session.cancel)
+            .await?
+    } else {
+        None
     };
     if session.cancel.is_cancelled() {
         return Err(PluginError::cancelled());
     }
     if network
-        .cache_target_for(&resource.url, &headers, artwork)
+        .cache_target_for(&resource.url, &headers, artwork, allow_passive_cookies)
         .is_none()
     {
         return Ok(None);
     }
-    let old = ticket.entry.take();
+    let old = ticket.as_mut().and_then(|t| t.entry.take());
     if old.as_ref().is_some_and(|entry| entry.meta.fresh()) {
         let entry = old.unwrap();
         if artwork {
             manager.image_diagnostics.record_ok(&resource.provider);
         }
+        let route_key = pre_route_key.unwrap();
         let via_proxy = route_key != "direct";
         let mut response = cached(
             &entry.meta,
             entry.body,
             subtitle == Some("srt"),
+            artwork,
         );
         response.extensions_mut().insert(network::Egress {
             path: Some(route_key),
@@ -414,14 +530,19 @@ pub(super) async fn proxy(
         upstream.status(),
         egress.as_ref(),
     )?;
-    let same_egress = |egress: Option<&network::Egress>| {
-        egress.and_then(|e| e.path.as_deref()) == Some(route_key.as_str())
+    let mut actual_route_key = egress.as_ref().and_then(|e| e.path.clone());
+    let is_cacheable = |response: &reqwest::Response| {
+        if artwork {
+            Network::cacheable_artwork_response(response, &target, allow_passive_cookies)
+        } else {
+            Network::cacheable_response(response, &target)
+        }
     };
-    if upstream.status() == StatusCode::NOT_MODIFIED
-        && !(Network::cacheable_response(&upstream, &target) && same_egress(egress.as_ref()))
-    {
+    let same_egress = pre_route_key.is_some() && actual_route_key == pre_route_key;
+    if upstream.status() == StatusCode::NOT_MODIFIED && !(is_cacheable(&upstream) && same_egress) {
         upstream = map_disk_error(send_upstream(None).await)?;
         egress = upstream.extensions().get::<network::Egress>().cloned();
+        actual_route_key = egress.as_ref().and_then(|e| e.path.clone());
         super::check_session_egress(
             session,
             resource,
@@ -432,16 +553,21 @@ pub(super) async fn proxy(
         )?;
     }
     let status = upstream.status();
-    let allowed = Network::cacheable_response(&upstream, &target) && same_egress(egress.as_ref());
+    let same_egress = pre_route_key.is_some() && actual_route_key == pre_route_key;
+    let cacheable = is_cacheable(&upstream);
+    let allowed = cacheable && actual_route_key.is_some();
+    let public_only = target.query().is_some() || upstream.url().query().is_some();
     let freshness = |headers: &HeaderMap, previous: Option<&Metadata>| {
-        if target.query().is_some() {
+        if artwork {
+            Metadata::refreshed_artwork(headers, previous, public_only, allow_passive_cookies)
+        } else if target.query().is_some() {
             Metadata::with_ttl(headers, previous, u64::MAX, u64::MAX, true)
         } else {
             Metadata::refreshed(headers, previous, kind)
         }
     };
-    if status == StatusCode::NOT_MODIFIED && allowed {
-        if let Some(entry) = old {
+    if status == StatusCode::NOT_MODIFIED && cacheable && same_egress {
+        if let (Some(entry), Some(ticket)) = (old, ticket.take()) {
             if artwork {
                 manager.image_diagnostics.record_ok(&resource.provider);
             }
@@ -458,9 +584,10 @@ pub(super) async fn proxy(
                 meta.as_ref().unwrap_or(&entry.meta),
                 entry.body.clone(),
                 subtitle == Some("srt"),
+                artwork,
             );
             response.extensions_mut().insert(network::Egress {
-                path: Some(route_key),
+                path: pre_route_key,
                 via_proxy: egress.is_some_and(|e| e.via_proxy),
             });
             ticket
@@ -474,9 +601,19 @@ pub(super) async fn proxy(
     }
     if subtitle == Some("srt") {
         if !status.is_success() {
-            if !status.is_server_error() {
-                ticket.finish(None).await;
-            }
+            resolve_write_ticket(
+                manager,
+                kind,
+                &resource.provider,
+                make_identity,
+                &session.cancel,
+                ticket,
+                pre_route_key.as_deref(),
+                actual_route_key.as_deref(),
+                false,
+                status.is_server_error(),
+            )
+            .await;
             return Ok(Some(
                 Response::builder()
                     .status(status)
@@ -499,7 +636,22 @@ pub(super) async fn proxy(
                 meta,
                 body: bytes.clone(),
             });
-        ticket.finish(entry).await;
+        let write_ticket = resolve_write_ticket(
+            manager,
+            kind,
+            &resource.provider,
+            make_identity,
+            &session.cancel,
+            ticket,
+            pre_route_key.as_deref(),
+            actual_route_key.as_deref(),
+            entry.is_some(),
+            false,
+        )
+        .await;
+        if let Some(write_ticket) = write_ticket {
+            write_ticket.finish(entry).await;
+        }
         return super::bounded_response(
             bytes,
             "text/vtt; charset=utf-8",
@@ -524,9 +676,19 @@ pub(super) async fn proxy(
                     None,
                 ),
             );
-            if !status.is_server_error() {
-                ticket.finish(None).await;
-            }
+            resolve_write_ticket(
+                manager,
+                kind,
+                &resource.provider,
+                make_identity,
+                &session.cancel,
+                ticket,
+                pre_route_key.as_deref(),
+                actual_route_key.as_deref(),
+                false,
+                status.is_server_error(),
+            )
+            .await;
             return Ok(Some(
                 Response::builder()
                     .status(status)
@@ -545,7 +707,19 @@ pub(super) async fn proxy(
         let (plain, norm_ct, _) = match super::image::decrypt_aes_cbc_image(tx, &upstream_ct, data) {
             Ok(ok) => ok,
             Err(err) => {
-                ticket.finish(None).await;
+                resolve_write_ticket(
+                    manager,
+                    kind,
+                    &resource.provider,
+                    make_identity,
+                    &session.cancel,
+                    ticket,
+                    pre_route_key.as_deref(),
+                    actual_route_key.as_deref(),
+                    false,
+                    false,
+                )
+                .await;
                 manager.image_diagnostics.record_failure(
                     &resource.provider,
                     crate::repair::make_failure_sample(
@@ -571,8 +745,28 @@ pub(super) async fn proxy(
                 meta,
                 body: plain.clone(),
             });
-        ticket.finish(entry).await;
-        return super::bounded_response(plain, &norm_ct, Method::GET, &HeaderMap::new()).map(Some);
+        let cache_control = entry.as_ref().map(|e| artwork_cache_control(&e.meta));
+        let write_ticket = resolve_write_ticket(
+            manager,
+            kind,
+            &resource.provider,
+            make_identity,
+            &session.cancel,
+            ticket,
+            pre_route_key.as_deref(),
+            actual_route_key.as_deref(),
+            entry.is_some(),
+            false,
+        )
+        .await;
+        if let Some(write_ticket) = write_ticket {
+            write_ticket.finish(entry).await;
+        }
+        let mut response = super::bounded_response(plain, &norm_ct, Method::GET, &HeaderMap::new())?;
+        if let Some(cc) = cache_control.and_then(|v| HeaderValue::from_str(&v).ok()) {
+            response.headers_mut().insert("cache-control", cc);
+        }
+        return Ok(Some(response));
     }
     let total_content_length = upstream
         .content_length()
@@ -663,9 +857,32 @@ pub(super) async fn proxy(
         && total_content_length.is_none_or(|size| size <= MAX_RESOURCE as u64))
     .then(|| freshness(&effective_headers, None))
     .flatten();
+    if artwork {
+        if let (Some(cc), Some(headers)) = (
+            meta.as_ref()
+                .map(artwork_cache_control)
+                .and_then(|v| HeaderValue::from_str(&v).ok()),
+            response.headers_mut(),
+        ) {
+            headers.insert("cache-control", cc);
+        }
+    }
+    let write_ticket = resolve_write_ticket(
+        manager,
+        kind,
+        &resource.provider,
+        make_identity,
+        &session.cancel,
+        ticket,
+        pre_route_key.as_deref(),
+        actual_route_key.as_deref(),
+        meta.is_some(),
+        status.is_server_error(),
+    )
+    .await;
     let stream = response_body(
         upstream,
-        ticket,
+        write_ticket,
         meta,
         None,
         total_content_length.map(|len| len as usize),
@@ -680,7 +897,7 @@ pub(super) async fn proxy(
 
 async fn response_body(
     upstream: reqwest::Response,
-    ticket: Ticket,
+    ticket: Option<Ticket>,
     meta: Option<Metadata>,
     prefix: Option<usize>,
     content_length: Option<usize>,
@@ -689,7 +906,7 @@ async fn response_body(
     logger: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     log_context: String,
 ) -> Body {
-    if let Some(meta) = meta {
+    if let (Some(ticket), Some(meta)) = (ticket, meta) {
         let length = prefix.or(content_length);
         let capture = Capture {
             upstream,
@@ -757,9 +974,6 @@ async fn response_body(
             Ok(Some((chunk, capture)))
         }))
     } else {
-        if !upstream.status().is_server_error() {
-            ticket.finish(None).await;
-        }
         super::timed_upstream_body(
             upstream,
             pending_first,
@@ -794,29 +1008,33 @@ pub(super) async fn progressive(
     let Some(scope) = manager.disk_media_scope(&resource.provider, revision).await else {
         return Ok(None);
     };
+    if !manager.disk_cache.is_enabled(CacheKind::Video) {
+        return Ok(None);
+    }
     route.prefer_proxy(resource.proxy_hint);
-    let Some(route_key) = network.cache_route_key(route, &target).await else {
-        return Ok(None);
+    let make_identity = |route_key: &str| {
+        json!([
+            "mp4-prefix",
+            target.as_str(),
+            resource.headers,
+            scope,
+            network.strict(),
+            route_key
+        ])
     };
-    let identity = json!([
-        "mp4-prefix",
-        target.as_str(),
-        resource.headers,
-        scope,
-        network.strict(),
-        route_key
-    ]);
-    let Some(mut ticket) = manager
-        .disk_cache
-        .start(
-            CacheKind::Video,
-            &resource.provider,
-            identity,
-            &session.cancel,
-        )
-        .await?
-    else {
-        return Ok(None);
+    let pre_route_key = network.cache_route_key(route, &target).await;
+    let mut ticket = if let Some(route_key) = pre_route_key.as_deref() {
+        manager
+            .disk_cache
+            .start(
+                CacheKind::Video,
+                &resource.provider,
+                make_identity(route_key),
+                &session.cancel,
+            )
+            .await?
+    } else {
+        None
     };
     if session.cancel.is_cancelled() {
         return Err(PluginError::cancelled());
@@ -843,7 +1061,10 @@ pub(super) async fn progressive(
         .await
         .map_err(|_| PluginError::timeout())?
     };
-    if let Some(entry) = ticket.entry.take() {
+    if let (Some(route_key), Some(entry)) = (
+        pre_route_key.as_deref(),
+        ticket.as_mut().and_then(|t| t.entry.take()),
+    ) {
         let saved = entry.meta.response_headers();
         if let Some((0, end, total)) = parsed_range(&saved) {
             if end + 1 == entry.body.len() as u64 {
@@ -861,7 +1082,7 @@ pub(super) async fn progressive(
                                     .extensions()
                                     .get::<network::Egress>()
                                     .and_then(|egress| egress.path.as_deref())
-                                    == Some(route_key.as_str()) =>
+                                    == Some(route_key) =>
                         {
                             Metadata::refreshed(
                                 response.headers(),
@@ -893,19 +1114,21 @@ pub(super) async fn progressive(
                     .await?
                     {
                         if needs_validation {
-                            ticket
-                                .finish(Some(Entry {
-                                    meta,
-                                    body: data.to_vec(),
-                                }))
-                                .await;
+                            if let Some(ticket) = ticket.take() {
+                                ticket
+                                    .finish(Some(Entry {
+                                        meta,
+                                        body: data.to_vec(),
+                                    }))
+                                    .await;
+                            }
                         }
                         let via_proxy = route_key != "direct";
                         response
                             .headers_mut()
                             .insert("cache-control", "no-store".parse().unwrap());
                         response.extensions_mut().insert(network::Egress {
-                            path: Some(route_key),
+                            path: Some(route_key.to_owned()),
                             via_proxy,
                         });
                         return Ok(Some(response));
@@ -927,10 +1150,10 @@ pub(super) async fn progressive(
         upstream.status(),
         egress.as_ref(),
     )?;
-    let same_egress = egress.as_ref().and_then(|e| e.path.as_deref()) == Some(route_key.as_str());
+    let actual_route_key = egress.as_ref().and_then(|e| e.path.clone());
     let prefix = if upstream.status() == StatusCode::PARTIAL_CONTENT
         && Network::cacheable_response(&upstream, &target)
-        && same_egress
+        && actual_route_key.is_some()
         && upstream
             .headers()
             .get("content-type")
@@ -968,9 +1191,22 @@ pub(super) async fn progressive(
     }
     let (meta, size) = prefix.map_or((None, None), |(meta, size)| (Some(meta), Some(size)));
     let content_length = upstream.content_length().map(|len| len as usize);
+    let write_ticket = resolve_write_ticket(
+        manager,
+        CacheKind::Video,
+        &resource.provider,
+        make_identity,
+        &session.cancel,
+        ticket,
+        pre_route_key.as_deref(),
+        actual_route_key.as_deref(),
+        meta.is_some(),
+        upstream.status().is_server_error(),
+    )
+    .await;
     let body = response_body(
         upstream,
-        ticket,
+        write_ticket,
         meta,
         size,
         content_length,
@@ -1001,7 +1237,7 @@ struct Capture {
     log_context: String,
 }
 
-fn cached(meta: &Metadata, bytes: Vec<u8>, converted_subtitle: bool) -> Response<Body> {
+fn cached(meta: &Metadata, bytes: Vec<u8>, converted_subtitle: bool, artwork: bool) -> Response<Body> {
     let size = bytes.len();
     let mut response = Response::new(Body::from(bytes));
     *response.headers_mut() = meta.response_headers();
@@ -1010,9 +1246,14 @@ fn cached(meta: &Metadata, bytes: Vec<u8>, converted_subtitle: bool) -> Response
             .headers_mut()
             .insert("content-type", "text/vtt; charset=utf-8".parse().unwrap());
     }
+    let cache_control = if artwork {
+        artwork_cache_control(meta)
+    } else {
+        "no-store".into()
+    };
     response
         .headers_mut()
-        .insert("cache-control", "no-store".parse().unwrap());
+        .insert("cache-control", HeaderValue::from_str(&cache_control).unwrap());
     response
         .headers_mut()
         .insert("content-length", size.to_string().parse().unwrap());
