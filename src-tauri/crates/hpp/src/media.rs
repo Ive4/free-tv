@@ -32,7 +32,7 @@ const MAX_RESOURCE: usize = 8 * 1024 * 1024;
 pub(super) const STREAM_CHUNK_TIMEOUT: Duration = Duration::from_secs(20);
 const SLOW_MEDIA_QUEUE_DELAY: Duration = Duration::from_secs(5);
 const SLOW_MEDIA_PROXY_DELAY: Duration = Duration::from_secs(8);
-static MEDIA_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
+pub(crate) static MEDIA_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
     once_cell::sync::Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(6)));
 static IMAGE_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
     once_cell::sync::Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
@@ -45,11 +45,12 @@ mod refresh;
 mod subtitles;
 pub mod torrent;
 mod torrent_open;
-mod input;
-mod dash;
+pub(crate) mod input;
+pub(crate) mod dash;
 pub(crate) mod image;
 use torrent_open::TorrentContext;
 pub(crate) use export::{ArchiveFile, DownloadMedia, DownloadSource, DownloadTrackSelection};
+pub(crate) use refresh::Input as RefreshInput;
 pub(crate) use preload::content_range;
 pub(crate) use dash::offline_mpd;
 pub(crate) use playlists::parse as parse_hls;
@@ -86,6 +87,8 @@ struct Session {
     cancel: CancellationToken,
     resources: Mutex<Vec<Resource>>,
     local_media: Option<torrent::LocalMedia>,
+    download_id: Option<String>,
+    attached_download: Mutex<Option<crate::downloads::AttachedDownload>>,
     expires_at: Option<u64>,
     cache: preload::Cache,
     egress: Mutex<BTreeMap<(String, String), network::Egress>>,
@@ -282,6 +285,56 @@ impl MediaSessions {
         if let Some(s) = self.sessions.lock().unwrap().remove(id) {
             s.cancel.cancel();
         }
+    }
+    pub(crate) fn attach_download(
+        &self,
+        id: &str,
+        version: u64,
+        attached: crate::downloads::AttachedDownload,
+    ) {
+        if let Some(s) = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .filter(|s| s.version == version && !s.cancel.is_cancelled())
+        {
+            *s.attached_download.lock().unwrap() = Some(attached);
+        }
+    }
+    pub(crate) fn attached_download_id(&self, id: &str, version: u64) -> Option<String> {
+        let session = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .filter(|s| s.version == version && !s.cancel.is_cancelled())
+            .cloned()?;
+        if let Some(ref download_id) = session.download_id {
+            return Some(download_id.clone());
+        }
+        let attached_id = session
+            .attached_download
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|attached| attached.job_id().to_owned());
+        attached_id
+    }
+    pub(crate) fn release_download(&self, job_id: &str) {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|_, session| {
+            if session.download_id.as_deref() == Some(job_id) {
+                session.cancel.cancel();
+                false
+            } else {
+                let mut attached = session.attached_download.lock().unwrap();
+                if attached.as_ref().is_some_and(|item| item.job_id() == job_id) {
+                    *attached = None;
+                }
+                true
+            }
+        });
     }
     pub(crate) fn remove_provider_cache(&self, id: &str) {
         self.playlists.remove_provider(id);
@@ -558,12 +611,22 @@ impl PluginManager {
     }
 
     async fn register_local_media(self: &Arc<Self>, media: torrent::LocalMedia, context: TorrentContext) -> Result<PreparedMedia> {
+        self.register_local_media_with_download(media, context, None).await
+    }
+
+    async fn register_local_media_with_download(
+        self: &Arc<Self>,
+        media: torrent::LocalMedia,
+        context: TorrentContext,
+        download_id: Option<String>,
+    ) -> Result<PreparedMedia> {
         let base = MediaSessions::start(self).await?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let TorrentContext { provider, providers, mut playback, choices, subtitles, audio_tracks } = context;
         let expires_at = playback["expiresAt"].as_u64();
         let format = match &media {
             torrent::LocalMedia::Archive(archive) => archive.format.clone(),
+            torrent::LocalMedia::StreamingArchive(handle) => handle.format.clone(),
             _ => "progressive".into(),
         };
         let session = Session {
@@ -579,16 +642,22 @@ impl PluginManager {
             cancel: CancellationToken::new(),
             resources: Mutex::new(Vec::new()),
             local_media: Some(media),
+            download_id,
+            attached_download: Mutex::new(None),
             expires_at,
             cache: preload::Cache::default(),
             egress: Mutex::new(BTreeMap::new()),
         };
-        if matches!(session.local_media, Some(torrent::LocalMedia::Archive(_))) {
+        if matches!(
+            session.local_media,
+            Some(torrent::LocalMedia::Archive(_) | torrent::LocalMedia::StreamingArchive(_))
+        ) {
             for field in ["subtitles", "audioTracks"] {
                 if let Some(tracks) = playback.get_mut(field).and_then(Value::as_array_mut) {
                     for track in tracks {
-                        let slot = track["url"].as_str().unwrap();
-                        track["url"] = json!(format!("{base}/hpp/{id}/{slot}?v=0"));
+                        if let Some(slot) = track["url"].as_str() {
+                            track["url"] = json!(format!("{base}/hpp/{id}/{slot}?v=0"));
+                        }
                     }
                 }
             }
@@ -725,6 +794,8 @@ impl PluginManager {
                 cancel: CancellationToken::new(),
                 resources: Mutex::new(vec![]),
                 local_media: None,
+                download_id: None,
+                attached_download: Mutex::new(None),
                 expires_at: None,
                 egress: Default::default(),
                 cache: Default::default(),
@@ -1158,6 +1229,17 @@ impl PluginManager {
                     .insert(resolver.into(), server.into());
             }
         }
+        let attached_download = if method == "media.resolvePlayback"
+            && selected["live"] != true
+            && params["reason"] != "refresh"
+        {
+            let mut input = refresh_input.clone();
+            input.params["reason"] = json!("refresh");
+            self.downloads
+                .attached_for_source(&DownloadSource::Plugin { input }, &format)
+        } else {
+            None
+        };
         let session = Arc::new(Session {
             version: replacement.as_ref().map_or(0, |(_, old)| old.version + 1),
             refresh_input: Some(refresh_input),
@@ -1171,6 +1253,8 @@ impl PluginManager {
             cancel: CancellationToken::new(),
             resources: Mutex::new(vec![]),
             local_media: None,
+            download_id: None,
+            attached_download: Mutex::new(attached_download),
             expires_at: playback["expiresAt"].as_u64(),
             egress: Default::default(),
             cache: Default::default(),
@@ -1329,6 +1413,17 @@ async fn serve_resource(
                 "播放地址已过期，请刷新播放",
             ));
         }
+        match session.local_media.as_ref() {
+            Some(torrent::LocalMedia::StreamingProgressive(handle)) => {
+                return Box::pin(handle.serve_http(manager, method, &headers, session.cancel.clone()))
+                    .await;
+            }
+            Some(torrent::LocalMedia::StreamingArchive(handle)) => {
+                return Box::pin(handle.serve_slot(manager, index, method, &headers, session.cancel.clone()))
+                    .await;
+            }
+            _ => {}
+        }
         let local = match session.local_media.as_ref() {
             Some(torrent::LocalMedia::Archive(archive)) => Some(torrent::LocalMedia::File(archive.open(index)?)),
             Some(media) if index == 0 => Some(media.clone()),
@@ -1362,6 +1457,34 @@ async fn serve_resource(
         }
         if let Some(template) = resource.dash_template.take() {
             resource.url = template.resolve(&resource.url, &query)?;
+        }
+        let attached_route = {
+            let attached = session.attached_download.lock().unwrap();
+            match attached.as_ref() {
+                Some(crate::downloads::AttachedDownload::Progressive(handle))
+                    if resource.kind == "media" =>
+                {
+                    Some((Some(handle.clone()), None))
+                }
+                Some(crate::downloads::AttachedDownload::Segments(handle))
+                    if !matches!(resource.kind.as_str(), "playlist" | "dash") =>
+                {
+                    handle
+                        .slot_for_url(&resource.url)
+                        .map(|slot| (None, Some((handle.clone(), slot))))
+                }
+                _ => None,
+            }
+        };
+        if let Some((progressive, segment)) = attached_route {
+            if let Some(handle) = progressive {
+                return Box::pin(handle.serve_http(manager, method, &headers, session.cancel.clone()))
+                    .await;
+            }
+            if let Some((handle, slot)) = segment {
+                return Box::pin(handle.serve_slot(manager, slot, method, &headers, session.cancel.clone()))
+                    .await;
+            }
         }
         let (gate, foreground) = if resource.kind == "image" {
             (&*IMAGE_TRANSFERS, None)

@@ -35,6 +35,69 @@ impl hghub_hpp::manager::DocumentReader for PickedDocuments {
 }
 
 #[tauri::command]
+pub async fn export_downloaded_video(
+    app: tauri::AppHandle,
+    host: tauri::State<'_, PluginHost>,
+    id: String,
+) -> Result<bool> {
+    use hghub_hpp::PluginError;
+    if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(PluginError::invalid("下载任务标识无效"));
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (app, host);
+        Err(PluginError::new("UNSUPPORTED", "当前平台暂不支持直接导出到文件"))
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let manager = host.manager(&app).await?.clone();
+        let spec = manager.download_export_spec(&id)?;
+        let default_dir = app.path().download_dir().ok();
+        let ext = spec.extension.clone();
+        let file_name = spec.file_name.clone();
+        let label = format!("{} 视频文件", ext.to_ascii_uppercase());
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut dialog = app
+                .dialog()
+                .file()
+                .add_filter(label, &[ext.as_str()])
+                .set_file_name(file_name);
+            if let Some(dir) = default_dir {
+                dialog = dialog.set_directory(dir);
+            }
+            match dialog.blocking_save_file() {
+                None => Ok(false),
+                Some(tauri_plugin_fs::FilePath::Path(path)) => {
+                    let parent = path
+                        .parent()
+                        .ok_or_else(|| PluginError::invalid("保存路径无效"))?;
+                    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+                    manager.export_download_to_writer(&id, tmp.as_file_mut())?;
+                    tmp.as_file().sync_all()?;
+                    tmp.persist(&path).map_err(|err| err.error)?;
+                    Ok(true)
+                }
+                #[cfg(target_os = "android")]
+                Some(tauri_plugin_fs::FilePath::Url(uri)) => {
+                    let mut options = tauri_plugin_fs::OpenOptions::new();
+                    options.write(true).truncate(true);
+                    let mut file = app.fs().open(uri, options)?;
+                    manager.export_download_to_writer(&id, &mut file)?;
+                    Ok(true)
+                }
+                #[cfg(not(target_os = "android"))]
+                Some(tauri_plugin_fs::FilePath::Url(_)) => {
+                    Err(PluginError::invalid("请选择本地保存位置"))
+                }
+            }
+        })
+        .await
+        .map_err(|_| PluginError::internal("视频导出未完成"))?
+    }
+}
+
+#[tauri::command]
 pub async fn pick_plugin_directory(app: tauri::AppHandle) -> Result<Value> {
     #[cfg(target_os = "android")]
     {

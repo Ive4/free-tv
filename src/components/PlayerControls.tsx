@@ -5,7 +5,7 @@ import { registerBackHandler } from "../back";
 import { useSeekInput } from "../useSeekInput";
 import type { PreparedMedia } from "../plugins/client";
 import SeekPreview from "./SeekPreview";
-import { IHeart, IHeartF, IList, IMore, ICheck, ICompress, IExpand, ILockF, ISkipBack, ISkipForward, IPauseF, IPlayF, IVol, IVolMute } from "../icons";
+import { IHeart, IHeartF, IDownload, IList, IMore, ICheck, ICompress, IExpand, ILockF, ISkipBack, ISkipForward, IPauseF, IPlayF, IVol, IVolMute } from "../icons";
 import { RangeSlider } from "./liquid-glass/controls/RangeSlider";
 import { GlassMenu, GlassMenuContent, GlassMenuLabel, GlassMenuRadioGroup, GlassMenuRadioItem, GlassMenuTrigger } from "./liquid-glass/glass-menu";
 
@@ -54,6 +54,7 @@ export function PlaybackButtons({ isTv, paused, onToggle, onPrevious, onNext, on
 
 type Props = PlaybackButtonsProps & {
   favorite?: boolean; onFavorite?: () => void;
+  download?: { state?: "queued" | "running" | "paused" | "failed" | "complete"; percent?: number | null; busy?: boolean; onClick: () => void };
   mobile?: boolean; onMore?: () => void;
   time: number;
   duration: number;
@@ -80,7 +81,7 @@ const clock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
 
 export default function PlayerControls({
   isTv,
-  favorite=false, onFavorite, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, fullscreen = false,
+  favorite=false, onFavorite, download, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, fullscreen = false,
   visible = true, seekEnabled = true, seekKey, seekPreviewMedia, seekPreviewReady, onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onLock, onFullscreen, onNext, onPrevious, handoff,
 }: Props) {
   const [speedOpen, setSpeedOpen] = useState(false);
@@ -183,6 +184,21 @@ export default function PlayerControls({
           </>}
           {!isTv && <button className="player-control" aria-label="锁定播放控制" title="锁定播放控制" onClick={onLock}><ILockF size={18}/></button>}
           {!mobile && onFavorite && <button className={`player-control ${favorite ? "is-on" : ""}`} aria-label={favorite ? "取消本地收藏" : "本地收藏"} aria-pressed={favorite} title={favorite ? "取消收藏" : "收藏"} onClick={onFavorite}>{favorite ? <IHeartF size={20}/> : <IHeart size={20}/>}</button>}
+          {!mobile && download && (
+            <button
+              type="button"
+              disabled={download.busy}
+              className={`player-control ${download.state === "complete" || download.state === "running" ? "is-on" : ""}`}
+              aria-label={download.state === "complete" ? "已离线保存" : download.state === "running" || download.state === "queued" ? `正在下载${download.percent !== null && download.percent !== undefined ? ` ${download.percent}%` : ""}` : "下载视频"}
+              title={download.state === "complete" ? "已离线保存" : "下载视频（边下边播）"}
+              onClick={download.onClick}
+            >
+              {download.state === "complete" ? <ICheck size={18}/> : <IDownload size={19}/>}
+              {(download.state === "running" || download.state === "queued") && download.percent !== null && download.percent !== undefined && (
+                <span className="text-[11px] tabular-nums ml-1">{download.percent}%</span>
+              )}
+            </button>
+          )}
           {!isTv && <button className="player-control" aria-label={fullscreen ? "退出全屏" : "全屏"} title={fullscreen ? "退出全屏" : "全屏"} onClick={onFullscreen}>
             {fullscreen ? <ICompress size={20} strokeWidth={1.6} /> : <IExpand size={20} strokeWidth={1.6} />}
           </button>}

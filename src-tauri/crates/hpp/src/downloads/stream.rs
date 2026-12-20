@@ -1,0 +1,1318 @@
+//! Shared stream-and-download handles so playback and background downloading fetch each byte once.
+use super::{http, ranges::RangeSet, Job};
+use crate::{
+    media::{content_range, input::FileMedia, torrent::LocalMedia, ArchiveFile, DownloadMedia, STREAM_CHUNK_TIMEOUT},
+    PluginError, PluginManager, Result,
+};
+use axum::{
+    body::{to_bytes, Body, Bytes},
+    http::{header, HeaderMap, Method, Response, StatusCode},
+};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{HashMap, VecDeque},
+    fs,
+    io::{self, Read, Seek, SeekFrom},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tokio::{
+    fs::OpenOptions,
+    io::{AsyncSeekExt, AsyncWriteExt},
+    sync::{watch, Notify},
+};
+use tokio_util::sync::CancellationToken;
+
+pub(super) const FIRST_CHUNK: u64 = 256 * 1024;
+pub(super) const RANGE_CHUNK: u64 = 1024 * 1024;
+pub(super) const ON_DEMAND_CHUNK: u64 = 512 * 1024;
+pub(super) const READ_BLOCK: usize = 256 * 1024;
+const SPEED_WINDOW: Duration = Duration::from_secs(2);
+const SEQUENTIAL_WAIT_AHEAD: u64 = 2 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct SpeedTracker {
+    samples: VecDeque<(Instant, u64)>,
+}
+
+impl SpeedTracker {
+    pub(super) fn record(&mut self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let now = Instant::now();
+        self.prune(now);
+        self.samples.push_back((now, bytes));
+    }
+
+    pub(super) fn bytes_per_sec(&mut self) -> u64 {
+        let now = Instant::now();
+        self.prune(now);
+        let Some(&(oldest, _)) = self.samples.front() else {
+            return 0;
+        };
+        let total: u64 = self.samples.iter().map(|&(_, n)| n).sum();
+        let elapsed = now.saturating_duration_since(oldest).as_secs_f64();
+        if elapsed <= 0.1 {
+            total
+        } else {
+            (total as f64 / elapsed) as u64
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.samples.clear();
+    }
+
+    fn prune(&mut self, now: Instant) {
+        while let Some(&(at, _)) = self.samples.front() {
+            if now.saturating_duration_since(at) > SPEED_WINDOW {
+                self.samples.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+pub(crate) enum AttachedDownload {
+    Progressive(Arc<ProgressiveHandle>),
+    Segments(Arc<SegmentArchiveHandle>),
+}
+
+impl AttachedDownload {
+    pub(crate) fn job_id(&self) -> &str {
+        match self {
+            Self::Progressive(handle) => &handle.job_id,
+            Self::Segments(handle) => &handle.job_id,
+        }
+    }
+}
+
+struct ViewerGuard(Arc<AtomicUsize>);
+
+impl ViewerGuard {
+    fn acquire(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(counter.clone())
+    }
+}
+
+impl Drop for ViewerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct InFlightRange {
+    id: u64,
+    start: u64,
+    end: u64,
+}
+
+pub(super) struct InFlightGuard {
+    handle: Arc<ProgressiveHandle>,
+    id: u64,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut state = self.handle.state.lock().unwrap();
+        state.in_flight.retain(|item| item.id != self.id);
+        drop(state);
+        self.handle.notify.notify_waiters();
+    }
+}
+
+pub(super) enum WriteOutcome {
+    Written {
+        bytes: u64,
+        total: Option<u64>,
+        etag: Option<String>,
+        checkpoint_uri: Option<String>,
+        ranges: RangeSet,
+        completed: bool,
+    },
+    EntityMismatch,
+}
+
+pub(super) struct ProgressiveState {
+    pub(super) total: Option<u64>,
+    pub(super) etag: Option<String>,
+    pub(super) checkpoint_uri: Option<String>,
+    pub(super) content_type: Option<String>,
+    pub(super) accepts_ranges: Option<bool>,
+    pub(super) sequential_only: bool,
+    pub(super) ranges: RangeSet,
+    in_flight: Vec<InFlightRange>,
+    pub(super) read_cursor: u64,
+    pub(super) completed: bool,
+    pub(super) stopped: bool,
+    pub(super) error: Option<String>,
+    pub(super) generation: u64,
+    next_flight_id: u64,
+}
+
+pub(crate) struct ProgressiveHandle {
+    pub(crate) job_id: String,
+    pub(crate) path: PathBuf,
+    pub(crate) name: String,
+    pub(super) state: Mutex<ProgressiveState>,
+    media: Mutex<Option<DownloadMedia>>,
+    pub(crate) active_viewers: Arc<AtomicUsize>,
+    pub(super) notify: Arc<Notify>,
+    write_lock: tokio::sync::Mutex<()>,
+    pub(super) speed: Mutex<SpeedTracker>,
+}
+
+impl ProgressiveHandle {
+    pub(super) fn from_job(job: &Job, path: PathBuf) -> Self {
+        let mut ranges = job.ranges.clone();
+        if ranges.is_empty() && job.item.bytes > 0 {
+            ranges = RangeSet::single_prefix(job.item.bytes);
+        }
+        let disk_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        ranges.clamp_to_len(disk_len);
+        let completed = matches!(job.item.state, super::State::Complete)
+            && job.item.total_bytes.is_some_and(|t| t > 0 && disk_len == t);
+        let etag = if ranges.is_empty() { None } else { job.etag.clone() };
+        let checkpoint_uri = if ranges.is_empty() { None } else { job.checkpoint_uri.clone() };
+        let total = if ranges.is_empty() && !completed {
+            None
+        } else {
+            job.item.total_bytes
+        };
+        Self {
+            job_id: job.item.id.clone(),
+            path,
+            name: job.name.clone(),
+            state: Mutex::new(ProgressiveState {
+                total,
+                etag,
+                checkpoint_uri,
+                content_type: None,
+                accepts_ranges: None,
+                sequential_only: false,
+                ranges,
+                in_flight: Vec::new(),
+                read_cursor: 0,
+                completed,
+                stopped: true,
+                error: job.item.error.clone(),
+                generation: 0,
+                next_flight_id: 1,
+            }),
+            media: Mutex::new(None),
+            active_viewers: Arc::new(AtomicUsize::new(0)),
+            notify: Arc::new(Notify::new()),
+            write_lock: tokio::sync::Mutex::new(()),
+            speed: Mutex::new(SpeedTracker::default()),
+        }
+    }
+
+    pub(crate) fn is_streaming(&self) -> bool {
+        self.active_viewers.load(Ordering::Acquire) > 0
+    }
+
+    pub(super) fn speed_bytes_per_sec(&self) -> u64 {
+        self.speed.lock().unwrap().bytes_per_sec()
+    }
+
+    pub(super) fn set_media(&self, media: Option<DownloadMedia>) {
+        let attached = media.map(|m| m.with_streaming_flag(self.active_viewers.clone()));
+        *self.media.lock().unwrap() = attached;
+    }
+
+    pub(super) fn mark_running(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.stopped = false;
+        state.error = None;
+        drop(state);
+        self.notify.notify_waiters();
+    }
+
+    pub(super) fn mark_stopped(&self, completed: bool, error: Option<String>) {
+        let mut state = self.state.lock().unwrap();
+        state.stopped = true;
+        if completed {
+            state.completed = true;
+            state.error = None;
+        } else if let Some(err) = error {
+            state.error = Some(err);
+        }
+        drop(state);
+        self.speed.lock().unwrap().clear();
+        self.notify.notify_waiters();
+    }
+
+    pub(super) fn register_in_flight(self: &Arc<Self>, start: u64, end: u64) -> InFlightGuard {
+        let mut state = self.state.lock().unwrap();
+        let id = state.next_flight_id;
+        state.next_flight_id += 1;
+        state.in_flight.push(InFlightRange { id, start, end });
+        InFlightGuard {
+            handle: self.clone(),
+            id,
+        }
+    }
+
+    pub(super) fn next_download_range(&self) -> Option<(u64, u64)> {
+        let state = self.state.lock().unwrap();
+        if state.completed {
+            return None;
+        }
+        let Some(total) = state.total else {
+            let covered = state.in_flight.iter().any(|f| f.start == 0);
+            return (!covered).then_some((0, FIRST_CHUNK));
+        };
+        if state.ranges.is_complete(total) {
+            return None;
+        }
+        let mut occupied = state.ranges.clone();
+        for f in &state.in_flight {
+            occupied.add(f.start, f.end);
+        }
+        let (start, gap_end) = occupied.next_gap(state.read_cursor, total)?;
+        let max_len = if start == 0 { FIRST_CHUNK } else { RANGE_CHUNK };
+        let end = gap_end.min(start.saturating_add(max_len));
+        (start < end).then_some((start, end))
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.state.lock().unwrap().generation
+    }
+
+    pub(super) async fn reset_file(&self) -> Result<u64> {
+        let _guard = self.write_lock.lock().await;
+        if let Some(parent) = self.path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.path)
+            .await?;
+        file.set_len(0).await?;
+        file.sync_data().await?;
+        drop(file);
+        let generation = {
+            let mut state = self.state.lock().unwrap();
+            state.total = None;
+            state.etag = None;
+            state.checkpoint_uri = None;
+            state.sequential_only = false;
+            state.ranges.clear();
+            state.completed = false;
+            state.generation = state.generation.wrapping_add(1);
+            state.generation
+        };
+        self.notify.notify_waiters();
+        Ok(generation)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn write_range(
+        &self,
+        expected_generation: u64,
+        offset: u64,
+        data: &[u8],
+        total: Option<u64>,
+        etag: Option<String>,
+        checkpoint_uri: Option<String>,
+        content_type: Option<String>,
+        accepts_ranges: Option<bool>,
+        sync: bool,
+    ) -> Result<WriteOutcome> {
+        let _guard = self.write_lock.lock().await;
+        {
+            let state = self.state.lock().unwrap();
+            if state.generation != expected_generation {
+                return Ok(WriteOutcome::EntityMismatch);
+            }
+            if !state.ranges.is_empty() && !state.sequential_only {
+                let mismatch = total != state.total
+                    || etag != state.etag
+                    || checkpoint_uri != state.checkpoint_uri;
+                if mismatch {
+                    return Ok(WriteOutcome::EntityMismatch);
+                }
+            }
+        }
+        if let Some(parent) = self.path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.path)
+            .await?;
+        file.seek(SeekFrom::Start(offset)).await?;
+        file.write_all(data).await?;
+        if sync {
+            file.sync_data().await?;
+        }
+        drop(file);
+        let end = offset.saturating_add(data.len() as u64);
+        let outcome = {
+            let mut state = self.state.lock().unwrap();
+            if state.generation != expected_generation {
+                return Ok(WriteOutcome::EntityMismatch);
+            }
+            if state.total.is_none() {
+                state.total = total;
+            }
+            if state.etag.is_none() {
+                state.etag = etag.clone();
+            }
+            if state.checkpoint_uri.is_none() {
+                state.checkpoint_uri = checkpoint_uri.clone();
+            }
+            if content_type.is_some() {
+                state.content_type = content_type;
+            }
+            if accepts_ranges.is_some() {
+                state.accepts_ranges = accepts_ranges;
+            }
+            let prev_total = state.ranges.total_bytes();
+            state.ranges.add(offset, end);
+            let new_total = state.ranges.total_bytes();
+            let added = new_total.saturating_sub(prev_total);
+            if added > 0 {
+                self.speed.lock().unwrap().record(added);
+            }
+            let completed = state.total.is_some_and(|t| state.ranges.is_complete(t));
+            if completed {
+                state.completed = true;
+            }
+            WriteOutcome::Written {
+                bytes: new_total,
+                total: state.total,
+                etag: state.etag.clone(),
+                checkpoint_uri: state.checkpoint_uri.clone(),
+                ranges: state.ranges.clone(),
+                completed,
+            }
+        };
+        self.notify.notify_waiters();
+        Ok(outcome)
+    }
+
+    pub(super) async fn persist_checkpoint(
+        &self,
+        host: &PluginManager,
+        outcome: &WriteOutcome,
+    ) -> Result<()> {
+        let WriteOutcome::Written {
+            bytes,
+            total,
+            etag,
+            checkpoint_uri,
+            ranges,
+            completed,
+            ..
+        } = outcome
+        else {
+            return Ok(());
+        };
+        host.downloads.update(&self.job_id, |job| {
+            job.item.bytes = *bytes;
+            job.item.total_bytes = *total;
+            job.etag = etag.clone();
+            job.checkpoint_uri = checkpoint_uri.clone();
+            job.ranges = ranges.clone();
+            if *completed {
+                job.item.state = super::State::Complete;
+                job.item.error = None;
+            }
+        })?;
+        Ok(())
+    }
+
+    pub(super) async fn read_disk(&self, offset: u64, size: usize, cancel: CancellationToken) -> io::Result<Vec<u8>> {
+        let path = self.path.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let mut file = fs::File::open(path)?;
+            file.seek(SeekFrom::Start(offset))?;
+            let mut buf = vec![0u8; size];
+            file.read_exact(&mut buf)?;
+            Ok(buf)
+        });
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(io::Error::from(io::ErrorKind::Interrupted)),
+            result = read => result.map_err(io::Error::other)?,
+        }
+    }
+
+    async fn ensure_media(&self, host: &Arc<PluginManager>, cancel: CancellationToken, force_refresh: bool) -> Result<DownloadMedia> {
+        if !force_refresh {
+            if let Some(media) = self.media.lock().unwrap().clone() {
+                return Ok(media.with_cancel(cancel).with_streaming_flag(self.active_viewers.clone()));
+            }
+        }
+        let job = host.downloads.get(&self.job_id)?;
+        let media = Box::pin(host.restore_download_media(
+            &job.source,
+            &host.downloads.torrent_metadata(&self.job_id),
+            job.track_selection.as_ref(),
+            cancel,
+        ))
+        .await?
+        .with_streaming_flag(self.active_viewers.clone());
+        *self.media.lock().unwrap() = Some(media.clone());
+        Ok(media)
+    }
+
+    async fn fetch_and_store_range(
+        self: &Arc<Self>,
+        host: &Arc<PluginManager>,
+        start: u64,
+        end_inclusive: u64,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        let _flight = self.register_in_flight(start, end_inclusive.saturating_add(1));
+        let mut refreshed = false;
+        loop {
+            let media = self.ensure_media(host, cancel.clone(), refreshed).await?;
+            let (gen, expected_etag) = {
+                let state = self.state.lock().unwrap();
+                (state.generation, state.etag.clone())
+            };
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::RANGE,
+                format!("bytes={start}-{end_inclusive}").parse().unwrap(),
+            );
+            if let Some(etag) = &expected_etag {
+                headers.insert(header::IF_RANGE, etag.parse().unwrap());
+            }
+            let response = media.request(host, headers).await?;
+            if response.status() == StatusCode::OK {
+                if start == 0 {
+                    let expected_total = response
+                        .headers()
+                        .get(header::CONTENT_LENGTH)
+                        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+                    let content_type = response
+                        .headers()
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let accepts_ranges = response
+                        .headers()
+                        .get(header::ACCEPT_RANGES)
+                        .and_then(|v| v.to_str().ok())
+                        .map(|v| !v.eq_ignore_ascii_case("none"));
+                    {
+                        let mut state = self.state.lock().unwrap();
+                        state.sequential_only = true;
+                        if state.total.is_none() {
+                            state.total = expected_total;
+                        }
+                        if content_type.is_some() {
+                            state.content_type = content_type;
+                        }
+                        if accepts_ranges.is_some() {
+                            state.accepts_ranges = accepts_ranges;
+                        }
+                    }
+                    self.notify.notify_waiters();
+                    let mut stream = response.into_body().into_data_stream();
+                    let mut offset = 0u64;
+                    let mut published = 0u64;
+                    while let Some(chunk) = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                        item = stream.next() => item.transpose().map_err(|_| PluginError::new("NETWORK", "下载连接已中断"))?,
+                    } {
+                        let sync = offset.saturating_add(chunk.len() as u64) >= published + FIRST_CHUNK;
+                        let outcome = self
+                            .write_range(gen, offset, &chunk, expected_total, None, None, None, accepts_ranges, sync)
+                            .await?;
+                        offset = offset.saturating_add(chunk.len() as u64);
+                        if sync {
+                            self.persist_checkpoint(host, &outcome).await?;
+                            published = offset;
+                        }
+                    }
+                    if offset == 0 || expected_total.is_some_and(|total| total != offset) {
+                        return Err(PluginError::new("NETWORK", "下载长度与响应不一致"));
+                    }
+                    let final_total = Some(offset);
+                    let outcome = self
+                        .write_range(gen, offset, &[], final_total, None, None, None, accepts_ranges, true)
+                        .await?;
+                    self.persist_checkpoint(host, &outcome).await?;
+                    return Ok(());
+                }
+                let mut state = self.state.lock().unwrap();
+                state.accepts_ranges = Some(false);
+                state.sequential_only = true;
+                drop(state);
+                self.notify.notify_waiters();
+                return Ok(());
+            }
+            if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) && !refreshed {
+                let job = host.downloads.get(&self.job_id)?;
+                if matches!(job.source, crate::media::DownloadSource::Plugin { .. }) {
+                    refreshed = true;
+                    continue;
+                }
+            }
+            if response.status() != StatusCode::PARTIAL_CONTENT {
+                return Err(http::status_error(response.status()));
+            }
+            let (offset, last, total) = response
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|v| content_range(v.to_str().ok()?))
+                .filter(|(offset, last, _)| *offset == start && *last <= end_inclusive)
+                .ok_or_else(|| PluginError::new("NETWORK", "下载服务器返回了无效的字节范围"))?;
+            let etag = http::strong_etag(response.headers()).map(str::to_owned);
+            let checkpoint_uri = response
+                .extensions()
+                .get::<url::Url>()
+                .map(|uri| crate::disk_cache::digest(uri.as_str()));
+            let content_type = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let max_len = (last - offset + 1) as usize;
+            let bytes = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                body = to_bytes(response.into_body(), max_len) => body.map_err(|_| PluginError::new("NETWORK", "下载字节范围读取失败"))?,
+            };
+            if bytes.len() != max_len {
+                return Err(PluginError::new("NETWORK", "下载长度与字节范围不一致"));
+            }
+            let outcome = self
+                .write_range(
+                    gen,
+                    offset,
+                    &bytes,
+                    Some(total),
+                    etag,
+                    checkpoint_uri,
+                    content_type,
+                    Some(true),
+                    true,
+                )
+                .await?;
+            match outcome {
+                WriteOutcome::Written { .. } => {
+                    self.persist_checkpoint(host, &outcome).await?;
+                    return Ok(());
+                }
+                WriteOutcome::EntityMismatch => {
+                    return Err(PluginError::new("UPSTREAM_CHANGED", "下载期间媒体内容已变化"));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn serve_http<'a>(
+        self: &'a Arc<Self>,
+        host: &'a Arc<PluginManager>,
+        method: Method,
+        incoming: &'a HeaderMap,
+        cancel: CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, Result<Response<Body>>> {
+        Box::pin(async move {
+        let viewer = ViewerGuard::acquire(&self.active_viewers);
+        // Ensure we have total length (and content-type) before committing response headers.
+        let (total, content_type) = loop {
+            if cancel.is_cancelled() {
+                return Err(PluginError::cancelled());
+            }
+            let (total, content_type, stopped, error, covered) = {
+                let state = self.state.lock().unwrap();
+                let covered = state.in_flight.iter().any(|f| f.start == 0);
+                (state.total, state.content_type.clone(), state.stopped, state.error.clone(), covered)
+            };
+            if let Some(total) = total.filter(|&t| t > 0) {
+                break (total, content_type);
+            }
+            if !stopped && covered {
+                let notified = self.notify.notified();
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                    res = tokio::time::timeout(STREAM_CHUNK_TIMEOUT, notified) => {
+                        if res.is_err() {
+                            return Err(PluginError::timeout());
+                        }
+                    }
+                }
+                continue;
+            }
+            if stopped {
+                if let Some(err) = error {
+                    return Err(PluginError::new("NETWORK", err));
+                }
+            }
+            self.fetch_and_store_range(host, 0, FIRST_CHUNK - 1, cancel.clone())
+                .await?;
+        };
+
+        let Some((req_start, req_end, partial)) = crate::media::torrent::range(incoming, total) else {
+            return Ok(Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header("accept-ranges", "bytes")
+                .header("content-range", format!("bytes */{total}"))
+                .body(Body::empty())
+                .unwrap());
+        };
+        let mime = content_type
+            .as_deref()
+            .unwrap_or_else(|| crate::media::torrent::content_type(&self.name));
+        let mut response = Response::builder()
+            .status(if partial {
+                StatusCode::PARTIAL_CONTENT
+            } else {
+                StatusCode::OK
+            })
+            .header("accept-ranges", "bytes")
+            .header("content-length", req_end - req_start + 1)
+            .header("content-type", mime);
+        if partial {
+            response = response.header("content-range", format!("bytes {req_start}-{req_end}/{total}"));
+        }
+        if method == Method::HEAD {
+            return Ok(response.body(Body::empty()).unwrap());
+        }
+
+        let state = StreamCursor {
+            handle: self.clone(),
+            host: host.clone(),
+            cursor: req_start,
+            end: req_end,
+            cancel,
+            _viewer: viewer,
+            direct_stream: None,
+        };
+        let stream = futures_util::stream::try_unfold(state, |mut s| {
+            Box::pin(async move {
+            loop {
+                if s.cursor > s.end {
+                    return Ok::<_, io::Error>(None);
+                }
+                if s.cancel.is_cancelled() {
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
+                }
+                if let Some(mut direct) = s.direct_stream.take() {
+                    match tokio::select! {
+                        biased;
+                        _ = s.cancel.cancelled() => return Err(io::Error::from(io::ErrorKind::Interrupted)),
+                        next = direct.next() => next,
+                    } {
+                        Some(Ok(chunk)) => {
+                            let len = chunk.len() as u64;
+                            s.cursor = s.cursor.saturating_add(len);
+                            s.direct_stream = Some(direct);
+                            return Ok(Some((chunk, s)));
+                        }
+                        Some(Err(err)) => return Err(io::Error::other(err)),
+                        None => continue,
+                    }
+                }
+                let action = {
+                    let mut st = s.handle.state.lock().unwrap();
+                    if let Some(avail_end) = st.ranges.available_from(s.cursor) {
+                        let chunk_end = avail_end.min(s.end + 1);
+                        let size = (chunk_end - s.cursor).min(READ_BLOCK as u64) as usize;
+                        st.read_cursor = s.cursor.saturating_add(size as u64);
+                        StreamAction::ReadDisk(size)
+                    } else if st.in_flight.iter().any(|f| f.start <= s.cursor && s.cursor < f.end) {
+                        StreamAction::Wait
+                    } else if st.sequential_only {
+                        let frontier = st.ranges.max_end();
+                        if !st.stopped && s.cursor <= frontier.saturating_add(SEQUENTIAL_WAIT_AHEAD) {
+                            StreamAction::Wait
+                        } else if !st.stopped && st.accepts_ranges != Some(false) {
+                            StreamAction::DirectPassthrough
+                        } else if !st.stopped {
+                            StreamAction::Wait
+                        } else {
+                            StreamAction::Fail(st.error.clone().unwrap_or_else(|| "下载已暂停".into()))
+                        }
+                    } else if st.etag.is_some() {
+                        st.read_cursor = s.cursor;
+                        StreamAction::FetchRange
+                    } else if !st.stopped {
+                        StreamAction::Wait
+                    } else {
+                        StreamAction::Fail(st.error.clone().unwrap_or_else(|| "下载已暂停".into()))
+                    }
+                };
+                match action {
+                    StreamAction::ReadDisk(size) => {
+                        let bytes = s.handle.read_disk(s.cursor, size, s.cancel.clone()).await?;
+                        s.cursor = s.cursor.saturating_add(bytes.len() as u64);
+                        return Ok(Some((Bytes::from(bytes), s)));
+                    }
+                    StreamAction::Wait => {
+                        let notified = s.handle.notify.notified();
+                        tokio::select! {
+                            biased;
+                            _ = s.cancel.cancelled() => return Err(io::Error::from(io::ErrorKind::Interrupted)),
+                            res = tokio::time::timeout(STREAM_CHUNK_TIMEOUT, notified) => {
+                                if res.is_err() {
+                                    return Err(io::Error::new(io::ErrorKind::TimedOut, "等待下载数据超时"));
+                                }
+                            }
+                        }
+                    }
+                    StreamAction::FetchRange => {
+                        let chunk_end = s.cursor.saturating_add(ON_DEMAND_CHUNK - 1).min(s.end);
+                        s.handle
+                            .fetch_and_store_range(&s.host, s.cursor, chunk_end, s.cancel.clone())
+                            .await
+                            .map_err(|e| io::Error::other(e.message))?;
+                    }
+                    StreamAction::DirectPassthrough => {
+                        let media = s
+                            .handle
+                            .ensure_media(&s.host, s.cancel.clone(), false)
+                            .await
+                            .map_err(|e| io::Error::other(e.message))?;
+                        let mut headers = HeaderMap::new();
+                        headers.insert(
+                            header::RANGE,
+                            format!("bytes={}-{}", s.cursor, s.end).parse().unwrap(),
+                        );
+                        let resp = media
+                            .request(&s.host, headers)
+                            .await
+                            .map_err(|e| io::Error::other(e.message))?;
+                        if resp.status() == StatusCode::PARTIAL_CONTENT {
+                            s.direct_stream = Some(resp.into_body().into_data_stream());
+                        } else {
+                            let mut st = s.handle.state.lock().unwrap();
+                            st.accepts_ranges = Some(false);
+                        }
+                    }
+                    StreamAction::Fail(msg) => return Err(io::Error::other(msg)),
+                }
+            }
+        })
+        });
+        Ok(response.body(Body::from_stream(stream)).unwrap())
+        })
+    }
+}
+
+enum StreamAction {
+    ReadDisk(usize),
+    Wait,
+    FetchRange,
+    DirectPassthrough,
+    Fail(String),
+}
+
+struct StreamCursor {
+    handle: Arc<ProgressiveHandle>,
+    host: Arc<PluginManager>,
+    cursor: u64,
+    end: u64,
+    cancel: CancellationToken,
+    _viewer: ViewerGuard,
+    direct_stream: Option<axum::body::BodyDataStream>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct SavedSlot {
+    pub(super) origin_url: String,
+    pub(super) kind: String,
+    pub(super) file: Option<ArchiveFile>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct SavedPlan {
+    pub(super) format: String,
+    pub(super) slots: Vec<SavedSlot>,
+    pub(super) tracks: Value,
+}
+
+#[derive(Clone)]
+pub(super) struct RuntimeSlot {
+    pub(super) origin_url: String,
+    pub(super) session_url: Option<String>,
+    pub(super) kind: String,
+    pub(super) file: Option<ArchiveFile>,
+}
+
+struct SlotFlightGuard {
+    handle: Arc<SegmentArchiveHandle>,
+    slot: usize,
+    sender: watch::Sender<Option<Result<ArchiveFile>>>,
+    sent: bool,
+}
+
+impl Drop for SlotFlightGuard {
+    fn drop(&mut self) {
+        if !self.sent {
+            self.sender.send_replace(Some(Err(PluginError::cancelled())));
+        }
+        let mut state = self.handle.state.lock().unwrap();
+        state.in_flight.remove(&self.slot);
+    }
+}
+
+pub(super) struct SegmentState {
+    pub(super) ready: bool,
+    pub(super) slots: Vec<RuntimeSlot>,
+    pub(super) url_to_slot: HashMap<String, usize>,
+    pub(super) tracks: Value,
+    in_flight: HashMap<usize, watch::Sender<Option<Result<ArchiveFile>>>>,
+    pub(super) priority_slot: usize,
+    pub(super) completed_media_slots: u32,
+    pub(super) total_media_slots: u32,
+    pub(super) total_bytes: u64,
+    pub(super) stopped: bool,
+    pub(super) error: Option<String>,
+}
+
+impl SegmentState {
+    pub(super) fn recount(&mut self) {
+        let mut done = 0u32;
+        let mut total = 0u32;
+        let mut bytes = 0u64;
+        for (idx, slot) in self.slots.iter().enumerate() {
+            if let Some(file) = &slot.file {
+                bytes = bytes.saturating_add(file.length);
+            }
+            if idx > 0 && slot.kind == "bytes" {
+                total += 1;
+                if slot.file.is_some() {
+                    done += 1;
+                }
+            }
+        }
+        self.completed_media_slots = done;
+        self.total_media_slots = total;
+        self.total_bytes = bytes;
+    }
+
+    pub(super) fn to_saved_plan(&self, format: &str) -> SavedPlan {
+        SavedPlan {
+            format: format.to_owned(),
+            slots: self
+                .slots
+                .iter()
+                .map(|slot| SavedSlot {
+                    origin_url: slot.origin_url.clone(),
+                    kind: slot.kind.clone(),
+                    file: slot.file.clone(),
+                })
+                .collect(),
+            tracks: self.tracks.clone(),
+        }
+    }
+}
+
+pub(crate) struct SegmentArchiveHandle {
+    pub(crate) job_id: String,
+    pub(crate) format: String,
+    pub(crate) archive_dir: PathBuf,
+    pub(super) plan_path: PathBuf,
+    pub(super) state: Mutex<SegmentState>,
+    media: Mutex<Option<DownloadMedia>>,
+    pub(crate) active_viewers: Arc<AtomicUsize>,
+    pub(super) ready_notify: Arc<Notify>,
+    pub(super) speed: Mutex<SpeedTracker>,
+    seed_bytes: Mutex<HashMap<String, (Bytes, String)>>,
+    pub(super) preferred_variants: Mutex<Vec<String>>,
+    plan_lock: tokio::sync::Mutex<()>,
+}
+
+impl SegmentArchiveHandle {
+    pub(super) fn new(job_id: String, format: String, archive_dir: PathBuf, plan_path: PathBuf) -> Self {
+        Self {
+            job_id,
+            format,
+            archive_dir,
+            plan_path,
+            state: Mutex::new(SegmentState {
+                ready: false,
+                slots: Vec::new(),
+                url_to_slot: HashMap::new(),
+                tracks: Value::Null,
+                in_flight: HashMap::new(),
+                priority_slot: 1,
+                completed_media_slots: 0,
+                total_media_slots: 0,
+                total_bytes: 0,
+                stopped: true,
+                error: None,
+            }),
+            media: Mutex::new(None),
+            active_viewers: Arc::new(AtomicUsize::new(0)),
+            ready_notify: Arc::new(Notify::new()),
+            speed: Mutex::new(SpeedTracker::default()),
+            seed_bytes: Mutex::new(HashMap::new()),
+            preferred_variants: Mutex::new(Vec::new()),
+            plan_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub(crate) fn is_streaming(&self) -> bool {
+        self.active_viewers.load(Ordering::Acquire) > 0
+    }
+
+    pub(super) fn speed_bytes_per_sec(&self) -> u64 {
+        self.speed.lock().unwrap().bytes_per_sec()
+    }
+
+    pub(super) fn progress(&self) -> (Option<u32>, Option<u32>, u64) {
+        let state = self.state.lock().unwrap();
+        if state.ready {
+            (Some(state.completed_media_slots), Some(state.total_media_slots), state.total_bytes)
+        } else {
+            (None, None, state.total_bytes)
+        }
+    }
+
+    pub(super) fn set_media(&self, media: Option<DownloadMedia>) {
+        let attached = media.map(|m| m.with_streaming_flag(self.active_viewers.clone()));
+        *self.media.lock().unwrap() = attached;
+    }
+
+    pub(super) fn set_seeds(&self, seeds: HashMap<String, (Bytes, String)>, preferred_variants: Vec<String>) {
+        *self.seed_bytes.lock().unwrap() = seeds;
+        *self.preferred_variants.lock().unwrap() = preferred_variants;
+    }
+
+    pub(super) fn mark_running(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.stopped = false;
+        state.error = None;
+    }
+
+    pub(super) fn mark_stopped(&self, error: Option<String>) {
+        let mut state = self.state.lock().unwrap();
+        state.stopped = true;
+        if let Some(err) = error {
+            state.error = Some(err);
+        }
+        drop(state);
+        self.speed.lock().unwrap().clear();
+        self.ready_notify.notify_waiters();
+    }
+
+    pub(crate) fn slot_for_url(&self, origin_url: &str) -> Option<usize> {
+        let state = self.state.lock().unwrap();
+        state.url_to_slot.get(origin_url).copied()
+    }
+
+    pub(super) fn next_pending_slot(&self) -> Option<usize> {
+        let state = self.state.lock().unwrap();
+        let len = state.slots.len();
+        if len == 0 {
+            return None;
+        }
+        let start = state.priority_slot.min(len);
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            let slot = &state.slots[idx];
+            if slot.file.is_none() && !state.in_flight.contains_key(&idx) {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    pub(super) async fn save_plan(&self) -> Result<()> {
+        let _guard = self.plan_lock.lock().await;
+        let plan = self.state.lock().unwrap().to_saved_plan(&self.format);
+        let bytes = serde_json::to_vec(&plan).unwrap();
+        let path = self.plan_path.clone();
+        tokio::task::spawn_blocking(move || crate::store::atomic_write(&path, &bytes))
+            .await
+            .map_err(|_| PluginError::internal("保存下载清单失败"))??;
+        Ok(())
+    }
+
+    pub(super) fn load_saved_plan(&self) -> Option<SavedPlan> {
+        let bytes = fs::read(&self.plan_path).ok()?;
+        let mut plan: SavedPlan = serde_json::from_slice(&bytes).ok()?;
+        if plan.format != self.format || plan.slots.is_empty() {
+            return None;
+        }
+        for (idx, slot) in plan.slots.iter_mut().enumerate() {
+            if let Some(entry) = &slot.file {
+                let valid = fs::metadata(self.archive_dir.join(idx.to_string()))
+                    .is_ok_and(|meta| meta.is_file() && meta.len() == entry.length);
+                if !valid {
+                    slot.file = None;
+                }
+            }
+        }
+        Some(plan)
+    }
+
+    pub(super) async fn wait_ready(&self, cancel: &CancellationToken) -> Result<(Value, Vec<ArchiveFile>)> {
+        loop {
+            if cancel.is_cancelled() {
+                return Err(PluginError::cancelled());
+            }
+            let (ready, tracks, stopped, error) = {
+                let state = self.state.lock().unwrap();
+                (state.ready, state.tracks.clone(), state.stopped, state.error.clone())
+            };
+            if ready {
+                return Ok((tracks, Vec::new()));
+            }
+            if stopped {
+                if let Some(err) = error {
+                    return Err(PluginError::new("NETWORK", err));
+                }
+            }
+            let notified = self.ready_notify.notified();
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                res = tokio::time::timeout(Duration::from_secs(30), notified) => {
+                    if res.is_err() {
+                        return Err(PluginError::new("TIMEOUT", "等待离线清单就绪超时"));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) async fn ensure_slot(
+        self: &Arc<Self>,
+        host: &Arc<PluginManager>,
+        slot: usize,
+        cancel: &CancellationToken,
+    ) -> Result<ArchiveFile> {
+        let (mut receiver, guard, origin_url, session_url) = {
+            let mut state = self.state.lock().unwrap();
+            let (origin_url, session_url, existing_file) = {
+                let Some(entry) = state.slots.get(slot) else {
+                    return Err(PluginError::new("NOT_FOUND", "离线资源槽位不存在"));
+                };
+                (
+                    entry.origin_url.clone(),
+                    entry.session_url.clone(),
+                    entry.file.clone(),
+                )
+            };
+            if let Some(file) = existing_file {
+                let valid = fs::metadata(self.archive_dir.join(slot.to_string()))
+                    .is_ok_and(|meta| meta.is_file() && meta.len() == file.length);
+                if valid {
+                    return Ok(file);
+                }
+            }
+            if let Some(tx) = state.in_flight.get(&slot) {
+                (Some(tx.subscribe()), None, String::new(), None)
+            } else {
+                let (tx, _rx) = watch::channel(None);
+                state.in_flight.insert(slot, tx.clone());
+                let guard = SlotFlightGuard {
+                    handle: self.clone(),
+                    slot,
+                    sender: tx,
+                    sent: false,
+                };
+                (None, Some(guard), origin_url, session_url)
+            }
+        };
+        if let Some(ref mut rx) = receiver {
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(PluginError::cancelled());
+                }
+                if let Some(result) = rx.borrow().clone() {
+                    return result;
+                }
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                    changed = rx.changed() => {
+                        changed.map_err(|_| PluginError::cancelled())?;
+                    }
+                }
+            }
+        }
+        let mut guard = guard.unwrap();
+        let result = self.download_slot(host, slot, &origin_url, session_url, cancel).await;
+        guard.sent = true;
+        guard.sender.send_replace(Some(result.clone()));
+        result
+    }
+
+    async fn download_slot(
+        &self,
+        host: &Arc<PluginManager>,
+        slot: usize,
+        origin_url: &str,
+        session_url: Option<String>,
+        cancel: &CancellationToken,
+    ) -> Result<ArchiveFile> {
+        let dest = self.archive_dir.join(slot.to_string());
+        let part = self.archive_dir.join(format!("{slot}.part"));
+        let seed = self.seed_bytes.lock().unwrap().remove(origin_url);
+        let entry = if let Some((bytes, mime)) = seed {
+            let mut file = tokio::fs::File::create(&part).await?;
+            file.write_all(&bytes).await?;
+            file.sync_data().await?;
+            drop(file);
+            tokio::fs::rename(&part, &dest).await?;
+            ArchiveFile {
+                length: bytes.len() as u64,
+                mime,
+            }
+        } else {
+            let mut refreshed = false;
+            loop {
+                let media = {
+                    let cached = (!refreshed).then(|| self.media.lock().unwrap().clone()).flatten();
+                    match cached {
+                        Some(m) => m.with_cancel(cancel.clone()).with_streaming_flag(self.active_viewers.clone()),
+                        None => {
+                            let job = host.downloads.get(&self.job_id)?;
+                            let restored = Box::pin(host.restore_download_media(
+                                &job.source,
+                                &host.downloads.torrent_metadata(&self.job_id),
+                                job.track_selection.as_ref(),
+                                cancel.clone(),
+                            ))
+                            .await?
+                            .with_streaming_flag(self.active_viewers.clone());
+                            *self.media.lock().unwrap() = Some(restored.clone());
+                            restored
+                        }
+                    }
+                };
+                let target = if let Some(ref url) = session_url {
+                    Some(url.as_str())
+                } else {
+                    None
+                };
+                let response = if let Some(target) = target {
+                    media.request_resource(host, Some(target), HeaderMap::new()).await?
+                } else {
+                    media.request_url(host, origin_url, HeaderMap::new()).await?
+                };
+                if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) && !refreshed {
+                    let job = host.downloads.get(&self.job_id)?;
+                    if matches!(job.source, crate::media::DownloadSource::Plugin { .. }) {
+                        refreshed = true;
+                        continue;
+                    }
+                }
+                if !response.status().is_success() {
+                    return Err(http::status_error(response.status()));
+                }
+                let mime = response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("application/octet-stream")
+                    .to_owned();
+                let expected = response
+                    .headers()
+                    .get(header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+                let mut file = tokio::fs::File::create(&part).await?;
+                let mut stream = response.into_body().into_data_stream();
+                let mut length = 0u64;
+                loop {
+                    let chunk = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => {
+                            let _ = tokio::fs::remove_file(&part).await;
+                            return Err(PluginError::cancelled());
+                        }
+                        item = stream.next() => match item.transpose() {
+                            Ok(v) => v,
+                            Err(_) => {
+                                let _ = tokio::fs::remove_file(&part).await;
+                                return Err(PluginError::new("NETWORK", "离线分段读取中断"));
+                            }
+                        },
+                    };
+                    let Some(chunk) = chunk else { break };
+                    if let Err(err) = file.write_all(&chunk).await {
+                        let _ = tokio::fs::remove_file(&part).await;
+                        return Err(err.into());
+                    }
+                    length = length.saturating_add(chunk.len() as u64);
+                }
+                if length == 0 || expected.is_some_and(|exp| exp != length) {
+                    let _ = tokio::fs::remove_file(&part).await;
+                    return Err(PluginError::new("NETWORK", "离线分段长度不一致"));
+                }
+                file.sync_data().await?;
+                drop(file);
+                tokio::fs::rename(&part, &dest).await?;
+                break ArchiveFile { length, mime };
+            }
+        };
+        let (done, total, total_bytes) = {
+            let mut state = self.state.lock().unwrap();
+            if let Some(s) = state.slots.get_mut(slot) {
+                s.file = Some(entry.clone());
+            }
+            state.recount();
+            (state.completed_media_slots, state.total_media_slots, state.total_bytes)
+        };
+        self.speed.lock().unwrap().record(entry.length);
+        let _ = host.downloads.update(&self.job_id, |job| {
+            job.item.bytes = total_bytes;
+            job.item.completed_segments = Some(done);
+            job.item.total_segments = Some(total);
+        });
+        Ok(entry)
+    }
+
+    pub(crate) fn serve_slot<'a>(
+        self: &'a Arc<Self>,
+        host: &'a Arc<PluginManager>,
+        slot: usize,
+        method: Method,
+        incoming: &'a HeaderMap,
+        cancel: CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, Result<Response<Body>>> {
+        Box::pin(async move {
+        let viewer = ViewerGuard::acquire(&self.active_viewers);
+        {
+            let mut state = self.state.lock().unwrap();
+            if slot > 0 && state.slots.get(slot).is_some_and(|s| s.kind == "bytes") {
+                state.priority_slot = (slot + 1).min(state.slots.len());
+            }
+        }
+        let entry = self.ensure_slot(host, slot, &cancel).await?;
+        let file = fs::File::open(self.archive_dir.join(slot.to_string()))?;
+        if file.metadata()?.len() != entry.length {
+            return Err(PluginError::invalid("离线资源长度不一致"));
+        }
+        let permit = tokio::select! {
+            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+            value = crate::media::MEDIA_TRANSFERS.clone().acquire_owned() => value.map_err(|_| PluginError::cancelled())?,
+        };
+        let mut media = FileMedia::saved(file, "离线媒体".into(), entry.length);
+        media.mime = Some(entry.mime);
+        let response = LocalMedia::File(media).response(method, incoming, cancel, permit);
+        let (parts, body) = response.into_parts();
+        let wrapped = body.into_data_stream().map(move |chunk| {
+            let _keep = &viewer;
+            chunk
+        });
+        Ok(Response::from_parts(parts, Body::from_stream(wrapped)))
+        })
+    }
+}

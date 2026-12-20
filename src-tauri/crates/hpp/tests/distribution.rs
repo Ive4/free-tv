@@ -491,14 +491,15 @@ struct Fixture {
     files: HashMap<String, String>,
     redirects: HashMap<String, String>,
     requests: Vec<(String, HeaderMap)>,
+    gates: HashMap<String, Arc<tokio::sync::Notify>>,
 }
 type Shared = Arc<Mutex<Fixture>>;
 async fn serve(State(state): State<Shared>, uri: Uri, headers: HeaderMap) -> Response<Body> {
     let path = uri.path().to_string();
-    let redirect = {
+    let (redirect, gate) = {
         let mut fixture = state.lock().unwrap();
         fixture.requests.push((path.clone(), headers));
-        fixture.redirects.get(&path).cloned()
+        (fixture.redirects.get(&path).cloned(), fixture.gates.get(&path).cloned())
     };
     if let Some(redirect) = redirect {
         return Response::builder()
@@ -506,6 +507,9 @@ async fn serve(State(state): State<Shared>, uri: Uri, headers: HeaderMap) -> Res
             .header("location", redirect)
             .body(Body::empty())
             .unwrap();
+    }
+    if let Some(gate) = gate {
+        gate.notified().await;
     }
     if path == "/download" {
         return Response::builder()
@@ -815,6 +819,255 @@ async fn collection_rejects_two_selected_candidates_with_one_id() {
     assert!(!state.lock().unwrap().requests.iter().any(|(path, _)| path == "/b/plugin.js"));
     let report = manager.apply_import(token, vec![chosen[1].clone()], false, false, "one-source").await.unwrap();
     assert_eq!(report.items[0].plugin.as_ref().unwrap().meta.version, "1.0.1");
+    server.abort();
+}
+
+#[tokio::test]
+async fn collection_progressive_preview_streams_and_allows_incremental_apply() {
+    use hghub_hpp::ipc::dispatch;
+
+    let (base, state, server) = server().await;
+    let slow_gate = Arc::new(tokio::sync::Notify::new());
+    let fast_plugin = r#"export const meta = { id: "fixture.fast", name: "Fast", version: "1.0.0", protocol: 1 };
+export default () => ({ media: { getDetail(){}, resolvePlayback(){} } });"#;
+    let slow_plugin = r#"export const meta = { id: "fixture.slow", name: "Slow", version: "1.0.0", protocol: 1 };
+export default () => ({ media: { getDetail(){}, resolvePlayback(){} } });"#;
+    {
+        let mut fixture = state.lock().unwrap();
+        fixture.gates.insert("/slow/list".into(), slow_gate.clone());
+        fixture.files.extend([
+            ("/collection".into(), collection(json!([
+                {"type":"hpp","url":"fast/list"},
+                {"type":"hpp","url":"slow/list"}
+            ]))),
+            ("/fast/list".into(), json!({"name":"Fast group","plugins":[
+                {"id":"fixture.fast","name":"Fast","version":"1.0.0","url":"fast.js"}
+            ]}).to_string()),
+            ("/fast/fast.js".into(), fast_plugin.into()),
+            ("/slow/list".into(), json!({"name":"Slow group","plugins":[
+                {"id":"fixture.slow","name":"Slow","version":"1.0.0","url":"slow.js"}
+            ]}).to_string()),
+            ("/slow/slow.js".into(), slow_plugin.into()),
+        ]);
+    }
+    let data = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(data.path().into(), Some(false)).unwrap());
+    let location = format!("{base}/collection");
+    let preview_manager = manager.clone();
+    let preview_location = location.clone();
+    let task = tokio::spawn(async move {
+        dispatch(&preview_manager, "distribution.preview".into(), json!({
+            "kind": "auto",
+            "locations": [preview_location],
+            "progressive": true,
+            "concurrency": 2,
+            "requestId": "prog-preview",
+        })).await
+    });
+
+    let (revision, partial) = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let progress = dispatch(&manager, "distribution.preview.progress".into(), json!({
+                "requestId": "prog-preview",
+            })).await.unwrap();
+            if progress["preview"]["items"].as_array().is_some_and(|items| !items.is_empty()) {
+                break (progress["revision"].as_u64().unwrap(), progress["preview"].clone());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(partial["loading"]["active"], true);
+    assert_eq!(partial["loading"]["completedSources"], 1);
+    assert_eq!(partial["loading"]["totalSources"], 2);
+    assert_eq!(partial["items"][0]["id"], "fixture.fast");
+    let token = partial["token"].as_str().unwrap().to_owned();
+    let fast_key = partial["items"][0]["key"].as_str().unwrap().to_owned();
+
+    let unchanged = dispatch(&manager, "distribution.preview.progress".into(), json!({
+        "requestId": "prog-preview",
+        "revision": revision,
+    })).await.unwrap();
+    assert_eq!(unchanged["unchanged"], true);
+    assert!(unchanged.get("preview").is_none());
+
+    // Save subscription and install the already-loaded item while slow/list is still blocked.
+    let saved = dispatch(&manager, "subscriptions.save".into(), json!({
+        "token": token,
+        "locations": [location],
+    })).await.unwrap();
+    assert_eq!(saved["subscriptions"].as_array().unwrap().len(), 1);
+
+    let applied_fast = dispatch(&manager, "distribution.apply".into(), json!({
+        "token": token,
+        "selected": [fast_key],
+        "keepPreview": true,
+        "requestId": "apply-fast-live",
+    })).await.unwrap();
+    assert_eq!(applied_fast["items"][0]["plugin"]["meta"]["id"], "fixture.fast");
+    assert_eq!(manager.list().await.len(), 1);
+
+    slow_gate.notify_waiters();
+    let final_preview = task.await.unwrap().unwrap();
+    assert_eq!(final_preview["token"], token);
+    assert!(final_preview.get("loading").is_none());
+    assert_eq!(final_preview["items"].as_array().unwrap().len(), 2);
+    let slow_key = final_preview["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "fixture.slow")
+        .unwrap()["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let applied_slow = dispatch(&manager, "distribution.apply".into(), json!({
+        "token": token,
+        "selected": [slow_key],
+        "keepPreview": false,
+        "requestId": "apply-slow-final",
+    })).await.unwrap();
+    assert_eq!(applied_slow["items"][0]["plugin"]["meta"]["id"], "fixture.slow");
+    assert_eq!(manager.list().await.len(), 2);
+
+    let expired = dispatch(&manager, "distribution.apply".into(), json!({
+        "token": token,
+        "selected": [fast_key],
+        "requestId": "apply-after-consume",
+    })).await;
+    assert_eq!(expired.unwrap_err().code, "INVALID_ARGUMENT");
+    server.abort();
+}
+
+#[tokio::test]
+async fn collection_progressive_preview_cancel_preserves_staged_items() {
+    use hghub_hpp::ipc::dispatch;
+
+    let (base, state, server) = server().await;
+    let slow_gate = Arc::new(tokio::sync::Notify::new());
+    let fast_plugin = r#"export const meta = { id: "fixture.fast-cancel", name: "Fast Cancel", version: "1.0.0", protocol: 1 };
+export default () => ({ media: { getDetail(){}, resolvePlayback(){} } });"#;
+    {
+        let mut fixture = state.lock().unwrap();
+        fixture.gates.insert("/slow/list".into(), slow_gate.clone());
+        fixture.files.extend([
+            ("/collection".into(), collection(json!([
+                {"type":"hpp","url":"fast/list"},
+                {"type":"hpp","url":"slow/list"}
+            ]))),
+            ("/fast/list".into(), json!({"name":"Fast group","plugins":[
+                {"id":"fixture.fast-cancel","name":"Fast Cancel","version":"1.0.0","url":"fast.js"}
+            ]}).to_string()),
+            ("/fast/fast.js".into(), fast_plugin.into()),
+            ("/slow/list".into(), json!({"name":"Slow group","plugins":[
+                {"id":"fixture.slow-cancel","name":"Slow Cancel","version":"1.0.0","url":"slow.js"}
+            ]}).to_string()),
+        ]);
+    }
+    let data = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(data.path().into(), Some(false)).unwrap());
+    let location = format!("{base}/collection");
+    let preview_manager = manager.clone();
+    let task = tokio::spawn(async move {
+        dispatch(&preview_manager, "distribution.preview".into(), json!({
+            "kind": "auto",
+            "locations": [location],
+            "progressive": true,
+            "concurrency": 2,
+            "requestId": "prog-cancel",
+        })).await
+    });
+
+    let partial = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let progress = dispatch(&manager, "distribution.preview.progress".into(), json!({
+                "requestId": "prog-cancel",
+            })).await.unwrap();
+            if progress["preview"]["items"].as_array().is_some_and(|items| !items.is_empty()) {
+                break progress["preview"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    manager.cancel("prog-cancel").await;
+    let error = tokio::time::timeout(Duration::from_secs(2), task)
+        .await.unwrap().unwrap().unwrap_err();
+    assert_eq!(error.code, "CANCELLED");
+
+    let token = partial["token"].as_str().unwrap();
+    let key = partial["items"][0]["key"].as_str().unwrap();
+    let applied = dispatch(&manager, "distribution.apply".into(), json!({
+        "token": token,
+        "selected": [key],
+        "requestId": "apply-after-stop",
+    })).await.unwrap();
+    assert_eq!(applied["items"][0]["plugin"]["meta"]["id"], "fixture.fast-cancel");
+    server.abort();
+}
+
+#[tokio::test]
+async fn collection_progressive_apply_reports_incremental_installed_progress() {
+    use hghub_hpp::ipc::dispatch;
+
+    let (base, state, server) = server().await;
+    let slow_gate = Arc::new(tokio::sync::Notify::new());
+    let fast_plugin = r#"export const meta = { id: "fixture.inc-fast", name: "Inc Fast", version: "1.0.0", protocol: 1 };
+export default () => ({ media: { getDetail(){}, resolvePlayback(){} } });"#;
+    let slow_plugin = r#"export const meta = { id: "fixture.inc-slow", name: "Inc Slow", version: "1.0.0", protocol: 1 };
+export default () => ({ media: { getDetail(){}, resolvePlayback(){} } });"#;
+    {
+        let mut fixture = state.lock().unwrap();
+        fixture.gates.insert("/slow.js".into(), slow_gate.clone());
+        fixture.files.extend([
+            ("/list.json".into(), json!({"name":"Inc List","plugins":[
+                {"id":"fixture.inc-fast","name":"Inc Fast","version":"1.0.0","url":"fast.js"},
+                {"id":"fixture.inc-slow","name":"Inc Slow","version":"1.0.0","url":"slow.js"}
+            ]}).to_string()),
+            ("/fast.js".into(), fast_plugin.into()),
+            ("/slow.js".into(), slow_plugin.into()),
+        ]);
+    }
+    let data = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(data.path().into(), Some(false)).unwrap());
+    let preview = manager.preview_import(ImportKind::Hpp, vec![format!("{base}/list.json")], "inc-preview").await.unwrap();
+    let selected = keys(&preview);
+    let apply_manager = manager.clone();
+    let token = preview.token.clone();
+    let task = tokio::spawn(async move {
+        dispatch(&apply_manager, "distribution.apply".into(), json!({
+            "token": token,
+            "selected": selected,
+            "concurrency": 2,
+            "requestId": "inc-apply",
+        })).await
+    });
+
+    let first_progress = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let progress = dispatch(&manager, "distribution.progress".into(), json!({
+                "requestId": "inc-apply",
+                "installedOffset": 0,
+            })).await.unwrap();
+            if progress["installedTotal"].as_u64() == Some(1) {
+                break progress;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(first_progress["installed"][0]["meta"]["id"], "fixture.inc-fast");
+    assert_eq!(first_progress["installedTotal"], 1);
+
+    let after_offset = dispatch(&manager, "distribution.progress".into(), json!({
+        "requestId": "inc-apply",
+        "installedOffset": 1,
+    })).await.unwrap();
+    assert!(after_offset.get("installed").is_none());
+    assert_eq!(after_offset["installedTotal"], 1);
+
+    slow_gate.notify_waiters();
+    let report = task.await.unwrap().unwrap();
+    assert_eq!(report["items"].as_array().unwrap().len(), 2);
+    assert_eq!(manager.list().await.len(), 2);
     server.abort();
 }
 

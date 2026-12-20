@@ -1,0 +1,231 @@
+/* 离线下载管理页样式：沿用片库页的黑白半透明设计语言 */
+.hpp-downloads-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.downloads-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.downloads-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 13px;
+  color: var(--p-mut);
+  font-variant-numeric: tabular-nums;
+}
+
+.downloads-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.downloads-player-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--r-md);
+  border: 1px solid var(--surface-border);
+  background: #090a0d;
+  box-shadow: var(--hg-panel-rim);
+}
+
+.downloads-player-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.88);
+  background: rgba(18, 20, 26, 0.92);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-variant-numeric: tabular-nums;
+}
+
+.downloads-player-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.downloads-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.downloads-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--surface-border);
+  background: var(--p-s1);
+  box-shadow: var(--hg-panel-rim);
+  min-width: 0;
+}
+
+.downloads-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.downloads-card-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.downloads-card-title h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--p-on);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.downloads-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.downloads-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: var(--p-s2);
+  border: 1px solid var(--surface-border);
+  color: var(--p-mut);
+  white-space: nowrap;
+}
+
+.downloads-pill.is-streaming {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--p-on);
+}
+
+.downloads-pill.is-complete {
+  background: rgba(31, 122, 55, 0.22);
+  border-color: rgba(31, 122, 55, 0.45);
+  color: #55c57a;
+}
+
+.downloads-meta {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--p-mut);
+  font-variant-numeric: tabular-nums;
+}
+
+.downloads-progress {
+  width: 100%;
+  height: 4px;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--p-s3);
+}
+
+.downloads-progress::-webkit-progress-bar {
+  background: var(--p-s3);
+  border-radius: 999px;
+}
+
+.downloads-progress::-webkit-progress-value {
+  background: var(--p-on);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.downloads-progress::-moz-progress-bar {
+  background: var(--p-on);
+  border-radius: 999px;
+}
+
+.downloads-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--p-danger);
+}
+
+.downloads-card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.downloads-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 56px 16px;
+  color: var(--p-mut);
+  text-align: center;
+}
+
+.downloads-notice {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--p-mut);
+}
+
+.save-offline-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.save-offline-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.save-offline-meta {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.72);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .downloads-list {
+    grid-template-columns: 1fr;
+  }
+}

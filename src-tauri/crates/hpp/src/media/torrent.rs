@@ -531,13 +531,15 @@ fn webseed_client(strict: bool) -> Result<reqwest::Client> {
 }
 
 #[derive(Clone)]
-pub(super) enum LocalMedia {
+pub(crate) enum LocalMedia {
     Torrent {
         transfer: TorrentTransfer,
         file: TorrentFile,
     },
     File(super::input::FileMedia),
     Archive(Arc<super::export::OfflineArchive>),
+    StreamingProgressive(Arc<crate::downloads::ProgressiveHandle>),
+    StreamingArchive(Arc<crate::downloads::SegmentArchiveHandle>),
 }
 
 impl LocalMedia {
@@ -555,7 +557,9 @@ impl LocalMedia {
         let (length, name) = match self {
             Self::Torrent { file, .. } => (file.length, &file.name),
             Self::File(file) => (file.length, &file.name),
-            Self::Archive(_) => unreachable!("select an archive resource before serving"),
+            Self::Archive(_) | Self::StreamingProgressive(_) | Self::StreamingArchive(_) => {
+                unreachable!("select an archive or streaming resource before serving")
+            }
         };
         let Some((start, end, partial)) = range(headers, length) else {
             return Response::builder()
@@ -597,7 +601,9 @@ impl LocalMedia {
                             .await
                             .map_err(|error| io::Error::other(error.message))?,
                         Self::File(file) => file.read(offset, size, cancel.clone()).await?,
-                        Self::Archive(_) => unreachable!("archive requests read an individual file"),
+                        Self::Archive(_) | Self::StreamingProgressive(_) | Self::StreamingArchive(_) => {
+                            unreachable!("archive or streaming requests use their dedicated handlers")
+                        }
                     };
                     Ok(Some((
                         axum::body::Bytes::from(bytes),
@@ -611,7 +617,7 @@ impl LocalMedia {
     }
 }
 
-fn range(headers: &axum::http::HeaderMap, length: u64) -> Option<(u64, u64, bool)> {
+pub(crate) fn range(headers: &axum::http::HeaderMap, length: u64) -> Option<(u64, u64, bool)> {
     let end = length - 1;
     let Some(value) = headers
         .get("range")
@@ -637,7 +643,7 @@ fn range(headers: &axum::http::HeaderMap, length: u64) -> Option<(u64, u64, bool
     (start <= stop).then_some((start, stop, true))
 }
 
-pub(super) fn content_type(name: &str) -> &'static str {
+pub(crate) fn content_type(name: &str) -> &'static str {
     match name
         .rsplit('.')
         .next()

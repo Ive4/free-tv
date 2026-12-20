@@ -19,6 +19,7 @@ import PluginListFeedback from "./PluginListFeedback";
 import SourceStrip from "./SourceStrip";
 import { SourceTypeLabel, sourceType } from "./sourceGroups";
 import SourceDiagnosisDialog, { type SourceDiagnosisContext } from "./SourceDiagnosisDialog";
+import { PluginProxyDialog } from "./PlayerProxyPanel";
 import TypeCategoryView from "./TypeCategoryView";
 import { useSearchResults, type SearchSourceResult } from "./useSearchResults";
 import { ICpu, IGrid, IChevR, ISearch, IClose, ISettings, IFireF, IFileText, IList, ITheater, ICheck, IChevronDown, IHist, ISource, IFilter } from "../icons";
@@ -502,6 +503,7 @@ function SourceCategoryView({ open, manage, openContent }: {
   const [marking, setMarking] = useState(false);
   const [markError, setMarkError] = useState("");
   const [diagnosis, setDiagnosis] = useState<{ plugin: InstalledPlugin; context: SourceDiagnosisContext } | null>(null);
+  const [proxyOpen, setProxyOpen] = useState(false);
   const available = discoverySources.filter(p => ["catalog.getCategories", "live.resolve", "articles.list", "feed.list"]
     .some(method => p.methods.includes(method)));
   const current = available.find(p => p.meta.id === selected) || available[0];
@@ -515,11 +517,11 @@ function SourceCategoryView({ open, manage, openContent }: {
   const searchText = searchState.text;
   const searchQuery = searchState.query;
   useEffect(() => {
-    if (pluginList.kind !== "loading" && selected !== currentId) {
+    if (pluginList.kind === "ready" && selected !== currentId) {
       setSelected(currentId);
     }
   }, [pluginList.kind, selected, currentId, setSelected]);
-  useEffect(() => { setMarkError(""); setDiagnosis(null); }, [currentId]);
+  useEffect(() => { setMarkError(""); setDiagnosis(null); setProxyOpen(false); }, [currentId]);
   useEffect(() => {
     if (!pendingCategoryUndo) return;
     const pending = pendingCategoryUndo;
@@ -678,51 +680,66 @@ function SourceCategoryView({ open, manage, openContent }: {
       </> : <div className="refined-category-layout">
         <aside className="refined-category-sidebar">
           <CategorySourcePicker plugins={available} selectedId={currentId} onSelect={id => { setLaunchFilters(null); setSelected(id); }}/>
-          {hasSearch && (
-            <form
-              className="category-plugin-search"
-              role="search"
-              aria-label="当前插件搜索"
-              onSubmit={event => {
-                event.preventDefault();
-                submitPluginSearch();
-              }}
-            >
-              <GlassInput
-                size={compact ? "md" : "sm"}
-                data-theme={theme}
-                className="category-plugin-search-input w-full"
-                type="search"
-                aria-label="搜索当前插件"
-                placeholder="搜索当前插件…"
-                clearLabel="清除搜索"
-                enterKeyHint="search"
-                value={searchText}
-                onValueChange={updateSearchText}
-                onClear={clearPluginSearch}
-                onKeyDown={event => {
-                  if (event.key === "Escape" && (searchText || searchQuery)) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    clearPluginSearch();
-                  }
+          <div className={`category-plugin-search${hasSearch ? "" : " is-settings-only"}`}>
+            {hasSearch && (
+              <form
+                className="category-plugin-search-form"
+                role="search"
+                aria-label="当前插件搜索"
+                onSubmit={event => {
+                  event.preventDefault();
+                  submitPluginSearch();
                 }}
-                blur={6}
-                tint={theme === "dark" ? 0.62 : 0.82}
-                optics={FREETV_INPUT_OPTICS}
-              />
+              >
+                <GlassInput
+                  size={compact ? "md" : "sm"}
+                  data-theme={theme}
+                  className="category-plugin-search-input w-full"
+                  type="search"
+                  aria-label="搜索当前插件"
+                  placeholder="搜索当前插件…"
+                  clearLabel="清除搜索"
+                  enterKeyHint="search"
+                  value={searchText}
+                  onValueChange={updateSearchText}
+                  onClear={clearPluginSearch}
+                  onKeyDown={event => {
+                    if (event.key === "Escape" && (searchText || searchQuery)) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      clearPluginSearch();
+                    }
+                  }}
+                  blur={6}
+                  tint={theme === "dark" ? 0.62 : 0.82}
+                  optics={FREETV_INPUT_OPTICS}
+                />
+              </form>
+            )}
+            {hasSearch ? (
               <IconButton
                 size={compact ? "md" : "sm"}
-                type="submit"
-                className="category-plugin-search-submit"
-                aria-label="搜索"
-                title="搜索"
-                disabled={!searchText.trim()}
+                type="button"
+                className="category-plugin-settings"
+                aria-label="代理设置"
+                title="代理设置"
+                aria-haspopup="dialog"
+                onClick={() => setProxyOpen(true)}
               >
-                <ISearch size={15}/>
+                <ISettings size={15}/>
               </IconButton>
-            </form>
-          )}
+            ) : (
+              <Button
+                size={compact ? "md" : "sm"}
+                className="category-plugin-settings-button"
+                aria-label="代理设置"
+                aria-haspopup="dialog"
+                onClick={() => setProxyOpen(true)}
+              >
+                <ISettings size={15}/><span>代理设置</span>
+              </Button>
+            )}
+          </div>
           {hasCatalog && tree && tree.length > 0 && root && <div className="refined-category-directory category-directory">
             <nav aria-label="分类目录">{tree.map(category => <button key={category.id}
               aria-pressed={!activeSearchQuery && root.id === category.id}
@@ -807,6 +824,13 @@ function SourceCategoryView({ open, manage, openContent }: {
         </div>
       </div>}
     </div>
+    {proxyOpen && current && (
+      <PluginProxyDialog
+        key={current.meta.id}
+        pluginId={current.meta.id}
+        onClose={() => setProxyOpen(false)}
+      />
+    )}
     {diagnosis && (
       <SourceDiagnosisDialog
         key={diagnosis.plugin.meta.id}

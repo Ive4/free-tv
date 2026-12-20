@@ -350,11 +350,32 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await page.waitForFunction(prev => document.querySelector(".category-source-name")?.textContent?.trim() !== prev, firstCategorySource);
   const switchedCategorySource = (await page.locator(".category-source-name").textContent())?.trim();
   await page.locator(".category-listing").first().waitFor();
+  const categoryButtons = page.getByRole("navigation", { name: "分类目录", exact: true }).locator("button");
+  const pickedCategoryName = (await categoryButtons.count()) > 1
+    ? (await categoryButtons.nth(1).textContent())?.trim()
+    : null;
+  if (pickedCategoryName) {
+    await categoryButtons.nth(1).click();
+    await page.waitForFunction(
+      name => [...document.querySelectorAll(".refined-category-directory nav button")].some(btn => btn.textContent?.trim() === name && btn.getAttribute("aria-pressed") === "true"),
+      pickedCategoryName,
+    );
+  }
   await rail.getByRole("button",{name:"搜索",exact:true}).click();
   await page.getByRole("textbox",{name:"搜索所有插件"}).waitFor();
   await rail.getByRole("button",{name:"分类",exact:true}).click();
   await page.locator(".category-listing").first().waitFor();
   assert.equal((await page.locator(".category-source-name").textContent())?.trim(), switchedCategorySource);
+  if (pickedCategoryName) {
+    assert.equal(await page.getByRole("navigation", { name: "分类目录", exact: true }).getByRole("button", { name: pickedCategoryName, exact: true }).getAttribute("aria-pressed"), "true");
+  }
+  await page.reload();
+  await rail.getByRole("button",{name:"分类",exact:true}).click();
+  await page.locator(".category-listing").first().waitFor();
+  assert.equal((await page.locator(".category-source-name").textContent())?.trim(), switchedCategorySource);
+  if (pickedCategoryName) {
+    assert.equal(await page.getByRole("navigation", { name: "分类目录", exact: true }).getByRole("button", { name: pickedCategoryName, exact: true }).getAttribute("aria-pressed"), "true");
+  }
   await rail.getByRole("button",{name:"搜索",exact:true}).click();
   await page.getByRole("textbox",{name:"搜索所有插件"}).fill("城市");
   await page.locator("form.hpp-search").getByRole("button",{name:"搜索",exact:true}).click();

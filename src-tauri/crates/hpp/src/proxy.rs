@@ -451,6 +451,8 @@ pub(crate) async fn save_options(input: &Value) -> Result<Value, String> {
             .persistent
             .store(true, std::sync::atomic::Ordering::Release);
         profile.engine().await?;
+    } else {
+        embedded::clear_active_host_resolver();
     }
     let mut state = STATE.write().unwrap();
     let changed = state.config != config;
@@ -507,27 +509,37 @@ pub(crate) fn configure(builder: reqwest::ClientBuilder, route: &Route) -> Resul
     }
 }
 
-pub(crate) async fn resolve(route: &Route, target: &url::Url, strict: bool) -> Result<Vec<SocketAddr>, String> {
+pub(crate) async fn resolve(
+    route: &Route,
+    target: &url::Url,
+    strict: bool,
+    timeout: std::time::Duration,
+) -> Result<Vec<SocketAddr>, String> {
     #[cfg(feature = "builtin-proxy")]
-    if let Route::Builtin(profile) = route {
-        return profile.engine().await?.resolve(target, strict).await;
+    if matches!(route, Route::Builtin(_)) && matches!(target.host(), Some(url::Host::Domain(_))) {
+        return Ok(Vec::new());
     }
     let _ = route;
-    crate::network_policy::resolve_target(target, strict).await
+    crate::network_policy::resolve_target_with_timeout(target, strict, timeout).await
 }
 
 pub(crate) async fn configure_target(
-    builder: reqwest::ClientBuilder, route: &Route, target: &url::Url, addresses: &[SocketAddr],
+    builder: reqwest::ClientBuilder,
+    route: &Route,
+    target: &url::Url,
+    addresses: &[SocketAddr],
+    strict: bool,
 ) -> Result<(reqwest::ClientBuilder, Option<DialReceipt>), String> {
     #[cfg(feature = "builtin-proxy")]
     if let Route::Builtin(profile) = route {
         let engine = profile.engine().await?;
-        let (client, dial) =
-            futures_util::FutureExt::boxed(engine.configure(builder, profile, target, addresses))
-                .await?;
+        let (client, dial) = futures_util::FutureExt::boxed(engine.configure(
+            builder, profile, target, addresses, strict,
+        ))
+        .await?;
         return Ok((client, Some(DialReceipt::Builtin(dial))));
     }
-    let _ = (target, addresses);
+    let _ = (target, addresses, strict);
     configure(builder, route).map(|client| (client, None))
 }
 
@@ -750,10 +762,14 @@ async fn probe_route(route: Route, target: &str) -> Result<Value, String> {
     let started = std::time::Instant::now();
     let result = tokio::time::timeout(std::time::Duration::from_secs(12), async {
         for hop in 0..=5 {
-            let addrs = resolve(&route, &target, strict).await?;
-            let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(std::time::Duration::from_secs(8)).resolve_to_addrs(target.host_str().unwrap(), &addrs);
-            let client = configure_target(builder, &route, &target, &addrs).await?.0.build()
+            let addrs = resolve(&route, &target, strict, std::time::Duration::from_secs(8)).await?;
+            let mut builder = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(std::time::Duration::from_secs(8));
+            if !addrs.is_empty() {
+                builder = builder.resolve_to_addrs(target.host_str().unwrap(), &addrs);
+            }
+            let client = configure_target(builder, &route, &target, &addrs, strict).await?.0.build()
                 .map_err(|_| "无法创建 HTTP 客户端")?;
             let response = client.get(target.clone()).send().await.map_err(|e| connection_error(&e))?;
             if response.status().is_redirection() && hop < 5 {

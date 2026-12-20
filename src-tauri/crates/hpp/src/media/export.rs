@@ -33,7 +33,7 @@ pub(crate) struct ArchiveFile {
     pub(crate) mime: String,
 }
 
-pub(super) struct OfflineArchive {
+pub(crate) struct OfflineArchive {
     pub(super) format: String,
     path: PathBuf,
     entries: Vec<ArchiveFile>,
@@ -69,6 +69,8 @@ fn detached(session: &Session, cancel: CancellationToken) -> Arc<Session> {
         cancel,
         resources: Mutex::new(session.resources.lock().unwrap().clone()),
         local_media: session.local_media.clone(),
+        download_id: None,
+        attached_download: Mutex::new(None),
         expires_at: session.expires_at,
         cache: Default::default(),
         egress: Default::default(),
@@ -84,12 +86,41 @@ pub(crate) struct DownloadMedia {
     pub(crate) tracks: Value,
     id: String,
     session: Arc<Session>,
+    streaming_flag: Option<Arc<AtomicUsize>>,
 }
 
 impl DownloadMedia {
     pub(crate) fn with_cancel(mut self, cancel: CancellationToken) -> Self {
         self.session = detached(&self.session, cancel);
         self
+    }
+
+    pub(crate) fn with_streaming_flag(mut self, flag: Arc<AtomicUsize>) -> Self {
+        self.streaming_flag = Some(flag);
+        self
+    }
+
+    pub(crate) fn source_resource_url(&self, location: Option<&str>) -> Option<String> {
+        let slot = if let Some(location) = location {
+            let base = self.session.prepared.lock().unwrap().as_ref().map(|p| p.url.clone());
+            let _ = base;
+            let relative = location
+                .strip_prefix("http://")
+                .and_then(|rest| rest.split_once('/').map(|(_, tail)| tail))
+                .and_then(|tail| tail.strip_prefix("hpp/"))
+                .and_then(|tail| tail.split_once('/').map(|(_, rest)| rest))
+                .unwrap_or(location);
+            let slot_str = relative.split('?').next().unwrap_or(relative);
+            slot_str.parse::<usize>().ok()?
+        } else {
+            0
+        };
+        self.session
+            .resources
+            .lock()
+            .unwrap()
+            .get(slot)
+            .map(|resource| resource.url.clone())
     }
 
     pub(crate) fn file_length(&self) -> Option<u64> {
@@ -170,13 +201,67 @@ impl DownloadMedia {
             return Err(PluginError::new("AUTH_EXPIRED", "下载地址已过期"));
         }
         let cancel = &self.session.cancel;
-        while host.sessions.foreground.load(Ordering::Acquire) > 0 {
+        let active_streaming = self
+            .streaming_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire) > 0);
+        while !active_streaming && host.sessions.foreground.load(Ordering::Acquire) > 0 {
             tokio::select! {
                 _ = cancel.cancelled() => return Err(PluginError::cancelled()),
                 _ = tokio::time::sleep(Duration::from_millis(50)) => (),
             }
         }
         Ok(())
+    }
+
+    pub(crate) async fn request_url(
+        &self,
+        host: &Arc<PluginManager>,
+        origin_url: &str,
+        headers: HeaderMap,
+    ) -> Result<Response<Body>> {
+        self.wait_for_playback(host).await?;
+        let cancel = &self.session.cancel;
+        let permit = tokio::select! {
+            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+            permit = MEDIA_TRANSFERS.clone().acquire_owned() => permit.map_err(|_| PluginError::cancelled())?,
+        };
+        let (slot, mut resource) = {
+            let resources = self.session.resources.lock().unwrap();
+            if let Some((idx, existing)) = resources
+                .iter()
+                .enumerate()
+                .find(|(_, r)| r.url == origin_url)
+            {
+                (idx, existing.clone())
+            } else {
+                let mut base = resources
+                    .first()
+                    .cloned()
+                    .ok_or_else(|| PluginError::invalid("离线资源缺少来源环境"))?;
+                base.url = origin_url.to_owned();
+                base.kind = "segment".into();
+                base.dash_template = None;
+                (0, base)
+            }
+        };
+        resource.disk_cache = None;
+        let response = proxy(
+            host,
+            &self.session,
+            &self.id,
+            slot,
+            resource,
+            Method::GET,
+            headers,
+        )
+        .await?;
+        let (parts, body) = response.into_parts();
+        let stream = body.into_data_stream().map(move |chunk| {
+            let _hold = &permit;
+            chunk
+        });
+        Ok(Response::from_parts(parts, Body::from_stream(stream)))
     }
 
     pub(crate) async fn request_resource(
@@ -373,6 +458,7 @@ impl PluginManager {
             tracks,
             id: export_id,
             session: detached(&session, cancel),
+            streaming_flag: None,
         })
     }
 
@@ -480,15 +566,17 @@ impl PluginManager {
 
     pub(crate) async fn open_download_file(
         self: &Arc<Self>,
+        download_id: &str,
         playback_id: &str,
         title: &str,
         name: &str,
         file: File,
         length: u64,
     ) -> Result<PreparedMedia> {
-        self.register_local_media(
+        self.register_local_media_with_download(
             torrent::LocalMedia::File(input::FileMedia::saved(file, name.to_owned(), length)),
-            TorrentContext::local(json!({"local":{"id":playback_id,"title":title}})),
+            TorrentContext::local(json!({"local":{"id":playback_id,"title":title,"downloadId":download_id}})),
+            Some(download_id.to_owned()),
         )
         .await
     }
@@ -510,14 +598,92 @@ impl PluginManager {
         {
             return Err(PluginError::invalid("离线媒体的清单或分段不完整"));
         }
-        tracks["local"] = json!({"id":format!("download:{id}"),"title":title});
-        self.register_local_media(
+        tracks["local"] = json!({"id":format!("download:{id}"),"title":title,"downloadId":id});
+        self.register_local_media_with_download(
             torrent::LocalMedia::Archive(Arc::new(OfflineArchive {
                 format: format.into(),
                 path,
                 entries,
             })),
             TorrentContext::local(tracks),
+            Some(id.to_owned()),
+        )
+        .await
+    }
+
+    pub(crate) async fn open_streaming_progressive(
+        self: &Arc<Self>,
+        id: &str,
+        title: &str,
+        handle: Arc<crate::downloads::ProgressiveHandle>,
+    ) -> Result<PreparedMedia> {
+        let playback = json!({
+            "local": {
+                "id": format!("download:{id}"),
+                "title": title,
+                "downloadId": id,
+                "streaming": true,
+            },
+            "downloadable": false,
+        });
+        self.register_local_media_with_download(
+            torrent::LocalMedia::StreamingProgressive(handle),
+            TorrentContext::local(playback),
+            Some(id.to_owned()),
+        )
+        .await
+    }
+
+    pub(crate) async fn open_streaming_archive(
+        self: &Arc<Self>,
+        id: &str,
+        title: &str,
+        handle: Arc<crate::downloads::SegmentArchiveHandle>,
+        mut tracks: Value,
+    ) -> Result<PreparedMedia> {
+        if !tracks.is_object() {
+            tracks = json!({});
+        }
+        tracks["local"] = json!({
+            "id": format!("download:{id}"),
+            "title": title,
+            "downloadId": id,
+            "streaming": true,
+        });
+        tracks["downloadable"] = json!(false);
+        self.register_local_media_with_download(
+            torrent::LocalMedia::StreamingArchive(handle),
+            TorrentContext::local(tracks),
+            Some(id.to_owned()),
+        )
+        .await
+    }
+
+    pub(crate) async fn open_download_media_preview(
+        self: &Arc<Self>,
+        id: &str,
+        media: &DownloadMedia,
+    ) -> Result<PreparedMedia> {
+        let Some(local) = media.session.local_media.clone() else {
+            return Err(PluginError::new("UNSUPPORTED", "该下载不支持边下边播"));
+        };
+        let playback = json!({
+            "local": {
+                "id": match &media.source {
+                    DownloadSource::Torrent { identity, .. }
+                    | DownloadSource::File { identity, .. } => identity.clone(),
+                    _ => format!("download:{id}"),
+                },
+                "title": media.title,
+                "downloadId": id,
+                "streaming": true,
+            },
+            "downloadable": false,
+        });
+        self.register_local_media_with_download(
+            local,
+            TorrentContext::local(playback),
+            Some(id.to_owned()),
         )
         .await
     }

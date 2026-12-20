@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Button, GlassNativeSelect } from "../components/ui";
+import { Button, GlassNativeSelect, IconButton } from "../components/ui";
 import LoadingStatus from "../components/LoadingStatus";
+import { GlassCard } from "../components/liquid-glass/glass-card";
 import { GlassInput } from "../components/liquid-glass/glass-input";
-import { FREETV_INPUT_OPTICS } from "../components/liquidGlassSupport";
+import { FREETV_DIALOG_OPTICS, FREETV_INPUT_OPTICS, useGlassPreferences } from "../components/liquidGlassSupport";
+import { IClose } from "../icons";
+import { registerBackHandler } from "../back";
 import {
   pluginCommand,
   pluginError,
@@ -201,10 +204,15 @@ export function ContentPluginProxySelect({ pluginId }: { pluginId: string }) {
 export function PlayerProxyPanel({
   pluginId,
   onRetry,
+  surface = "player",
 }: {
   pluginId?: string;
   onRetry?: () => void;
+  surface?: "player" | "dialog";
 }) {
+  const { theme: appTheme } = useGlassPreferences();
+  const forcedTheme = surface === "player" ? "dark" : undefined;
+  const inputTheme = forcedTheme ?? appTheme;
   const {
     plugin,
     config,
@@ -239,13 +247,13 @@ export function PlayerProxyPanel({
   };
 
   return (
-    <div className="hg-player-proxy">
+    <div className="hg-player-proxy" data-surface={surface}>
       {plugin && (
         <section className="hg-player-proxy-section" aria-label="当前片源代理">
           <label className="hg-player-proxy-field">
             <span>当前片源（{plugin.meta.name}）</span>
             <GlassNativeSelect
-              forcedTheme="dark"
+              forcedTheme={forcedTheme}
               aria-label="当前片源代理"
               value={plugin.proxyMode}
               disabled={busy}
@@ -264,13 +272,13 @@ export function PlayerProxyPanel({
       )}
 
       {loading && !config ? (
-        <LoadingStatus media>正在读取代理设置…</LoadingStatus>
+        <LoadingStatus media={surface === "player"}>正在读取代理设置…</LoadingStatus>
       ) : config && (
         <section className="hg-player-proxy-section" aria-label="应用代理设置">
           <label className="hg-player-proxy-field">
             <span>代理来源</span>
             <GlassNativeSelect
-              forcedTheme="dark"
+              forcedTheme={forcedTheme}
               aria-label="代理来源"
               value={activeSource}
               disabled={busy}
@@ -303,7 +311,7 @@ export function PlayerProxyPanel({
           <label className="hg-player-proxy-field">
             <span>默认选路</span>
             <GlassNativeSelect
-              forcedTheme="dark"
+              forcedTheme={forcedTheme}
               aria-label="默认选路"
               value={config.policy}
               disabled={busy}
@@ -347,9 +355,9 @@ export function PlayerProxyPanel({
               <div className="hg-player-proxy-custom-row">
                 <GlassInput
                   id={urlInputId}
-                  data-theme="dark"
+                  data-theme={inputTheme}
                   blur={6}
-                  tint={0.62}
+                  tint={inputTheme === "dark" ? 0.62 : 0.82}
                   optics={FREETV_INPUT_OPTICS}
                   size="sm"
                   className="w-full"
@@ -384,7 +392,7 @@ export function PlayerProxyPanel({
                   </div>
                   <ProxyNodeGroups
                     compact
-                    forcedTheme="dark"
+                    forcedTheme={forcedTheme}
                     profile={config.profile}
                     disabled={busy}
                     results={nodeTest.results}
@@ -431,7 +439,8 @@ export function PlayerProxyPanel({
 
       {advancedOpen && (
         <ProxyDialog
-          forcedTheme="dark"
+          forcedTheme={forcedTheme}
+          initialTarget={plugin?.endpoint?.url}
           onClose={() => {
             setAdvancedOpen(false);
             if (config) setSourceDraft(config.source);
@@ -447,5 +456,65 @@ export function PlayerProxyPanel({
         />
       )}
     </div>
+  );
+}
+
+export function PluginProxyDialog({ pluginId, onClose }: {
+  pluginId: string;
+  onClose: () => void;
+}) {
+  const { theme } = useGlassPreferences();
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const close = () => {
+    dialogRef.current?.close();
+    closeRef.current();
+  };
+
+  useEffect(() => {
+    const dialog = dialogRef.current!;
+    dialog.showModal();
+    const unregister = registerBackHandler(() => {
+      close();
+      return true;
+    }, 20);
+    return () => {
+      unregister();
+      dialog.close();
+    };
+  }, []);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="hg-settings-dialog hg-plugin-proxy-dialog"
+      aria-labelledby={titleId}
+      onCancel={event => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        close();
+      }}
+      onClick={event => {
+        if (event.target === event.currentTarget) close();
+      }}
+    >
+      <GlassCard
+        as="div"
+        blur={12}
+        tint={theme === "dark" ? 0.8 : 0.9}
+        optics={FREETV_DIALOG_OPTICS}
+        className="hg-dialog-glass-frame hg-plugin-proxy-frame"
+      >
+        <header className="hg-plugin-proxy-header">
+          <h2 id={titleId}>代理设置</h2>
+          <IconButton aria-label="关闭代理设置" onClick={close}><IClose size={18}/></IconButton>
+        </header>
+        <div className="hg-dialog-scroll hg-plugin-proxy-body">
+          <PlayerProxyPanel pluginId={pluginId} surface="dialog"/>
+        </div>
+      </GlassCard>
+    </dialog>
   );
 }

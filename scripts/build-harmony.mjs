@@ -1,5 +1,18 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -12,6 +25,106 @@ const buildProfilePath = join(harmonyDir, "build-profile.json5");
 const hapOutputsDir = join(harmonyDir, "entry/build/default/outputs/default");
 const signedHapPath = join(hapOutputsDir, "entry-default-signed.hap");
 const unsignedHapPath = join(hapOutputsDir, "entry-default-unsigned.hap");
+const LOCK_FILE_NAME = "harmony-build.lock";
+const LOCK_POLL_MS = 300;
+const STALE_PID_GRACE_MS = 2000;
+const STALE_CORRUPT_GRACE_MS = 5000;
+const LOCK_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  Atomics.wait(LOCK_WAIT_BUFFER, 0, 0, ms);
+}
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+function readLockState(lockPath) {
+  let stat;
+  try {
+    stat = statSync(lockPath);
+  } catch (error) {
+    if (error?.code === "ENOENT") return { missing: true };
+    throw error;
+  }
+  const ageMs = Math.max(0, Date.now() - stat.mtimeMs);
+  let info = null;
+  try {
+    info = JSON.parse(readFileSync(lockPath, "utf8"));
+  } catch {
+    info = null;
+  }
+  return { missing: false, ageMs, info };
+}
+
+export async function withHarmonyBuildLock(
+  fn,
+  {
+    lockDir = targetDir,
+    inheritedToken = process.env.HARMONY_BUILD_LOCK_TOKEN || "",
+    label = "HarmonyOS 打包",
+  } = {},
+) {
+  mkdirSync(lockDir, { recursive: true });
+  const lockPath = join(realpathSync(lockDir), LOCK_FILE_NAME);
+
+  if (inheritedToken) {
+    const state = readLockState(lockPath);
+    if (!state.missing && state.info?.token === inheritedToken && isProcessAlive(state.info.pid)) {
+      return await fn({ lockPath, token: inheritedToken, inherited: true });
+    }
+  }
+
+  let acquiredToken = "";
+  let loggedHolderKey = "";
+  while (!acquiredToken) {
+    const token = randomUUID();
+    try {
+      const fd = openSync(lockPath, "wx");
+      try {
+        const payload = `${JSON.stringify({ pid: process.pid, token, startedAt: new Date().toISOString() })}\n`;
+        writeSync(fd, payload, undefined, "utf8");
+      } finally {
+        closeSync(fd);
+      }
+      acquiredToken = token;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      const state = readLockState(lockPath);
+      if (state.missing) continue;
+      const pid = state.info?.pid;
+      const stale =
+        Number.isInteger(pid) && pid > 0
+          ? state.ageMs >= STALE_PID_GRACE_MS && !isProcessAlive(pid)
+          : state.ageMs >= STALE_CORRUPT_GRACE_MS;
+      if (stale) {
+        rmSync(lockPath, { force: true });
+        continue;
+      }
+      const holderKey = `${pid ?? "unknown"}:${state.info?.token ?? ""}`;
+      if (holderKey !== loggedHolderKey) {
+        loggedHolderKey = holderKey;
+        console.log(`[harmony] 等待另一个${label}进程完成（PID ${pid ?? "unknown"}）...`);
+      }
+      sleepSync(LOCK_POLL_MS);
+    }
+  }
+
+  try {
+    return await fn({ lockPath, token: acquiredToken, inherited: false });
+  } finally {
+    const current = readLockState(lockPath);
+    if (!current.missing && current.info?.token === acquiredToken) {
+      rmSync(lockPath, { force: true });
+    }
+  }
+}
 
 function parseArgs(argv) {
   let install = false;
@@ -199,54 +312,83 @@ function selectHdcTarget(hdc, env, requested) {
   return targets[0];
 }
 
-const options = parseArgs(process.argv.slice(2));
-const toolchain = resolveToolchain();
+async function main() {
+  const options = parseArgs(process.argv.slice(2));
+  const toolchain = resolveToolchain();
 
-mkdirSync(targetDir, { recursive: true });
-const target = realpathSync(targetDir);
-const temp = mkdtempSync(join(target, "harmony-build-"));
-const prepareEnv = { ...toolchain.env, TEMP: temp, TMP: temp };
+  mkdirSync(targetDir, { recursive: true });
+  const target = realpathSync(targetDir);
 
-let signing = { originalRaw: "", signed: false, modified: false };
-try {
-  if (!options.skipPrepare) {
-    run(process.execPath, [join(root, "scripts/build-harmony-remote.mjs")], { cwd: root, env: prepareEnv });
-  }
+  await withHarmonyBuildLock(
+    async ({ token }) => {
+      const temp = mkdtempSync(join(target, "harmony-build-"));
+      const prepareEnv = {
+        ...toolchain.env,
+        TEMP: temp,
+        TMP: temp,
+        HARMONY_BUILD_LOCK_TOKEN: token,
+      };
 
-  signing = applySigningProfile(options.signingProfile);
-  runHvigor(toolchain, toolchain.env);
+      let signing = { originalRaw: "", signed: false, modified: false };
+      try {
+        if (!options.skipPrepare) {
+          run(process.execPath, [join(root, "scripts/build-harmony-remote.mjs")], {
+            cwd: root,
+            env: prepareEnv,
+          });
+        }
 
-  const hapPath = signing.signed ? signedHapPath : unsignedHapPath;
-  if (!existsSync(hapPath)) {
-    throw new Error(`未找到构建产物: ${hapPath}`);
-  }
-  console.log(`HarmonyOS HAP：${hapPath}`);
+        signing = applySigningProfile(options.signingProfile);
+        runHvigor(toolchain, toolchain.env);
 
-  if (options.install) {
-    if (!signing.signed) {
-      throw new Error(
-        "安装到设备需要已签名的 HAP，请设置 HARMONY_SIGNING_PROFILE 或提供 src-harmony/build-profile.local.json5。",
-      );
-    }
-    if (!toolchain.hdc) {
-      throw new Error("未找到 hdc 工具，请确认 OpenHarmony SDK toolchains 已安装。");
-    }
-    const device = selectHdcTarget(toolchain.hdc, toolchain.env, options.target);
-    run(toolchain.hdc, ["-t", device, "install", "-r", hapPath], { cwd: root, env: toolchain.env });
-  }
-} catch (error) {
-  if (typeof error?.exitCode === "number") {
-    process.exitCode = error.exitCode;
-  } else {
-    throw error;
-  }
-} finally {
-  if (signing.modified) {
-    writeFileSync(buildProfilePath, signing.originalRaw, "utf8");
-  }
-  const resolved = realpathSync(temp);
-  if (resolved !== temp || dirname(resolved) !== target) {
-    throw new Error(`HarmonyOS 构建临时目录已变化：${temp}`);
-  }
-  rmSync(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+        const hapPath = signing.signed ? signedHapPath : unsignedHapPath;
+        if (!existsSync(hapPath)) {
+          throw new Error(`未找到构建产物: ${hapPath}`);
+        }
+        console.log(`HarmonyOS HAP：${hapPath}`);
+
+        if (options.install) {
+          if (!signing.signed) {
+            throw new Error(
+              "安装到设备需要已签名的 HAP，请设置 HARMONY_SIGNING_PROFILE 或提供 src-harmony/build-profile.local.json5。",
+            );
+          }
+          if (!toolchain.hdc) {
+            throw new Error("未找到 hdc 工具，请确认 OpenHarmony SDK toolchains 已安装。");
+          }
+          const device = selectHdcTarget(toolchain.hdc, toolchain.env, options.target);
+          run(toolchain.hdc, ["-t", device, "install", "-r", hapPath], { cwd: root, env: toolchain.env });
+        }
+      } catch (error) {
+        if (typeof error?.exitCode === "number") {
+          process.exitCode = error.exitCode;
+        } else {
+          throw error;
+        }
+      } finally {
+        if (signing.modified) {
+          writeFileSync(buildProfilePath, signing.originalRaw, "utf8");
+        }
+        const resolved = realpathSync(temp);
+        if (resolved !== temp || dirname(resolved) !== target) {
+          throw new Error(`HarmonyOS 构建临时目录已变化：${temp}`);
+        }
+        rmSync(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+    },
+    { lockDir: target },
+  );
+}
+
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  existsSync(resolve(process.argv[1])) &&
+  (() => {
+    const entry = realpathSync(resolve(process.argv[1]));
+    const self = realpathSync(fileURLToPath(import.meta.url));
+    return windows ? entry.toLowerCase() === self.toLowerCase() : entry === self;
+  })();
+
+if (isDirectRun) {
+  await main();
 }

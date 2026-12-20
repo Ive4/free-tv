@@ -205,10 +205,48 @@ export interface PreparedMedia {
   sessionId: string; url: string; format: "hls" | "progressive" | "dash"; providerId: string;
   playback: Omit<PlaybackInfo, "streams" | "subtitles"> & {
     subtitles?: (NonNullable<PlaybackInfo["subtitles"]>[number] & { id: string })[];
-    local?: { id: string; title: string };
+    local?: { id: string; title: string; downloadId?: string; streaming?: boolean };
     downloadable?: boolean;
   };
   choices: { source: PlaybackChoices; resolver?: PlaybackChoices; resolverRoute?: ResolverRoute; external?: ExternalMedia; torrentFiles?: TorrentFileSelection };
+}
+export interface DownloadItem {
+  id: string;
+  title: string;
+  state: "queued" | "running" | "paused" | "failed" | "complete";
+  bytes: number;
+  totalBytes: number | null;
+  error: string | null;
+  format: string;
+  createdAt?: number;
+  completedSegments?: number | null;
+  totalSegments?: number | null;
+  speedBytesPerSec?: number;
+  streaming?: boolean;
+  canStream?: boolean;
+  canExport?: boolean;
+  mediaKey?: string | null;
+  episodeLabel?: string | null;
+}
+export function formatDownloadBytes(bytes: number) {
+  if (bytes >= 1024 * 1024 * 1024) return (bytes / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+  if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  return Math.round(bytes / 1024) + " KB";
+}
+export function formatDownloadSpeed(bytesPerSec?: number) {
+  if (!bytesPerSec || bytesPerSec <= 0) return "";
+  if (bytesPerSec >= 1024 * 1024) return (bytesPerSec / (1024 * 1024)).toFixed(1) + " MB/s";
+  return Math.round(bytesPerSec / 1024) + " KB/s";
+}
+export function downloadPercent(item: Pick<DownloadItem, "state" | "bytes" | "totalBytes" | "completedSegments" | "totalSegments">) {
+  if (item.state === "complete") return 100;
+  if (item.totalSegments && item.totalSegments > 0) {
+    return Math.min(99, Math.round(((item.completedSegments ?? 0) / item.totalSegments) * 100));
+  }
+  if (item.totalBytes && item.totalBytes > 0) {
+    return Math.min(99, Math.round((item.bytes / item.totalBytes) * 100));
+  }
+  return null;
 }
 export interface TorrentFileChoice { index: number; name: string; length: number }
 export interface TorrentFileSelection { requestId: string; files: TorrentFileChoice[] }

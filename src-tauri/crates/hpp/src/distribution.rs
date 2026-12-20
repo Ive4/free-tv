@@ -211,6 +211,23 @@ pub struct ImportSourceGroup {
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PreviewLoadingState {
+    pub completed_sources: usize,
+    pub total_sources: usize,
+    pub current_source: String,
+    pub active: bool,
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewProgress {
+    pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<ImportPreview>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportPreview {
     pub token: String,
     pub name: String,
@@ -220,6 +237,8 @@ pub struct ImportPreview {
     pub subscriptions: Vec<SubscriptionPreview>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<ImportSourceGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loading: Option<PreviewLoadingState>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -318,13 +337,28 @@ pub struct ImportRetry {
     allow_downgrade: bool,
     install_only: bool,
 }
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone)]
 pub(crate) struct ImportProgress {
     total: usize,
     completed: usize,
     failed: usize,
     current_name: String,
+    installed: Vec<PluginInfo>,
+    replaced_ids: Vec<String>,
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImportProgressSnapshot {
+    total: usize,
+    completed: usize,
+    failed: usize,
+    current_name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    installed: Vec<PluginInfo>,
+    installed_total: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    replaced_ids: Vec<String>,
+    replaced_total: usize,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct UpdateStatus {
@@ -354,10 +388,24 @@ pub(super) struct Pending {
     pub(super) items: Vec<Candidate>,
     pub(super) updates_only: bool,
     pub(super) subscriptions: Vec<SubscriptionPreview>,
+    pub(super) streaming: bool,
 }
 struct ActiveOperation {
     cancel: CancellationToken,
     progress: Option<ImportProgress>,
+    preview_revision: u64,
+    preview: Option<ImportPreview>,
+}
+struct StreamingPendingGuard<'a> {
+    state: &'a Distribution,
+    token: Option<String>,
+}
+impl Drop for StreamingPendingGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(token) = self.token.take() {
+            self.state.finish_streaming_pending(&token, true);
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct Distribution {
@@ -385,6 +433,12 @@ impl Operation<'_> {
             .unwrap()
             .progress = Some(progress.clone());
     }
+    fn report_preview(&self, preview: ImportPreview) {
+        if let Some(operation) = self.state.active.lock().unwrap().get_mut(&self.id) {
+            operation.preview_revision += 1;
+            operation.preview = Some(preview);
+        }
+    }
 }
 impl Distribution {
     pub(super) fn begin(&self, id: &str) -> Result<Operation<'_>> {
@@ -398,7 +452,12 @@ impl Distribution {
         let cancel = CancellationToken::new();
         active.insert(
             id.into(),
-            ActiveOperation { cancel: cancel.clone(), progress: None },
+            ActiveOperation {
+                cancel: cancel.clone(),
+                progress: None,
+                preview_revision: 0,
+                preview: None,
+            },
         );
         Ok(Operation {
             state: self,
@@ -411,16 +470,62 @@ impl Distribution {
             operation.cancel.cancel();
         }
     }
-    fn import_progress(&self, id: &str) -> Option<ImportProgress> {
+    fn import_progress(
+        &self,
+        id: &str,
+        installed_offset: usize,
+        replaced_offset: usize,
+    ) -> Option<ImportProgressSnapshot> {
         self.active
             .lock()
             .unwrap()
             .get(id)
-            .and_then(|operation| operation.progress.clone())
+            .and_then(|operation| operation.progress.as_ref())
+            .map(|progress| {
+                let installed_total = progress.installed.len();
+                let replaced_total = progress.replaced_ids.len();
+                let installed = progress
+                    .installed
+                    .get(installed_offset..)
+                    .map(<[PluginInfo]>::to_vec)
+                    .unwrap_or_default();
+                let replaced_ids = progress
+                    .replaced_ids
+                    .get(replaced_offset..)
+                    .map(<[String]>::to_vec)
+                    .unwrap_or_default();
+                ImportProgressSnapshot {
+                    total: progress.total,
+                    completed: progress.completed,
+                    failed: progress.failed,
+                    current_name: progress.current_name.clone(),
+                    installed,
+                    installed_total,
+                    replaced_ids,
+                    replaced_total,
+                }
+            })
+    }
+    fn preview_progress(&self, id: &str, since_revision: Option<u64>) -> Option<PreviewProgress> {
+        let active = self.active.lock().unwrap();
+        let operation = active.get(id)?;
+        let preview = operation.preview.as_ref()?;
+        if since_revision == Some(operation.preview_revision) {
+            return Some(PreviewProgress {
+                revision: operation.preview_revision,
+                preview: None,
+                unchanged: true,
+            });
+        }
+        Some(PreviewProgress {
+            revision: operation.preview_revision,
+            preview: Some(preview.clone()),
+            unchanged: false,
+        })
     }
     pub(super) fn get_pending_candidate(&self, token: &str, key: &str) -> Result<Candidate> {
         let mut pending = self.pending.lock().unwrap();
-        pending.retain(|_, p| p.created.elapsed() < Duration::from_secs(900));
+        pending.retain(|_, p| p.streaming || p.created.elapsed() < Duration::from_secs(900));
         let entry = pending
             .get(token)
             .ok_or_else(|| PluginError::invalid("导入预览已过期，请重新读取"))?;
@@ -443,7 +548,7 @@ impl Distribution {
         }
         if let Some(entry) = pending
             .get_mut(token)
-            .filter(|p| p.created.elapsed() < Duration::from_secs(900))
+            .filter(|p| p.streaming || p.created.elapsed() < Duration::from_secs(900))
         {
             if let Some(candidate) = entry
                 .items
@@ -473,21 +578,11 @@ impl Distribution {
             updates_only,
             subscriptions,
             groups,
+            loading: None,
         }
     }
-    fn stage_pending(
-        &self,
-        items: Vec<Candidate>,
-        updates_only: bool,
-        subscriptions: Vec<SubscriptionPreview>,
-    ) -> String {
-        let mut pending = self.pending.lock().unwrap();
-        pending.retain(|_, p| p.created.elapsed() < Duration::from_secs(900));
-        // Keep staged code bounded; lists contain references and download only selected entries.
-        let new_bytes = items
-            .iter()
-            .map(|c| c.code.as_ref().map_or(0, String::len))
-            .sum::<usize>();
+    fn evict_pending(pending: &mut BTreeMap<String, Pending>, new_bytes: usize) {
+        pending.retain(|_, p| p.streaming || p.created.elapsed() < Duration::from_secs(900));
         while pending.len() >= 16
             || pending
                 .values()
@@ -499,6 +594,7 @@ impl Distribution {
         {
             if let Some(oldest) = pending
                 .iter()
+                .filter(|(_, p)| !p.streaming)
                 .min_by_key(|(_, p)| p.created)
                 .map(|(k, _)| k.clone())
             {
@@ -507,6 +603,20 @@ impl Distribution {
                 break;
             }
         }
+    }
+    fn stage_pending(
+        &self,
+        items: Vec<Candidate>,
+        updates_only: bool,
+        subscriptions: Vec<SubscriptionPreview>,
+    ) -> String {
+        let mut pending = self.pending.lock().unwrap();
+        // Keep staged code bounded; lists contain references and download only selected entries.
+        let new_bytes = items
+            .iter()
+            .map(|c| c.code.as_ref().map_or(0, String::len))
+            .sum::<usize>();
+        Self::evict_pending(&mut pending, new_bytes);
         let token = uuid::Uuid::new_v4().to_string();
         pending.insert(
             token.clone(),
@@ -515,9 +625,80 @@ impl Distribution {
                 items,
                 updates_only,
                 subscriptions,
+                streaming: false,
             },
         );
         token
+    }
+    fn create_streaming_pending(&self, updates_only: bool) -> String {
+        let mut pending = self.pending.lock().unwrap();
+        Self::evict_pending(&mut pending, 0);
+        let token = uuid::Uuid::new_v4().to_string();
+        pending.insert(
+            token.clone(),
+            Pending {
+                created: Instant::now(),
+                items: Vec::new(),
+                updates_only,
+                subscriptions: Vec::new(),
+                streaming: true,
+            },
+        );
+        token
+    }
+    fn append_streaming_pending(
+        &self,
+        token: &str,
+        new_candidates: &[Candidate],
+        new_subscriptions: &[SubscriptionPreview],
+    ) -> bool {
+        let mut pending = self.pending.lock().unwrap();
+        let Some(entry) = pending.get_mut(token) else {
+            return false;
+        };
+        entry.created = Instant::now();
+        entry.items.extend(new_candidates.iter().cloned());
+        for sub in new_subscriptions {
+            if !entry
+                .subscriptions
+                .iter()
+                .any(|existing| existing.kind == sub.kind && existing.location == sub.location)
+            {
+                entry.subscriptions.push(sub.clone());
+            }
+        }
+        true
+    }
+    fn sync_streaming_matches(&self, token: &str, updates: &[(String, bool)]) {
+        if updates.is_empty() {
+            return;
+        }
+        let mut pending = self.pending.lock().unwrap();
+        let Some(entry) = pending.get_mut(token) else {
+            return;
+        };
+        let lookup: HashMap<&str, bool> = updates
+            .iter()
+            .map(|(key, value)| (key.as_str(), *value))
+            .collect();
+        for candidate in &mut entry.items {
+            if let Some(&matched) = lookup.get(candidate.info.key.as_str()) {
+                candidate.info.matches_installed_origin = Some(matched);
+            }
+        }
+    }
+    fn finish_streaming_pending(&self, token: &str, discard_if_empty: bool) {
+        let mut pending = self.pending.lock().unwrap();
+        let remove = if let Some(entry) = pending.get_mut(token) {
+            entry.streaming = false;
+            entry.created = Instant::now();
+            discard_if_empty && entry.items.is_empty() && entry.subscriptions.is_empty()
+        } else {
+            false
+        };
+        if remove {
+            pending.remove(token);
+        }
     }
 }
 
@@ -664,6 +845,92 @@ fn same_provenance(entry: &IndexEntry, origin: &PluginOrigin) -> bool {
         return matches_installed_origin(entry, origin);
     };
     saved.collection == origin.collection && matches_installed_origin(entry, origin)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_collection_include_and_tag(
+    collection_location: &str,
+    collection_name: &str,
+    group_name: String,
+    address: String,
+    kind: Option<ImportKind>,
+    mut candidates: Vec<Candidate>,
+    include: CollectionInclude,
+    remaining: usize,
+    staged_bytes: &mut usize,
+) -> Result<(ImportSourceGroup, Vec<Candidate>)> {
+    let over_limit = || PluginError::invalid("本次导入超过 2000 个条目，请拆分聚合清单");
+    if let CollectionInclude::Ids(include) = include {
+        let mut missing_ids: HashSet<&str> = include.iter().map(String::as_str).collect();
+        candidates.retain(|row| missing_ids.contains(row.info.id.as_str()));
+        for candidate in &candidates {
+            missing_ids.remove(candidate.info.id.as_str());
+        }
+        if candidates.len() + missing_ids.len() > remaining {
+            return Err(over_limit());
+        }
+        for id in include.iter().filter(|id| missing_ids.remove(id.as_str())) {
+            let mut missing = failed_candidate(
+                address.clone(),
+                kind,
+                PluginError::new("NOT_FOUND", format!("来源未提供插件 {id}")),
+            );
+            missing.info.name = id.clone();
+            missing.info.id = id.clone();
+            candidates.push(missing);
+        }
+    } else if candidates.len() > remaining {
+        return Err(over_limit());
+    }
+    bound_staged_code(&mut candidates, staged_bytes, false);
+    let id = uuid::Uuid::new_v4().to_string();
+    for row in &mut candidates {
+        row.info.group_id = Some(id.clone());
+        row.origin.collection = Some(collection_location.to_owned());
+        row.origin.collection_name = Some(collection_name.to_owned());
+    }
+    Ok((
+        ImportSourceGroup {
+            id,
+            name: group_name,
+            location: address,
+        },
+        candidates,
+    ))
+}
+
+fn collection_base(document: &Document) -> &str {
+    // Store the parsed URL inside the caller when needed; keep canonicalization identical.
+    document.final_location.as_str()
+}
+
+fn make_preview_snapshot(
+    token: &str,
+    name: &str,
+    description: &str,
+    items: &[Candidate],
+    subscriptions: &[SubscriptionPreview],
+    groups: &[ImportSourceGroup],
+    completed_sources: usize,
+    total_sources: usize,
+    current_source: &str,
+    active: bool,
+) -> ImportPreview {
+    ImportPreview {
+        token: token.to_owned(),
+        name: name.to_owned(),
+        description: description.to_owned(),
+        items: items.iter().map(|c| c.info.clone()).collect(),
+        updates_only: false,
+        subscriptions: subscriptions.to_vec(),
+        groups: groups.to_vec(),
+        loading: active.then(|| PreviewLoadingState {
+            completed_sources,
+            total_sources,
+            current_source: current_source.to_owned(),
+            active: true,
+        }),
+    }
 }
 
 fn bound_staged_code(candidates: &mut [Candidate], bytes: &mut usize, pasted: bool) {
@@ -1206,36 +1473,18 @@ impl PluginManager {
                 ),
             };
             let remaining = remaining_entries.saturating_sub(items.len());
-            if let CollectionInclude::Ids(include) = include {
-                let mut missing_ids: HashSet<&str> = include.iter().map(String::as_str).collect();
-                candidates.retain(|row| missing_ids.contains(row.info.id.as_str()));
-                for candidate in &candidates {
-                    missing_ids.remove(candidate.info.id.as_str());
-                }
-                if candidates.len() + missing_ids.len() > remaining {
-                    return Err(over_limit());
-                }
-                for id in include.iter().filter(|id| missing_ids.remove(id.as_str())) {
-                    let mut missing = failed_candidate(
-                        address.clone(),
-                        kind,
-                        PluginError::new("NOT_FOUND", format!("来源未提供插件 {id}")),
-                    );
-                    missing.info.name = id.clone();
-                    missing.info.id = id.clone();
-                    candidates.push(missing);
-                }
-            } else if candidates.len() > remaining {
-                return Err(over_limit());
-            }
-            bound_staged_code(&mut candidates, staged_bytes, false);
-            let id = uuid::Uuid::new_v4().to_string();
-            for row in &mut candidates {
-                row.info.group_id = Some(id.clone());
-                row.origin.collection = Some(collection_location.to_owned());
-                row.origin.collection_name = Some(collection_name.to_owned());
-            }
-            groups.push(ImportSourceGroup { id, name, location: address });
+            let (group, candidates) = apply_collection_include_and_tag(
+                collection_location,
+                collection_name,
+                name,
+                address,
+                kind,
+                candidates,
+                include,
+                remaining,
+                staged_bytes,
+            )?;
+            groups.push(group);
             items.extend(candidates);
         }
         Ok((groups, items))
@@ -2081,6 +2330,18 @@ impl PluginManager {
         input: ImportInput,
         request_id: &str,
     ) -> Result<ImportPreview> {
+        self.preview_input_with_options(mode, input, request_id, false, 1)
+            .await
+    }
+
+    pub(crate) async fn preview_input_with_options(
+        &self,
+        mode: PreviewMode,
+        input: ImportInput,
+        request_id: &str,
+        progressive: bool,
+        concurrency: usize,
+    ) -> Result<ImportPreview> {
         let (locations, pasted) = match input {
             ImportInput::Locations(locations) => (locations, false),
             ImportInput::Content(content) => (vec![content], true),
@@ -2089,6 +2350,7 @@ impl PluginManager {
             return Err(PluginError::invalid("一次选择 1 至 500 个文件或地址"));
         }
         let op = self.distribution.begin(request_id)?;
+        let concurrency = concurrency.clamp(1, 8);
         let mut name = "读取预览".to_owned();
         let mut description = String::new();
         let mut items = vec![];
@@ -2096,6 +2358,14 @@ impl PluginManager {
         let mut groups = vec![];
         let mut staged_bytes = 0;
         let single = locations.len() == 1;
+        let mut total_sources = locations.len();
+        let mut completed_sources = 0usize;
+        let mut streaming_guard = StreamingPendingGuard {
+            state: &self.distribution,
+            token: progressive
+                .then(|| (locations.len() > 1).then(|| self.distribution.create_streaming_pending(false)))
+                .flatten(),
+        };
         let requested_kind = match mode {
             PreviewMode::Source(kind) => Some(kind),
             _ => None,
@@ -2120,23 +2390,251 @@ impl PluginManager {
                         .iter()
                         .any(|sub| sub.kind == kind && sub.location == location)
                     {
+                        total_sources = total_sources.saturating_sub(1);
                         continue;
                     }
                     let collection_name = manifest.name.clone();
-                    subscriptions.push(SubscriptionPreview {
+                    let subscription = SubscriptionPreview {
                         location: location.clone(),
                         name: collection_name.clone(),
                         description: String::new(),
                         kind,
-                    });
+                    };
+                    subscriptions.push(subscription.clone());
                     if single {
                         name.clone_from(&collection_name);
                     }
-                    let (mut source_groups, mut candidates) = self.collection_candidates(
-                        &location, &collection_name, &document, manifest, entry_limit - items.len(), &mut staged_bytes, &op.cancel,
-                    ).await?;
-                    groups.append(&mut source_groups);
-                    items.append(&mut candidates);
+                    if !progressive {
+                        let (mut source_groups, mut candidates) = self
+                            .collection_candidates(
+                                &location,
+                                &collection_name,
+                                &document,
+                                manifest,
+                                entry_limit - items.len(),
+                                &mut staged_bytes,
+                                &op.cancel,
+                            )
+                            .await?;
+                        groups.append(&mut source_groups);
+                        items.append(&mut candidates);
+                        continue;
+                    }
+                    let token = streaming_guard
+                        .token
+                        .get_or_insert_with(|| self.distribution.create_streaming_pending(false))
+                        .clone();
+                    if !self
+                        .distribution
+                        .append_streaming_pending(&token, &[], std::slice::from_ref(&subscription))
+                    {
+                        return Err(PluginError::cancelled());
+                    }
+                    total_sources = total_sources.saturating_sub(1) + manifest.sources.len();
+                    let github_base = Url::parse(&document.final_location)
+                        .ok()
+                        .as_ref()
+                        .and_then(collection::canonical_raw_collection_url);
+                    let base = github_base
+                        .as_ref()
+                        .map_or(collection_base(&document), Url::as_str)
+                        .to_owned();
+                    let mut seen_sources = HashSet::new();
+                    let mut valid_sources = Vec::new();
+                    let mut early_failed = Vec::new();
+                    for source in manifest.sources {
+                        let mut address = source.url.clone();
+                        let mut kind = None;
+                        let validated: Result<(String, ImportKind, CollectionInclude)> = (|| {
+                            let source_kind = serde_json::from_value::<ImportKind>(json!(&source.kind))
+                                .map_err(|_| {
+                                    PluginError::new(
+                                        "UNSUPPORTED",
+                                        format!("不支持聚合来源类型 {}", source.kind),
+                                    )
+                                })?;
+                            kind = Some(source_kind);
+                            address = collection::collection_source_url(
+                                &base,
+                                &source.url,
+                                self.strict == Some(false),
+                            )?;
+                            let mut canonical =
+                                Url::parse(&address).expect("validated collection source URL");
+                            canonical.set_fragment(None);
+                            if !seen_sources.insert((source_kind, canonical)) {
+                                return Err(PluginError::invalid("聚合清单包含重复的来源"));
+                            }
+                            if matches!(source.include, CollectionInclude::Invalid) {
+                                return Err(PluginError::invalid("include 需要非空插件 ID 数组"));
+                            }
+                            Ok((address.clone(), source_kind, source.include))
+                        })();
+                        match validated {
+                            Ok(valid) => valid_sources.push(valid),
+                            Err(error) => early_failed.push((address, kind, error)),
+                        }
+                    }
+                    for (address, kind, error) in early_failed {
+                        let remaining = entry_limit.saturating_sub(items.len());
+                        let (group, mut candidates) = apply_collection_include_and_tag(
+                            &location,
+                            &collection_name,
+                            address.clone(),
+                            address.clone(),
+                            kind,
+                            vec![failed_candidate(address, kind, error)],
+                            CollectionInclude::All,
+                            remaining,
+                            &mut staged_bytes,
+                        )?;
+                        if !self
+                            .distribution
+                            .append_streaming_pending(&token, &candidates, &[])
+                        {
+                            return Err(PluginError::cancelled());
+                        }
+                        groups.push(group);
+                        items.append(&mut candidates);
+                        completed_sources += 1;
+                    }
+                    let initial_current = valid_sources
+                        .first()
+                        .map(|(addr, _, _)| addr.as_str())
+                        .unwrap_or("");
+                    op.report_preview(make_preview_snapshot(
+                        &token,
+                        &name,
+                        &description,
+                        &items,
+                        &subscriptions,
+                        &groups,
+                        completed_sources,
+                        total_sources,
+                        initial_current,
+                        true,
+                    ));
+                    let child_cancel = op.cancel.child_token();
+                    let mut source_stream = stream::iter(valid_sources)
+                        .map(|(address, source_kind, include)| {
+                            let child_cancel = child_cancel.clone();
+                            async move {
+                                let fetched = async {
+                                    let child = self
+                                        .load_import_document(&address, Some(source_kind), &child_cancel)
+                                        .await?;
+                                    collection::collection_source_url(
+                                        &address,
+                                        &child.final_location,
+                                        self.strict == Some(false),
+                                    )?;
+                                    let (mut group_name, _, candidates, _) = self
+                                        .document_candidates(
+                                            &address,
+                                            child,
+                                            source_kind,
+                                            &child_cancel,
+                                        )
+                                        .await?;
+                                    if let [candidate] = candidates.as_slice() {
+                                        if candidate.origin.manifest.is_none() {
+                                            group_name.clone_from(&candidate.info.name);
+                                        }
+                                    }
+                                    Ok::<_, PluginError>((group_name, candidates, include))
+                                }
+                                .await;
+                                (address, source_kind, fetched)
+                            }
+                        })
+                        .buffer_unordered(concurrency);
+                    while let Some((address, source_kind, fetched)) = source_stream.next().await {
+                        if op.cancel.is_cancelled() {
+                            child_cancel.cancel();
+                            return Err(PluginError::cancelled());
+                        }
+                        let (group_name, candidates, include) = match fetched {
+                            Ok(result) => result,
+                            Err(error) if error.code == "CANCELLED" => {
+                                child_cancel.cancel();
+                                return Err(error);
+                            }
+                            Err(error) => (
+                                address.clone(),
+                                vec![failed_candidate(address.clone(), Some(source_kind), error)],
+                                CollectionInclude::All,
+                            ),
+                        };
+                        let remaining = entry_limit.saturating_sub(items.len());
+                        let (group, mut candidates) = match apply_collection_include_and_tag(
+                            &location,
+                            &collection_name,
+                            group_name,
+                            address,
+                            Some(source_kind),
+                            candidates,
+                            include,
+                            remaining,
+                            &mut staged_bytes,
+                        ) {
+                            Ok(value) => value,
+                            Err(error) => {
+                                child_cancel.cancel();
+                                return Err(error);
+                            }
+                        };
+                        if items
+                            .iter()
+                            .any(|c| c.info.error.is_none() && c.info.matches_installed_origin.is_none())
+                        {
+                            if let Err(error) =
+                                self.populate_matches_installed_origin(&mut items, &op.cancel).await
+                            {
+                                child_cancel.cancel();
+                                return Err(error);
+                            }
+                            let updates: Vec<(String, bool)> = items
+                                .iter()
+                                .filter_map(|c| {
+                                    c.info
+                                        .matches_installed_origin
+                                        .map(|matched| (c.info.key.clone(), matched))
+                                })
+                                .collect();
+                            self.distribution.sync_streaming_matches(&token, &updates);
+                        }
+                        if let Err(error) = self
+                            .populate_matches_installed_origin(&mut candidates, &op.cancel)
+                            .await
+                        {
+                            child_cancel.cancel();
+                            return Err(error);
+                        }
+                        self.populate_installed_context(&mut candidates).await;
+                        if !self
+                            .distribution
+                            .append_streaming_pending(&token, &candidates, &[])
+                        {
+                            child_cancel.cancel();
+                            return Err(PluginError::cancelled());
+                        }
+                        let current_name = group.name.clone();
+                        groups.push(group);
+                        items.append(&mut candidates);
+                        completed_sources += 1;
+                        op.report_preview(make_preview_snapshot(
+                            &token,
+                            &name,
+                            &description,
+                            &items,
+                            &subscriptions,
+                            &groups,
+                            completed_sources,
+                            total_sources,
+                            &current_name,
+                            true,
+                        ));
+                    }
                     continue;
                 }
                 Ok((document, DetectedImport::Source(kind))) => async {
@@ -2161,22 +2659,25 @@ impl PluginManager {
                 }.await,
                 Err(error) => Err(error),
             };
-            match result {
+            let mut new_subscription = None;
+            let mut added_candidates = match result {
                 Ok((n, d, mut candidates, subscribe, kind)) => {
                     if subscribe {
-                        subscriptions.push(SubscriptionPreview {
+                        let sub = SubscriptionPreview {
                             location: location.clone(),
                             name: n.clone(),
                             description: d.clone(),
                             kind: kind.into(),
-                        });
+                        };
+                        subscriptions.push(sub.clone());
+                        new_subscription = Some(sub);
                     }
                     if single {
                         name = n;
                         description = d;
                     }
                     bound_staged_code(&mut candidates, &mut staged_bytes, pasted);
-                    items.append(&mut candidates);
+                    candidates
                 }
                 Err(e) if e.code == "CANCELLED" => return Err(e),
                 Err(e) => {
@@ -2187,33 +2688,90 @@ impl PluginManager {
                     } else {
                         location
                     };
-                    items.push(failed_candidate(location, requested_kind, e));
+                    vec![failed_candidate(location, requested_kind, e)]
                 }
-            }
-            if items.len() > entry_limit {
+            };
+            if items.len() + added_candidates.len() > entry_limit {
                 return Err(PluginError::invalid(format!(
                     "本次导入超过 {} 个条目",
                     entry_limit
                 )));
             }
-        }
-        if !groups.is_empty() {
-            let installed = self.plugins.read().await.clone();
-            for candidate in items.iter_mut().filter(|candidate| candidate.info.error.is_none()) {
-                if op.cancel.is_cancelled() {
+            if let Some(token) = streaming_guard.token.clone() {
+                if !groups.is_empty() {
+                    self.populate_matches_installed_origin(&mut added_candidates, &op.cancel)
+                        .await?;
+                }
+                self.populate_installed_context(&mut added_candidates).await;
+                let subs = new_subscription.into_iter().collect::<Vec<_>>();
+                if !self
+                    .distribution
+                    .append_streaming_pending(&token, &added_candidates, &subs)
+                {
                     return Err(PluginError::cancelled());
                 }
-                let matches = if let Some(plugin) = installed
-                    .get(&candidate.info.id)
-                    .or_else(|| candidate.replaces_id.as_ref().and_then(|old| installed.get(old)))
-                {
-                    let plugin = plugin.lock().await;
-                    matches_installed_origin(&plugin.entry, &candidate.origin)
-                } else {
-                    false
-                };
-                candidate.info.matches_installed_origin = Some(matches);
+                let current_name = added_candidates
+                    .first()
+                    .map(|c| c.info.name.clone())
+                    .unwrap_or_default();
+                items.append(&mut added_candidates);
+                completed_sources += 1;
+                op.report_preview(make_preview_snapshot(
+                    &token,
+                    &name,
+                    &description,
+                    &items,
+                    &subscriptions,
+                    &groups,
+                    completed_sources,
+                    total_sources,
+                    &current_name,
+                    true,
+                ));
+            } else {
+                items.append(&mut added_candidates);
+                completed_sources += 1;
             }
+        }
+        if let Some(token) = streaming_guard.token.take() {
+            if !groups.is_empty()
+                && items
+                    .iter()
+                    .any(|c| c.info.error.is_none() && c.info.matches_installed_origin.is_none())
+            {
+                self.populate_matches_installed_origin(&mut items, &op.cancel)
+                    .await?;
+                let updates: Vec<(String, bool)> = items
+                    .iter()
+                    .filter_map(|c| {
+                        c.info
+                            .matches_installed_origin
+                            .map(|matched| (c.info.key.clone(), matched))
+                    })
+                    .collect();
+                self.distribution.sync_streaming_matches(&token, &updates);
+            }
+            if op.cancel.is_cancelled() {
+                self.distribution.finish_streaming_pending(&token, true);
+                return Err(PluginError::cancelled());
+            }
+            self.distribution.finish_streaming_pending(&token, false);
+            return Ok(make_preview_snapshot(
+                &token,
+                &name,
+                &description,
+                &items,
+                &subscriptions,
+                &groups,
+                completed_sources,
+                total_sources,
+                "",
+                false,
+            ));
+        }
+        if !groups.is_empty() {
+            self.populate_matches_installed_origin(&mut items, &op.cancel)
+                .await?;
         }
         if op.cancel.is_cancelled() {
             return Err(PluginError::cancelled());
@@ -2222,6 +2780,33 @@ impl PluginManager {
         Ok(self
             .distribution
             .stage(name, description, items, false, subscriptions, groups))
+    }
+
+    async fn populate_matches_installed_origin(
+        &self,
+        candidates: &mut [Candidate],
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let installed = self.plugins.read().await.clone();
+        for candidate in candidates
+            .iter_mut()
+            .filter(|candidate| candidate.info.error.is_none())
+        {
+            if cancel.is_cancelled() {
+                return Err(PluginError::cancelled());
+            }
+            let matches = if let Some(plugin) = installed
+                .get(&candidate.info.id)
+                .or_else(|| candidate.replaces_id.as_ref().and_then(|old| installed.get(old)))
+            {
+                let plugin = plugin.lock().await;
+                matches_installed_origin(&plugin.entry, &candidate.origin)
+            } else {
+                false
+            };
+            candidate.info.matches_installed_origin = Some(matches);
+        }
+        Ok(())
     }
 
     pub(super) fn installed_summary_from_guard(
@@ -2312,7 +2897,7 @@ impl PluginManager {
             let pending = self.distribution.pending.lock().unwrap();
             let preview = pending
                 .get(token)
-                .filter(|p| p.created.elapsed() < Duration::from_secs(900))
+                .filter(|p| p.streaming || p.created.elapsed() < Duration::from_secs(900))
                 .ok_or_else(|| PluginError::invalid("只能保存当前预览中的远程来源"))?;
             locations
                 .iter()
@@ -2338,8 +2923,21 @@ impl PluginManager {
     pub fn discard_import(&self, token: &str) {
         self.distribution.pending.lock().unwrap().remove(token);
     }
-    pub(crate) fn import_progress(&self, request_id: &str) -> Option<ImportProgress> {
-        self.distribution.import_progress(request_id)
+    pub(crate) fn import_progress(
+        &self,
+        request_id: &str,
+        installed_offset: usize,
+        replaced_offset: usize,
+    ) -> Option<ImportProgressSnapshot> {
+        self.distribution
+            .import_progress(request_id, installed_offset, replaced_offset)
+    }
+    pub(crate) fn preview_progress(
+        &self,
+        request_id: &str,
+        since_revision: Option<u64>,
+    ) -> Option<PreviewProgress> {
+        self.distribution.preview_progress(request_id, since_revision)
     }
     pub async fn apply_import(
         &self,
@@ -2355,6 +2953,7 @@ impl PluginManager {
             allow_downgrade,
             HashSet::new(),
             install_only,
+            false,
             false,
             8,
             request_id,
@@ -2378,6 +2977,7 @@ impl PluginManager {
             HashSet::new(),
             install_only,
             false,
+            false,
             concurrency,
             request_id,
         )
@@ -2393,15 +2993,16 @@ impl PluginManager {
         allow_downgrade_keys: HashSet<String>,
         install_only: bool,
         preserve_unselected: bool,
+        keep_preview: bool,
         concurrency: usize,
         request_id: &str,
     ) -> Result<ImportReport> {
         let op = self.distribution.begin(request_id)?;
-        let pending = {
+        let (updates_only, candidates, remaining_unselected) = {
             let mut staged = self.distribution.pending.lock().unwrap();
             let pending = staged
-                .get(token)
-                .filter(|p| p.created.elapsed() < Duration::from_secs(900))
+                .get_mut(token)
+                .filter(|p| p.streaming || p.created.elapsed() < Duration::from_secs(900))
                 .ok_or_else(|| PluginError::invalid("导入预览已过期，请重新读取"))?;
             if selected.is_empty()
                 || selected
@@ -2424,19 +3025,31 @@ impl PluginManager {
                     }
                 }
             }
-            staged.remove(token).unwrap()
-        };
-        let updates_only = pending.updates_only;
-        let selected_set: HashSet<&str> = selected.iter().map(String::as_str).collect();
-        let mut candidates = Vec::new();
-        let mut remaining_unselected = Vec::new();
-        for c in pending.items {
-            if selected_set.contains(c.info.key.as_str()) {
-                candidates.push(c);
-            } else if preserve_unselected {
-                remaining_unselected.push(c);
+            if keep_preview {
+                pending.created = Instant::now();
+                let selected_set: HashSet<&str> = selected.iter().map(String::as_str).collect();
+                let candidates = pending
+                    .items
+                    .iter()
+                    .filter(|c| selected_set.contains(c.info.key.as_str()))
+                    .cloned()
+                    .collect();
+                (pending.updates_only, candidates, Vec::new())
+            } else {
+                let pending = staged.remove(token).unwrap();
+                let selected_set: HashSet<&str> = selected.iter().map(String::as_str).collect();
+                let mut candidates = Vec::new();
+                let mut remaining_unselected = Vec::new();
+                for c in pending.items {
+                    if selected_set.contains(c.info.key.as_str()) {
+                        candidates.push(c);
+                    } else if preserve_unselected {
+                        remaining_unselected.push(c);
+                    }
+                }
+                (pending.updates_only, candidates, remaining_unselected)
             }
-        }
+        };
         let total = candidates.len();
         let concurrency = concurrency.clamp(1, 32);
         let progress = Mutex::new(ImportProgress {
@@ -2444,6 +3057,8 @@ impl PluginManager {
             completed: 0,
             failed: 0,
             current_name: String::new(),
+            installed: Vec::new(),
+            replaced_ids: Vec::new(),
         });
         op.report_import(&progress.lock().unwrap());
         let mut slots: Vec<
@@ -2539,7 +3154,13 @@ impl PluginManager {
                         guard.completed += 1;
                         let is_err = match &result {
                             Err(_) => true,
-                            Ok((plugin, _)) => plugin.error.is_some(),
+                            Ok((plugin, replaced_id)) => {
+                                guard.installed.push(plugin.clone());
+                                if let Some(old_id) = replaced_id {
+                                    guard.replaced_ids.push(old_id.clone());
+                                }
+                                plugin.error.is_some()
+                            }
                         };
                         if is_err {
                             guard.failed += 1;

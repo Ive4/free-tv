@@ -20,11 +20,11 @@ const INPUT_PREFIX: usize = 64 * 1024;
 const MAX_COPY: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone)]
-pub(super) struct FileMedia {
+pub(crate) struct FileMedia {
     file: Arc<Mutex<File>>,
     pub name: String,
     pub length: u64,
-    pub(super) mime: Option<String>,
+    pub(crate) mime: Option<String>,
     pub(super) source_path: Option<String>,
 }
 
@@ -36,7 +36,7 @@ impl FileMedia {
         Ok(format!("{:?}:{}", modified, info.len()))
     }
 
-    pub(super) fn saved(file: File, name: String, length: u64) -> Self {
+    pub(crate) fn saved(file: File, name: String, length: u64) -> Self {
         Self { file: Arc::new(Mutex::new(file)), name, length, mime: None, source_path: None }
     }
 
@@ -337,6 +337,8 @@ impl PluginManager {
             cancel: CancellationToken::new(),
             resources: Mutex::default(),
             local_media: None,
+            download_id: None,
+            attached_download: Mutex::new(None),
             expires_at: None,
             cache: Default::default(),
             egress: Default::default(),

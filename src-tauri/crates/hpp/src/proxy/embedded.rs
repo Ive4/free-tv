@@ -40,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 const LINK_GROUP: &str = "GLOBAL";
+const DEFAULT_PROXY_TEST_URL: &str = "https://cp.cloudflare.com/generate_204";
 
 const RESERVED_ADAPTER_NAMES: [&str; 7] = [
     "DIRECT",
@@ -290,11 +291,13 @@ async fn install_link_group(config: &mut Config, links: &str) -> Result<(), Stri
     }
     config.proxies.insert(
         LINK_GROUP.into(),
-        Arc::new(AutoGroup::new(
-            LINK_GROUP,
-            kept,
-            AutoGroupOptions::default(),
-        )),
+        Arc::new(
+            AutoGroup::new(LINK_GROUP, kept, AutoGroupOptions::default()).with_runtime_options(
+                DEFAULT_PROXY_TEST_URL.to_owned(),
+                String::new(),
+                None,
+            ),
+        ),
     );
     Ok(())
 }
@@ -332,6 +335,7 @@ pub(super) struct Engine {
     outbound_keepalive: OutboundTcpKeepalive,
     background_started: Once,
     hedge_options: HedgeOptions,
+    host_hook: Option<Arc<meow_dns::ResolverHostHook>>,
     ingress: tokio::sync::OnceCell<Arc<super::ingress::Ingress>>,
     choices: Arc<Mutex<Choices>>,
 }
@@ -347,6 +351,9 @@ pub(crate) struct Dial {
     pub(super) host: String,
     pub(super) port: u16,
     pub(super) cancel: CancellationToken,
+    is_ip_literal: bool,
+    strict: bool,
+    dns_resolver: Option<Arc<meow_dns::Resolver>>,
     candidates: Vec<Candidate>,
     addresses: Vec<SocketAddr>,
     choices: Arc<Mutex<Choices>>,
@@ -582,9 +589,29 @@ impl Dial {
         &self,
         adapter: &dyn ProxyAdapter,
     ) -> Result<Box<dyn ProxyConn>, MeowError> {
-        let mut attempts: FuturesUnordered<_> = self
-            .addresses
-            .iter()
+        if !self.is_ip_literal && !is_direct_adapter(adapter) {
+            return adapter
+                .dial_tcp(&Metadata {
+                    host: self.host.as_str().into(),
+                    dst_ip: None,
+                    dst_port: self.port,
+                    ..Default::default()
+                })
+                .await;
+        }
+        let addrs = if !self.addresses.is_empty() {
+            self.addresses.clone()
+        } else {
+            resolve_direct_addresses(
+                &self.host,
+                self.port,
+                self.dns_resolver.as_deref(),
+                self.strict,
+            )
+            .await?
+        };
+        let mut attempts: FuturesUnordered<_> = addrs
+            .into_iter()
             .enumerate()
             .map(|(index, addr)| async move {
                 if index > 0 {
@@ -669,6 +696,13 @@ fn retryable(error: &MeowError) -> bool {
         MeowError::RelayHopFailed { source, .. } => retryable(source),
         _ => false,
     }
+}
+
+fn is_direct_adapter(adapter: &dyn ProxyAdapter) -> bool {
+    matches!(
+        adapter.adapter_type(),
+        AdapterType::Direct | AdapterType::Compatible
+    )
 }
 
 fn is_exempt_adapter(adapter: &dyn ProxyAdapter) -> bool {
@@ -882,6 +916,180 @@ fn collect_candidates(
     }
 }
 
+const BOOTSTRAP_DNS_SERVERS: [&str; 5] = [
+    "223.5.5.5",
+    "114.114.114.114",
+    "119.29.29.29",
+    "8.8.8.8",
+    "1.0.0.1",
+];
+
+static ACTIVE_HOST_RESOLVER: parking_lot::RwLock<Option<Arc<meow_dns::ResolverHostHook>>> =
+    parking_lot::RwLock::new(None);
+
+static BOOTSTRAP_RESOLVER: once_cell::sync::Lazy<Arc<meow_dns::Resolver>> =
+    once_cell::sync::Lazy::new(|| {
+        let clients = BOOTSTRAP_DNS_SERVERS
+            .iter()
+            .map(|ip| {
+                let addr = SocketAddr::new(ip.parse().expect("valid bootstrap DNS IP"), 53);
+                Arc::new(meow_dns::DnsClient::udp(addr))
+            })
+            .collect();
+        Arc::new(meow_dns::Resolver::from_clients(clients, true))
+    });
+
+pub(super) fn clear_active_host_resolver() {
+    *ACTIVE_HOST_RESOLVER.write() = None;
+}
+
+fn strip_fake_ips(ips: Vec<IpAddr>) -> (Vec<IpAddr>, bool) {
+    let mut non_fake = Vec::with_capacity(ips.len());
+    let mut had_fake = false;
+    for ip in ips {
+        if crate::network_policy::is_fake_ip(ip) {
+            had_fake = true;
+        } else if !non_fake.contains(&ip) {
+            non_fake.push(ip);
+        }
+    }
+    (non_fake, had_fake)
+}
+
+async fn resolve_bootstrap_ips(host: &str, timeout: Duration) -> io::Result<Vec<IpAddr>> {
+    let ips = tokio::time::timeout(timeout, BOOTSTRAP_RESOLVER.resolve_ips(host))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "bootstrap DNS timed out"))??
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "bootstrap DNS returned no addresses"))?;
+    let (non_fake, _) = strip_fake_ips(ips);
+    if non_fake.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "bootstrap DNS returned no usable addresses",
+        ));
+    }
+    Ok(non_fake)
+}
+
+async fn resolve_system_non_fake_ips(host: &str, timeout: Duration) -> io::Result<Vec<IpAddr>> {
+    let raw: Vec<IpAddr> = tokio::time::timeout(timeout, tokio::net::lookup_host((host, 0)))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS lookup timed out"))??
+        .map(|addr| addr.ip())
+        .collect();
+    let (non_fake, had_fake) = strip_fake_ips(raw);
+    if !non_fake.is_empty() {
+        return Ok(non_fake);
+    }
+    if had_fake {
+        return resolve_bootstrap_ips(host, timeout).await;
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "DNS lookup returned no addresses",
+    ))
+}
+
+async fn resolve_direct_addresses(
+    host: &str,
+    port: u16,
+    dns_resolver: Option<&meow_dns::Resolver>,
+    strict: bool,
+) -> Result<Vec<SocketAddr>, MeowError> {
+    let timeout = Duration::from_secs(5);
+    let ips = if let Some(resolver) = dns_resolver {
+        let resolved = tokio::time::timeout(timeout, resolver.resolve_ips(host))
+            .await
+            .map_err(|_| MeowError::Dns("内置代理 DNS 查询超时".into()))?
+            .map_err(|_| MeowError::Dns("内置代理 DNS 查询失败".into()))?
+            .ok_or_else(|| MeowError::Dns("内置代理 DNS 没有返回地址".into()))?;
+        let (non_fake, had_fake) = strip_fake_ips(resolved);
+        if !non_fake.is_empty() {
+            non_fake
+        } else if had_fake {
+            resolve_bootstrap_ips(host, timeout)
+                .await
+                .map_err(|_| MeowError::Dns("内置代理 DNS 没有返回地址".into()))?
+        } else {
+            return Err(MeowError::Dns("内置代理 DNS 没有返回地址".into()));
+        }
+    } else {
+        resolve_system_non_fake_ips(host, timeout)
+            .await
+            .map_err(|err| {
+                if err.kind() == io::ErrorKind::TimedOut {
+                    MeowError::Dns("DNS 解析超时".into())
+                } else {
+                    MeowError::Dns("DNS 解析失败".into())
+                }
+            })?
+    };
+    let mut addrs: Vec<SocketAddr> = ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect();
+    addrs.sort_unstable_by_key(|addr| (addr.is_ipv4(), *addr));
+    addrs.dedup();
+    crate::network_policy::validated_addresses(addrs, strict).map_err(MeowError::Proxy)
+}
+
+struct FreeTvHostResolver;
+
+#[async_trait::async_trait]
+impl meow_common::HostResolver for FreeTvHostResolver {
+    async fn resolve(&self, host: &str) -> io::Result<IpAddr> {
+        self.resolve_all(host)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Host has no addresses"))
+    }
+
+    async fn resolve_all(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+        let timeout = Duration::from_secs(5);
+        let hook = ACTIVE_HOST_RESOLVER.read().clone();
+        if let Some(hook) = hook {
+            if let Ok(ips) = meow_common::HostResolver::resolve_all(hook.as_ref(), host).await {
+                let (non_fake, had_fake) = strip_fake_ips(ips);
+                if !non_fake.is_empty() {
+                    return Ok(non_fake);
+                }
+                if had_fake {
+                    return resolve_bootstrap_ips(host, timeout).await;
+                }
+            }
+        }
+        resolve_system_non_fake_ips(host, timeout).await
+    }
+
+    fn resolve_all_local(&self, host: &str) -> Option<Vec<IpAddr>> {
+        let hook = ACTIVE_HOST_RESOLVER.read().clone()?;
+        let ips = meow_common::HostResolver::resolve_all_local(hook.as_ref(), host)?;
+        let (non_fake, _) = strip_fake_ips(ips);
+        (!non_fake.is_empty()).then_some(non_fake)
+    }
+
+    async fn resolve_all_bootstrap(&self, host: &str) -> Option<Vec<IpAddr>> {
+        let hook = ACTIVE_HOST_RESOLVER.read().clone()?;
+        let ips = meow_common::HostResolver::resolve_all_bootstrap(hook.as_ref(), host).await?;
+        let (non_fake, _) = strip_fake_ips(ips);
+        (!non_fake.is_empty()).then_some(non_fake)
+    }
+
+    async fn resolve_all_bootstrap_for(
+        &self,
+        host: &str,
+        ip_version: meow_common::IpVersion,
+    ) -> Option<Vec<IpAddr>> {
+        let hook = ACTIVE_HOST_RESOLVER.read().clone()?;
+        let ips = meow_common::HostResolver::resolve_all_bootstrap_for(
+            hook.as_ref(),
+            host,
+            ip_version,
+        )
+        .await?;
+        let (non_fake, _) = strip_fake_ips(ips);
+        (!non_fake.is_empty()).then_some(non_fake)
+    }
+}
+
 #[cfg(target_env = "ohos")]
 struct HarmonyAppNetwork;
 
@@ -974,6 +1182,7 @@ impl Engine {
     }
 
     pub(super) fn start_background_tasks(&self) {
+        *ACTIVE_HOST_RESOLVER.write() = self.host_hook.clone();
         self.background_started.call_once(|| {
             meow_common::dial::set_tcp_concurrent(self.tcp_concurrent);
             meow_common::set_outbound_tcp_keepalive(self.outbound_keepalive);
@@ -995,6 +1204,7 @@ impl Engine {
         static INIT: Once = Once::new();
         INIT.call_once(|| {
             meow_config::set_external_plugins_allowed(false);
+            meow_common::set_host_resolver(Arc::new(FreeTvHostResolver));
             #[cfg(target_env = "ohos")]
             {
                 let network = Arc::new(HarmonyAppNetwork);
@@ -1073,7 +1283,7 @@ impl Engine {
             hedge_options.insert(LINK_GROUP.into(), (true, None));
             vec![HealthCheckSpec {
                 group_name: LINK_GROUP.into(),
-                url: "https://www.gstatic.com/generate_204".into(),
+                url: DEFAULT_PROXY_TEST_URL.into(),
                 chain_url: None,
                 interval_secs: 180,
                 timeout_ms: meow_common::health_check::DEFAULT_DELAY_TEST_TIMEOUT_MS,
@@ -1127,6 +1337,12 @@ impl Engine {
         let proxy_providers =
             Arc::new(config.proxy_providers.into_iter().collect::<DashMap<_, _>>());
         let rule_providers = Arc::new(parking_lot::RwLock::new(config.rule_providers));
+        let host_hook = dns_enabled.then(|| {
+            Arc::new(meow_dns::ResolverHostHook::new_with_proxy_resolver(
+                Arc::clone(&config.dns.resolver),
+                config.dns.proxy_resolver.clone(),
+            ))
+        });
         let tunnel = Tunnel::new_with_slot(Arc::clone(&config.dns.resolver_slot));
         tunnel.set_dialer_registry(config.provider_dialer_registry);
         tunnel.set_mode(config.general.mode);
@@ -1161,36 +1377,10 @@ impl Engine {
             outbound_keepalive,
             background_started: Once::new(),
             hedge_options,
+            host_hook,
             ingress: Default::default(),
             choices: Default::default(),
         }))
-    }
-
-    pub(super) async fn resolve(
-        &self,
-        target: &Url,
-        strict: bool,
-    ) -> Result<Vec<SocketAddr>, String> {
-        if !self.dns || !matches!(target.host(), Some(url::Host::Domain(_))) {
-            return crate::network_policy::resolve_target(target, strict).await;
-        }
-        let host = target.host_str().expect("validated HTTP target");
-        let port = target
-            .port_or_known_default()
-            .expect("validated HTTP scheme");
-        let ips = self
-            .tunnel
-            .resolver()
-            .resolve_ips(host)
-            .await
-            .map_err(|_| "内置代理 DNS 查询失败")?
-            .ok_or("内置代理 DNS 没有返回地址")?;
-        crate::network_policy::validated_addresses(
-            ips.into_iter()
-                .map(|address| SocketAddr::new(address, port))
-                .collect(),
-            strict,
-        )
     }
 
     pub(super) async fn configure(
@@ -1199,18 +1389,54 @@ impl Engine {
         profile: &Builtin,
         target: &Url,
         addresses: &[SocketAddr],
+        strict: bool,
     ) -> Result<(reqwest::ClientBuilder, Arc<Dial>), String> {
-        let first = addresses[0];
+        let is_ip_literal = matches!(target.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)));
         let host = target
             .host_str()
             .expect("validated target")
             .trim_matches(['[', ']']);
-        let metadata = Metadata {
+        let port = target
+            .port_or_known_default()
+            .expect("validated HTTP scheme");
+        let mut metadata = Metadata {
             host: host.into(),
-            dst_ip: Some(first.ip()),
-            dst_port: first.port(),
+            dst_ip: None,
+            dst_port: port,
             ..Default::default()
         };
+        let mut dial_addresses = Vec::new();
+        if is_ip_literal {
+            let first = addresses[0];
+            metadata.dst_ip = Some(first.ip());
+            metadata.dst_port = first.port();
+            dial_addresses.push(first);
+        } else if self
+            .tunnel
+            .inner()
+            .needs_ip_resolution
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            let timeout = Duration::from_secs(3);
+            let ips = if self.dns {
+                match tokio::time::timeout(timeout, self.tunnel.resolver().resolve_ips(host)).await {
+                    Ok(Ok(Some(ips))) => {
+                        let (non_fake, had_fake) = strip_fake_ips(ips);
+                        if !non_fake.is_empty() {
+                            Some(non_fake)
+                        } else if had_fake {
+                            resolve_bootstrap_ips(host, timeout).await.ok()
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            } else {
+                resolve_system_non_fake_ips(host, timeout).await.ok()
+            };
+            metadata.dst_ip = ips.and_then(|list| list.into_iter().next());
+        }
         let selected = self
             .tunnel
             .inner()
@@ -1220,21 +1446,22 @@ impl Engine {
         if rejected(selected.adapter.as_ref()) {
             return Err("目标被内置代理规则拒绝".into());
         }
-        let mut matching_addresses = vec![first];
-        // Each validated address must independently match the chosen rule.
-        for address in &addresses[1..] {
-            let other = Metadata {
-                dst_ip: Some(address.ip()),
-                ..metadata.clone()
-            };
-            if self
-                .tunnel
-                .inner()
-                .resolve_proxy(&other)
-                .await
-                .is_some_and(|result| result.adapter.name() == selected.adapter.name())
-            {
-                matching_addresses.push(*address);
+        if is_ip_literal {
+            // Each validated address must independently match the chosen rule.
+            for address in &addresses[1..] {
+                let other = Metadata {
+                    dst_ip: Some(address.ip()),
+                    ..metadata.clone()
+                };
+                if self
+                    .tunnel
+                    .inner()
+                    .resolve_proxy(&other)
+                    .await
+                    .is_some_and(|result| result.adapter.name() == selected.adapter.name())
+                {
+                    dial_addresses.push(*address);
+                }
             }
         }
         let (sequence, candidates) = {
@@ -1263,10 +1490,13 @@ impl Engine {
         }
         let dial = Arc::new(Dial {
             host: host.to_owned(),
-            port: first.port(),
+            port: metadata.dst_port,
             cancel: CancellationToken::new(),
+            is_ip_literal,
+            strict,
+            dns_resolver: self.dns.then(|| self.tunnel.resolver()),
             candidates,
-            addresses: matching_addresses,
+            addresses: dial_addresses,
             choices: self.choices.clone(),
             sequence,
             state: Mutex::new(DialState::Ready(0)),
@@ -1311,7 +1541,7 @@ impl Engine {
             has_group_url: bool,
         }
 
-        let default_url = meow_common::health_check::DEFAULT_HEALTH_CHECK_URL;
+        let default_url = DEFAULT_PROXY_TEST_URL;
         let groups: Vec<&(String, Arc<dyn Proxy>)> = if let Some(group_name) = group {
             let found = self
                 .selectable_groups
@@ -1336,7 +1566,8 @@ impl Engine {
                     .expected_status()
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
-                (url.to_owned(), expected, true)
+                let has_explicit_url = url != default_url || expected.is_some();
+                (url.to_owned(), expected, has_explicit_url)
             } else {
                 (default_url.to_owned(), None, false)
             };
@@ -1626,6 +1857,16 @@ fn sanitize_raw_config(
     for node in raw.proxies.iter_mut().flatten() {
         node.remove("interface-name");
         node.remove("routing-mark");
+    }
+    for group in raw.proxy_groups.iter_mut().flatten() {
+        if group.checks_members()
+            && group
+                .url
+                .as_deref()
+                .is_none_or(|url| url.trim().is_empty())
+        {
+            group.url = Some(DEFAULT_PROXY_TEST_URL.to_owned());
+        }
     }
     raw.strict = Some(raw.strict.unwrap_or(false));
     raw.profile = Some(RawProfile {
@@ -2108,4 +2349,114 @@ fn redact_summary(raw: &str) -> String {
 fn log_redacted_build_error(category: &str, error: &(impl std::fmt::Display + ?Sized)) {
     let summary = redact_summary(&format!("{error:#}"));
     tracing::warn!(category, summary = %summary, "builtin proxy config build failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_raw_config_defaults_health_check_url_and_preserves_explicit() {
+        let yaml = r#"
+mode: rule
+proxies:
+  - { name: NodeA, type: ss, server: 127.0.0.1, port: 8388, cipher: aes-128-gcm, password: pass }
+proxy-groups:
+  - { name: SelectGroup, type: select, proxies: [NodeA] }
+  - { name: UrlTestGroup, type: url-test, proxies: [NodeA] }
+  - { name: FallbackGroup, type: fallback, url: "  ", proxies: [NodeA] }
+  - { name: BalanceGroup, type: load-balance, proxies: [NodeA] }
+  - { name: AutoCustom, type: auto, url: "https://example.com/custom-204", proxies: [NodeA] }
+rules:
+  - MATCH,SelectGroup
+"#;
+        let mut raw = meow_config::parse_raw_yaml(yaml).unwrap();
+        let adapters = collect_adapter_names(&raw);
+        let dir = tempfile::tempdir().unwrap();
+        sanitize_raw_config(&mut raw, &adapters, &BTreeSet::new(), dir.path()).unwrap();
+
+        let groups = raw.proxy_groups.as_deref().unwrap();
+        let url_of = |name: &str| {
+            groups
+                .iter()
+                .find(|g| g.name == name)
+                .unwrap()
+                .url
+                .as_deref()
+        };
+        assert_eq!(url_of("SelectGroup"), None);
+        assert_eq!(url_of("UrlTestGroup"), Some(DEFAULT_PROXY_TEST_URL));
+        assert_eq!(url_of("FallbackGroup"), Some(DEFAULT_PROXY_TEST_URL));
+        assert_eq!(url_of("BalanceGroup"), Some(DEFAULT_PROXY_TEST_URL));
+        assert_eq!(url_of("AutoCustom"), Some("https://example.com/custom-204"));
+
+        let specs = meow_config::extract_health_check_specs(groups, raw.default_delay_timeout());
+        let spec_url_of = |name: &str| {
+            specs
+                .iter()
+                .find(|spec| spec.group_name == name)
+                .unwrap()
+                .url
+                .as_str()
+        };
+        assert_eq!(spec_url_of("UrlTestGroup"), DEFAULT_PROXY_TEST_URL);
+        assert_eq!(spec_url_of("FallbackGroup"), DEFAULT_PROXY_TEST_URL);
+        assert_eq!(spec_url_of("BalanceGroup"), DEFAULT_PROXY_TEST_URL);
+        assert_eq!(spec_url_of("AutoCustom"), "https://example.com/custom-204");
+    }
+
+    #[tokio::test]
+    async fn install_link_group_sets_default_proxy_test_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = meow_config::build_config(
+            RawConfig {
+                mode: Some("global".into()),
+                ..Default::default()
+            },
+            Some(dir.path()),
+        )
+        .await
+        .unwrap();
+        install_link_group(
+            &mut config,
+            "ss://YWVzLTEyOC1nY206cGFzcw@127.0.0.1:8388#NodeA",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            config.proxies.get(LINK_GROUP).unwrap().test_url(),
+            Some(DEFAULT_PROXY_TEST_URL)
+        );
+    }
+
+    #[test]
+    fn strip_fake_ips_removes_benchmark_and_v4_mapped_entries() {
+        let input: Vec<IpAddr> = [
+            "198.18.0.1",
+            "198.19.255.254",
+            "::ffff:198.18.10.20",
+            "1.1.1.1",
+            "1.1.1.1",
+            "127.0.0.1",
+            "2606:4700:4700::1111",
+        ]
+        .iter()
+        .map(|raw| raw.parse().unwrap())
+        .collect();
+        let (filtered, had_fake) = strip_fake_ips(input);
+        assert!(had_fake);
+        assert_eq!(
+            filtered,
+            vec![
+                "1.1.1.1".parse::<IpAddr>().unwrap(),
+                "127.0.0.1".parse::<IpAddr>().unwrap(),
+                "2606:4700:4700::1111".parse::<IpAddr>().unwrap(),
+            ]
+        );
+
+        let clean: Vec<IpAddr> = vec!["8.8.8.8".parse().unwrap()];
+        let (filtered_clean, had_fake_clean) = strip_fake_ips(clean.clone());
+        assert!(!had_fake_clean);
+        assert_eq!(filtered_clean, clean);
+    }
 }

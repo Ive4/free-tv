@@ -1,8 +1,8 @@
 import { registerTvViewing, remotePlayback } from "../remote/tvActions";
 import type { HandoffFailure, HandoffKey, HandoffStart, PlaybackHandoffEvent } from "../remote/playbackHandoff";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useHost, libraryKey, type LibraryEntry, type LocalProgress } from "./HostContext";
-import { cancelTorrentSelection, pluginCommand, pluginError, releaseMedia, onPluginAuthSuccess, onPluginAuthFailure, type InstalledPlugin, type PreparedMedia, type PlaybackChoices } from "./client";
+import { cancelTorrentSelection, pluginCommand, pluginError, releaseMedia, onPluginAuthSuccess, onPluginAuthFailure, type DownloadItem, type InstalledPlugin, type PreparedMedia, type PlaybackChoices } from "./client";
 import { NextEpisode } from './nextEpisode';
 import { playbackTiming } from './playbackTiming';
 import { recentSessionKey, recentSessions } from './recentSession';
@@ -27,7 +27,7 @@ import { registerBackHandler } from "../back";
 import { setMobileOrientation } from "../orientation";
 import { isAndroidTv, isMobile } from "../environment";
 import MediaDetailSheet from "./MediaDetailSheet";
-import { IActivity } from "../icons";
+import { IActivity, ICheck, IDownload } from "../icons";
 import { Button, GlassNativeSelect, SegmentedControl } from "../components/ui";
 import LoadingStatus, { InlineLoading } from "../components/LoadingStatus";
 import { GlassAccordion, GlassAccordionContent, GlassAccordionItem, GlassAccordionTrigger } from "../components/liquid-glass/glass-accordion";
@@ -100,7 +100,67 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   const [detailRound, setDetailRound] = useState(0);
   const [needsDetail, setNeedsDetail] = useState(handoff ? false : sourceStart ? sourceStart.playlistId !== undefined : !entryEpisodeId || !previewing);
   const [episodePage, setEpisodePage] = useState(0);
+  const [downloadMode, setDownloadMode] = useState(false);
+  const [episodeDownloads, setEpisodeDownloads] = useState<Record<string, DownloadItem>>({});
+  const [downloadBatchBusy, setDownloadBatchBusy] = useState(false);
   const manualEpisodePage = useRef(false);
+  const hasActiveEpisodeDownload = Object.values(episodeDownloads).some(
+    item => item.state === "queued" || item.state === "running",
+  );
+  const reloadEpisodeDownloads = useCallback(async () => {
+    try {
+      const list = await pluginCommand<DownloadItem[]>("download.list");
+      const prefix = `${plugin.meta.id}:${mediaId}:`;
+      const next: Record<string, DownloadItem> = {};
+      for (const item of list) {
+        if (item.mediaKey && item.mediaKey.startsWith(prefix)) {
+          next[item.mediaKey] = item;
+        }
+      }
+      setEpisodeDownloads(next);
+    } catch {
+      /* ignore transient download list read errors */
+    }
+  }, [plugin.meta.id, mediaId]);
+  useEffect(() => {
+    if (!active || (!detailOpen && !downloadMode)) return;
+    void reloadEpisodeDownloads();
+    if (!downloadMode && !hasActiveEpisodeDownload) return;
+    const timer = window.setInterval(() => void reloadEpisodeDownloads(), 1200);
+    return () => window.clearInterval(timer);
+  }, [active, detailOpen, downloadMode, hasActiveEpisodeDownload, reloadEpisodeDownloads]);
+  const episodeKeyFor = (epId: string, listId = playlist || "") => `${plugin.meta.id}:${mediaId}:${listId}:${epId}`;
+  const queueEpisodeDownload = async (ep: Episode, listId = playlist || undefined) => {
+    try {
+      const item = await pluginCommand<DownloadItem>("download.add_episode", {
+        pluginId: plugin.meta.id,
+        mediaId,
+        playlistId: listId,
+        episodeId: ep.id,
+        title: displayedItem?.title || mediaId,
+        episodeLabel: ep.label || String(ep.episodeNumber ?? ep.index),
+      });
+      setEpisodeDownloads(prev => ({
+        ...prev,
+        [item.mediaKey || episodeKeyFor(ep.id, listId || "")]: item,
+      }));
+    } catch (cause) {
+      setError(pluginError(cause));
+    }
+  };
+  const queuePageDownloads = async (episodes: Episode[]) => {
+    setDownloadBatchBusy(true);
+    try {
+      for (const ep of episodes) {
+        if (ep.locked) continue;
+        const existing = episodeDownloads[episodeKeyFor(ep.id)];
+        if (existing && existing.state !== "failed") continue;
+        await queueEpisodeDownload(ep);
+      }
+    } finally {
+      setDownloadBatchBusy(false);
+    }
+  };
   const remoteAutoNext = useRef<boolean | undefined>(undefined);
   const playbackRequested = previewing || fullPlayback;
   const pendingTorrent = useRef<string | null>(null);
@@ -837,10 +897,26 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     loadMore: !busy && canLoadMore ? () => void more(playingList) : undefined,
   } : undefined;
   const detailLoading = needsDetail && !detail && !error;
-  const episodesPanel = <div className="hg-episode-picker"><div className="hg-section-title"><h3>选集</h3><span>{episodeSummary}</span>{(detailLoading || (detailState?.stale && !error)) && <InlineLoading size={13} className="hg-episode-loading">{detailState?.stale ? "正在更新…" : "正在读取…"}</InlineLoading>}</div>
+  const episodesPanel = <div className="hg-episode-picker"><div className="hg-section-title"><h3>选集</h3><span>{episodeSummary}</span>{(detailLoading || (detailState?.stale && !error)) && <InlineLoading size={13} className="hg-episode-loading">{detailState?.stale ? "正在更新…" : "正在读取…"}</InlineLoading>}
+    {canPlay && !!displayList?.episodes.length && (
+      <div className="hg-episode-actions">
+        {downloadMode && (
+          <Button size="sm" disabled={downloadBatchBusy} onClick={() => void queuePageDownloads(pagedEpisodes)}>
+            {downloadBatchBusy ? "入队中…" : "下载本页"}
+          </Button>
+        )}
+        <Button size="sm" variant={downloadMode ? "primary" : undefined} onClick={() => setDownloadMode(v => !v)}>
+          <IDownload size={14}/>{downloadMode ? "完成" : "下载分集"}
+        </Button>
+      </div>
+    )}
+    </div>
     {(detail?.playlists.length || 0) > 1 && <SegmentedControl className="hpp-playlists" label="播放列表" disabled={busy} value={playlist ?? ""} onChange={chooseList} options={(detail?.playlists ?? []).map(p => ({ value: p.id, label: p.label || p.id }))} />}
     {displayList && displayList.episodes.length > 50 && <SegmentedControl className="hg-episode-ranges" label="分集范围" value={String(episodePage)} onChange={v => { manualEpisodePage.current = true; setEpisodePage(Number(v)); }} options={Array.from({ length: Math.ceil(displayList.episodes.length / 50) }, (_, i) => ({ value: String(i), label: `${i * 50 + 1}–${Math.min((i + 1) * 50, displayList.episodes.length)}` }))} />}
-    {[...new Set(pagedEpisodes.map(e=>e.season))].map(season=><section key={season??"none"}>{season!==undefined&&<h4>{detail?.seasons?.find(s=>s.number===season)?.label||`第 ${season} 季`}</h4>}<div className="hpp-episodes">{pagedEpisodes.filter(e=>e.season===season).map(ep=><GlassButton key={ep.id} material="tinted" swell={false} pull={false} title={ep.lockReason||ep.title} className={`hg-ep${highlighted===ep.id?" selected":""}`} aria-label={ep.label||`第 ${ep.index} 集`} aria-pressed={highlighted===ep.id} disabled={busy||ep.locked||!canPlay} onClick={()=>beginEpisode(ep)}><span>{ep.episodeNumber??ep.index}</span>{highlighted===ep.id&&<i aria-hidden="true"><IActivity size={12}/></i>}{ep.locked&&<small>不可用</small>}</GlassButton>)}</div></section>)}
+    {[...new Set(pagedEpisodes.map(e=>e.season))].map(season=><section key={season??"none"}>{season!==undefined&&<h4>{detail?.seasons?.find(s=>s.number===season)?.label||`第 ${season} 季`}</h4>}<div className="hpp-episodes">{pagedEpisodes.filter(e=>e.season===season).map(ep=>{
+      const dl = episodeDownloads[episodeKeyFor(ep.id)];
+      return <GlassButton key={ep.id} material="tinted" swell={false} pull={false} title={ep.lockReason||ep.title} className={`hg-ep${highlighted===ep.id?" selected":""}${dl ? " has-download" : ""}`} aria-label={ep.label||`第 ${ep.index} 集`} aria-pressed={downloadMode ? !!dl : highlighted===ep.id} disabled={ep.locked||!canPlay||(!downloadMode&&busy)} onClick={()=>downloadMode ? void queueEpisodeDownload(ep) : beginEpisode(ep)}><span>{ep.episodeNumber??ep.index}</span>{highlighted===ep.id&&!downloadMode&&<i aria-hidden="true"><IActivity size={12}/></i>}{dl&&<i className="hg-ep-dl" aria-hidden="true">{dl.state === "complete" ? <ICheck size={11}/> : <IDownload size={11}/>}</i>}{ep.locked&&<small>不可用</small>}</GlassButton>;
+    })}</div></section>)}
     {!detail && !!snapshotList?.episodes.length && <div className="hpp-episodes">{snapshotList.episodes.slice(episodePage * 50, (episodePage + 1) * 50).map(ep =>
       <GlassButton key={ep.id} material="tinted" swell={false} pull={false} className="hg-ep" disabled aria-label={ep.label || `第 ${ep.index} 集`}><span>{ep.episodeNumber ?? ep.index}</span></GlassButton>)}</div>}
     {!displayList?.episodes.length && (detailLoading

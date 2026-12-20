@@ -11,10 +11,11 @@ use tokio::net::{TcpListener, TcpStream};
 
 static PROXY_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn node(
+async fn node_capturing(
     origin: std::net::SocketAddr,
     name: &'static str,
     connected: tokio::sync::mpsc::UnboundedSender<&'static str>,
+    targets: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     connect_status: Arc<AtomicU16>,
 ) -> (u16, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -22,16 +23,33 @@ async fn node(
     let task = tokio::spawn(async move {
         while let Ok((incoming, _)) = listener.accept().await {
             let connected = connected.clone();
+            let targets = targets.clone();
             let connect_status = connect_status.clone();
             tokio::spawn(async move {
                 let mut buffered = BufReader::new(incoming);
                 let mut line = String::new();
                 buffered.read_line(&mut line).await.unwrap();
-                let target: std::net::SocketAddr =
-                    line.split_whitespace().nth(1).unwrap().parse().unwrap();
-                assert_eq!(target.port(), origin.port());
-                assert!(target.ip().is_loopback());
                 assert!(line.starts_with("CONNECT "));
+                if let Some(tx) = &targets {
+                    let _ = tx.send(line.trim().to_owned());
+                }
+                let raw_target = line.split_whitespace().nth(1).unwrap();
+                let (allowed_target, target_port) =
+                    if let Ok(addr) = raw_target.parse::<std::net::SocketAddr>() {
+                        assert_eq!(addr.port(), origin.port());
+                        assert!(addr.ip().is_loopback());
+                        (addr == origin, addr.port())
+                    } else {
+                        let (host, port_str) = raw_target.rsplit_once(':').unwrap();
+                        let parsed_port: u16 = port_str.parse().unwrap();
+                        assert_eq!(parsed_port, origin.port());
+                        assert!(
+                            matches!(host, "localhost" | "remote-only.invalid"),
+                            "unexpected domain target: {raw_target}"
+                        );
+                        (true, parsed_port)
+                    };
+                assert_eq!(target_port, origin.port());
                 loop {
                     line.clear();
                     if buffered.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
@@ -39,7 +57,7 @@ async fn node(
                     }
                 }
                 let mut incoming = buffered.into_inner();
-                let status = if target == origin {
+                let status = if allowed_target {
                     connect_status.load(Ordering::Acquire)
                 } else {
                     503
@@ -62,6 +80,15 @@ async fn node(
         }
     });
     (port, task)
+}
+
+async fn node(
+    origin: std::net::SocketAddr,
+    name: &'static str,
+    connected: tokio::sync::mpsc::UnboundedSender<&'static str>,
+    connect_status: Arc<AtomicU16>,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    node_capturing(origin, name, connected, None, connect_status).await
 }
 
 #[tokio::test]
@@ -884,4 +911,266 @@ async fn node_test_reports_available_failed_and_cancelled_nodes() {
     fast_task.abort();
     slow_task.abort();
     hang_task.abort();
+}
+
+async fn capture_connect_proxy() -> (
+    u16,
+    tokio::sync::mpsc::UnboundedReceiver<String>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        while let Ok((incoming, _)) = listener.accept().await {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut buffered = BufReader::new(incoming);
+                let mut line = String::new();
+                if buffered.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let _ = tx.send(line);
+                loop {
+                    let mut header = String::new();
+                    if buffered.read_line(&mut header).await.unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                }
+                let mut incoming = buffered.into_inner();
+                let _ = incoming
+                    .write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                    .await;
+            });
+        }
+    });
+    (port, rx, task)
+}
+
+#[tokio::test]
+async fn node_test_uses_cloudflare_default_and_preserves_group_url() {
+    let _serial = PROXY_TEST_SERIAL.lock().await;
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let origin_task = tokio::spawn(async move {
+        let routes = axum::Router::new()
+            .route("/204", axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }));
+        axum::serve(origin, routes).await.unwrap();
+    });
+
+    let (capture_a_port, mut capture_a_rx, capture_a_task) = capture_connect_proxy().await;
+    let (capture_b_port, mut capture_b_rx, capture_b_task) = capture_connect_proxy().await;
+    let (shared_port, shared_task) = probe_node(origin_addr, std::time::Duration::ZERO, false).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let yaml = format!(
+        "mode: rule\nproxies:\n  - {{ name: CaptureA, type: http, server: 127.0.0.1, port: {capture_a_port} }}\n  - {{ name: CaptureB, type: http, server: 127.0.0.1, port: {capture_b_port} }}\n  - {{ name: Shared, type: http, server: 127.0.0.1, port: {shared_port} }}\nproxy-groups:\n  - {{ name: SelectDefault, type: select, proxies: [CaptureA] }}\n  - {{ name: AutoDefault, type: auto, proxies: [CaptureB, Shared] }}\n  - {{ name: CustomUrl, type: url-test, url: http://{origin_addr}/204, proxies: [Shared] }}\nrules: [ 'MATCH,SelectDefault' ]\n"
+    );
+    let draft = dispatch(
+        &manager,
+        "proxy.prepare".into(),
+        json!({"input":{"kind":"yaml","name":"DefaultUrlTest","yaml":yaml}}),
+    )
+    .await
+    .unwrap();
+    let draft_id = draft["draftId"].as_str().unwrap().to_owned();
+
+    let by_name = |report: &serde_json::Value, name: &str| {
+        report["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == name)
+            .unwrap()
+            .clone()
+    };
+
+    dispatch(
+        &manager,
+        "proxy.nodes.test".into(),
+        json!({"draftId": draft_id, "group": "SelectDefault", "timeoutMs": 1000}),
+    )
+    .await
+    .unwrap();
+    let select_req = tokio::time::timeout(std::time::Duration::from_secs(2), capture_a_rx.recv())
+        .await
+        .expect("timed out waiting for CaptureA request")
+        .unwrap();
+    assert!(
+        select_req.starts_with("CONNECT cp.cloudflare.com:443 "),
+        "unexpected SelectDefault probe target: {select_req:?}"
+    );
+
+    dispatch(
+        &manager,
+        "proxy.nodes.test".into(),
+        json!({"draftId": draft_id, "group": "AutoDefault", "nodes": ["CaptureB"], "timeoutMs": 1000}),
+    )
+    .await
+    .unwrap();
+    let auto_req = tokio::time::timeout(std::time::Duration::from_secs(2), capture_b_rx.recv())
+        .await
+        .expect("timed out waiting for CaptureB request")
+        .unwrap();
+    assert!(
+        auto_req.starts_with("CONNECT cp.cloudflare.com:443 "),
+        "unexpected AutoDefault probe target: {auto_req:?}"
+    );
+
+    let custom_group = dispatch(
+        &manager,
+        "proxy.nodes.test".into(),
+        json!({"draftId": draft_id, "group": "CustomUrl", "timeoutMs": 1000}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(custom_group["available"], 1);
+    assert_eq!(by_name(&custom_group, "Shared")["ok"], true);
+
+    let all = dispatch(
+        &manager,
+        "proxy.nodes.test".into(),
+        json!({"draftId": draft_id, "timeoutMs": 1000}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        by_name(&all, "Shared")["ok"],
+        true,
+        "explicit url from CustomUrl must override defaulted AutoDefault URL for shared node: {all}"
+    );
+
+    origin_task.abort();
+    capture_a_task.abort();
+    capture_b_task.abort();
+    shared_task.abort();
+}
+
+#[tokio::test]
+async fn builtin_proxy_sends_domains_remotely_and_keeps_strict_direct_validation() {
+    let _serial = PROXY_TEST_SERIAL.lock().await;
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let origin_task = tokio::spawn(async move {
+        let routes = axum::Router::new().fallback(|| async { "remote-domain-ok" });
+        axum::serve(origin, routes).await.unwrap();
+    });
+
+    let (connected, mut evidence) = tokio::sync::mpsc::unbounded_channel();
+    let (target_tx, mut target_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (proxy_port, proxy_task) = node_capturing(
+        origin_addr,
+        "remote-node",
+        connected,
+        Some(target_tx),
+        Arc::new(AtomicU16::new(200)),
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let yaml = format!(
+        "mode: rule\nproxies:\n  - {{ name: RemoteNode, type: http, server: 127.0.0.1, port: {proxy_port} }}\nproxy-groups:\n  - {{ name: RemoteGroup, type: select, proxies: [RemoteNode] }}\nrules: [ 'MATCH,RemoteGroup' ]\n"
+    );
+    let draft = dispatch(
+        &manager,
+        "proxy.prepare".into(),
+        json!({"input":{"kind":"yaml","name":"RemoteDomain","yaml":yaml}}),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"builtin","policy":"proxy","draftId":draft["draftId"]}),
+    )
+    .await
+    .unwrap();
+
+    let remote_url = format!("http://remote-only.invalid:{}/", origin_addr.port());
+    let plugin_code = format!(
+        r#"export const meta = {{id:'fixture.remote-domain',name:'RemoteDomain',version:'1.0.0',protocol:1,allowInsecureHttp:true}};
+export default hg => ({{
+    media: {{
+        getDetail({{id}}) {{ return {{id,title:'RemoteDomain',playlists:[]}}; }},
+        resolvePlayback() {{ return {{streams:[]}}; }},
+    }},
+    search: {{
+        async search() {{
+            const r = await hg.http.fetch({{url:'{remote_url}',cache:{{ttlSec:0}}}});
+            return {{items:[{{id:'item',title:r.data}}]}};
+        }},
+    }},
+}});"#
+    );
+    manager.import_code(plugin_code, None, false).await.unwrap();
+
+    let via_proxy = manager
+        .call(
+            "fixture.remote-domain",
+            "search.search",
+            json!({"query":"proxy"}),
+            "remote-proxy".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(via_proxy["items"][0]["title"], "remote-domain-ok");
+    assert_eq!(evidence.try_recv(), Ok("remote-node"));
+    assert_eq!(
+        target_rx.try_recv().unwrap(),
+        format!("CONNECT remote-only.invalid:{} HTTP/1.1", origin_addr.port())
+    );
+
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"builtin","policy":"auto"}),
+    )
+    .await
+    .unwrap();
+    let via_auto = manager
+        .call(
+            "fixture.remote-domain",
+            "search.search",
+            json!({"query":"auto"}),
+            "remote-auto".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(via_auto["items"][0]["title"], "remote-domain-ok");
+    assert_eq!(evidence.try_recv(), Ok("remote-node"));
+    assert_eq!(
+        target_rx.try_recv().unwrap(),
+        format!("CONNECT remote-only.invalid:{} HTTP/1.1", origin_addr.port())
+    );
+
+    // A DIRECT rule inside the built-in proxy must still enforce strict SSRF checks.
+    let strict_manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(true)).unwrap());
+    let direct_draft = dispatch(
+        &strict_manager,
+        "proxy.prepare".into(),
+        json!({"input":{"kind":"yaml","name":"StrictDirect","yaml":"mode: rule\nrules: [ 'MATCH,DIRECT' ]\n"}}),
+    )
+    .await
+    .unwrap();
+    let blocked = dispatch(
+        &strict_manager,
+        "proxy.test".into(),
+        json!({
+            "source":"builtin",
+            "policy":"proxy",
+            "draftId":direct_draft["draftId"],
+            "target":format!("http://localhost:{}/", origin_addr.port())
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(blocked["ok"], false, "strict DIRECT must block localhost: {blocked}");
+    assert!(evidence.try_recv().is_err());
+
+    origin_task.abort();
+    proxy_task.abort();
 }

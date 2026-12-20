@@ -647,3 +647,59 @@ pub(crate) fn offline_mpd(bytes: &[u8], mut resource: impl FnMut(&str) -> Result
     write_xml(&root, &mut writer)?;
     Ok(writer.into_inner())
 }
+
+pub(crate) fn extract_single_track_segments(bytes: &[u8]) -> Result<Vec<usize>> {
+    let root = parse(bytes)?;
+    let mut adaptation_sets = Vec::new();
+    for child in &root.children {
+        if let Node::Element(period) = child {
+            if period.local_name() == "Period" {
+                for node in &period.children {
+                    if let Node::Element(set) = node {
+                        if set.local_name() == "AdaptationSet" {
+                            adaptation_sets.push(set);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if adaptation_sets.len() != 1 {
+        return Err(PluginError::new(
+            "UNSUPPORTED",
+            "多轨道 DASH 离线包暂不支持合并导出",
+        ));
+    }
+    let mut slots = Vec::new();
+    for rep_node in &adaptation_sets[0].children {
+        let Node::Element(rep) = rep_node else { continue };
+        if rep.local_name() != "Representation" {
+            continue;
+        }
+        for list_node in &rep.children {
+            let Node::Element(list) = list_node else { continue };
+            if list.local_name() != "SegmentList" {
+                continue;
+            }
+            for item_node in &list.children {
+                let Node::Element(item) = item_node else { continue };
+                let raw = match item.local_name() {
+                    "Initialization" => item.attribute("sourceURL"),
+                    "SegmentURL" => item.attribute("media"),
+                    _ => None,
+                };
+                if let Some(raw) = raw {
+                    let trimmed = raw.strip_prefix("./").unwrap_or(raw);
+                    let slot = trimmed
+                        .parse::<usize>()
+                        .map_err(|_| PluginError::invalid("DASH 离线分段引用无效"))?;
+                    slots.push(slot);
+                }
+            }
+        }
+    }
+    if slots.is_empty() {
+        return Err(PluginError::invalid("DASH 离线清单缺少可导出分段"));
+    }
+    Ok(slots)
+}

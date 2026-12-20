@@ -294,6 +294,16 @@ impl PluginManager {
         Ok(self.update_state())
     }
     pub async fn subscription_refresh(&self, id: &str, request_id: &str) -> Result<ImportPreview> {
+        self.subscription_refresh_with_options(id, request_id, false, 1)
+            .await
+    }
+    pub async fn subscription_refresh_with_options(
+        &self,
+        id: &str,
+        request_id: &str,
+        progressive: bool,
+        concurrency: usize,
+    ) -> Result<ImportPreview> {
         let subscription = self.updater.subscription_get(id)?;
         let mode = match subscription.kind {
             Some(kind) => kind
@@ -317,10 +327,12 @@ impl PluginManager {
             }
             None => PreviewMode::Source(ImportKind::Hpp),
         };
-        self.preview_input(
+        self.preview_input_with_options(
             mode,
             ImportInput::Locations(vec![subscription.location]),
             request_id,
+            progressive,
+            concurrency,
         )
         .await
     }

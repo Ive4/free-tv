@@ -68,7 +68,7 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 
 一次最多读取 500 个文件或地址。空行和重复地址会在读取前去除。预览逐个显示读取失败的地址，可单独保存成功读取的远程列表，也可点击「保存全部订阅」一次保存。保存后可继续从同一份预览导入选中的插件。
 
-读取 [HTTPS 聚合清单](01-plugin-file.md#34-插件来源聚合清单)时，预览按子来源分组，显示来源名称、条目版本、已安装版本和失败原因。能确定的候选默认勾选。同一个插件 ID 出现多行时，初次预览仅默认勾选唯一且与已安装来源一致的候选，其余冲突交给用户选择。勾选同一 ID 的另一行会替换之前的选择。「全选可导入条目」沿用初次预览的冲突选择规则。
+读取 [HTTPS 聚合清单](01-plugin-file.md#34-插件来源聚合清单)时，宿主按异步并发方式逐步返回各子来源，预览按子来源分组，显示来源名称、条目版本、已安装版本、读取进度和失败原因。读取期间用户即可勾选条目（后续到达的快照保留手动选择）、保存订阅、对比差异、点击单项「添加」/「更新」或「导入所选」（保持预览打开并按先进先出队列后台安装），也可随时点击「停止读取」中止剩余来源并保留已加载条目。能确定的候选默认勾选。同一个插件 ID 出现多行时，初次预览仅默认勾选唯一且与已安装来源一致的候选，其余冲突交给用户选择。勾选同一 ID 的另一行会替换之前的选择。「全选可导入条目」沿用初次预览的冲突选择规则。
 
 聚合清单可保存为一条本机订阅。点击「刷新订阅」会重新读取清单，默认勾选新增插件及可升级候选。遇到重复 ID 时，只有与已安装来源一致的唯一候选且版本更高才会默认勾选，也可以手动选择另一来源。
 
@@ -187,7 +187,7 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 ## 4. 分类页
 
 - 分类页支持「按片源」（默认）与「按视频类型」两种模式，可在 **设置 → 外观 → 分类方式** 切换。
-- **按片源模式**：划分为顶部导航栏、左侧片源切换与分类目录、右侧内容三个区域。左侧上方仅显示当前选中的单个片源，提供左右箭头切换上一个/下一个片源，点击当前片源名即可展开「全部片源」面板；当前片源支持 `search.search` 时，在片源切换与分类目录之间提供当前插件搜索过滤框，仅更新右侧结果区域而不跳转至搜索页。移动端窄屏在主内容上方依次紧凑排布单源切换、插件搜索与横向分类目录。
+- **按片源模式**：划分为顶部导航栏、左侧片源切换与分类目录、右侧内容三个区域。左侧上方仅显示当前选中的单个片源，提供左右箭头切换上一个/下一个片源，点击当前片源名即可展开「全部片源」面板；当前片源支持 `search.search` 时，在片源切换与分类目录之间提供当前插件搜索框（输入后按回车搜索，不设额外搜索按钮），仅更新右侧结果区域而不跳转至搜索页；搜索框旁（或无搜索能力片源的该行）提供代理设置按钮，打开弹窗切换当前片源代理模式、测试节点延迟并选择代理节点。移动端窄屏在主内容上方依次紧凑排布单源切换、插件搜索与横向分类目录。
 - **按视频类型模式**：左侧固定展示标准视频类型（电影、剧集、番剧、短剧、综艺、纪录片、直播、其它）并附跨源「查找栏目」输入框，右侧展示所属类型聚合海报墙（按来源健康度与配置顺序分波次并发加载，并以 `SearchIndex` 合并同名同年份作品）、二级子题材标签、来源筛选与「整理」面板（支持手动调整类型、移出聚合及复制脱敏栏目清单由 AI 批量生成 JSON 回填）。纯直播源、信息流与图文源按实际能力分别提供对应类型下的直达入口；纯短剧站与含敏感词栏目由宿主本地规则识别，未开启「显示成人内容」时默认隔离敏感栏目。目录索引优先复用本地 L1/L2 `catalog.getCategories` 快照及来源检测保存的目录快照，未建档来源提示「扫描目录」按并发设置按需补齐。
 - 「全部片源」面板内嵌搜索图标按钮，默认隐藏搜索框，点击后展开按名称筛选片源。禁用及标记为无效的片源不出现在片源切换、全部片源面板及分类内容中。无效片源在插件中心复测和恢复。
 - 当前片源的分类树、分类列表或其直播、图文、信息流子页面报错或返回空内容时，同时提供「诊断」和「设为无效片源」按钮；点击「诊断」可在弹窗内即时抽查来源、探测站点跳转并一键应用、切换单插件代理、查看抽查证据与播放链路诊断或折叠日志、复制 AI 提示词、回填修复与恢复版本，或前往插件详情，也可在弹窗或页面直接标记无效；标记无效后自动切到相邻可用片源（子页面同时返回分类页），并在分类页顶部提示当前可立即点击「撤销」。
@@ -259,7 +259,7 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 
 外部线路显示地址及可选的应用提示。点击「确认打开」才会调用系统。用户可取消、复制地址或回到播放设置切换线路。
 
-视频播放设置中的「保存离线」会创建下载任务。在「我的」页面「历史」后的「离线下载」入口可查看、暂停、继续或删除，任务完成后可直接在应用内播放。
+播放器底部控制栏（桌面）、顶栏（手机）、“更多”菜单与“画质与线路”面板提供一键下载并实时显示进度，当前播放与下载任务共享同一份本地落盘内容实现单次拉取的边下边播。选集面板支持进入“下载分集”模式将分集按序加入串行下载队列（不并发突发解析）。在「我的」页面「下载」入口可筛选、全部暂停/继续、查看分片进度与实时速率，对未完成任务发起「边下边播」，删除或查看已完成任务，并在桌面/Android 端将已完成视频「导出视频」为本地文件（MP4 / TS）。
 
 ## 8. 设置页
 
@@ -299,11 +299,12 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 | `plugin_call(pluginId, method, params, requestId)` | 调用已发布的能力方法，requestId 由界面预生成用于取消与日志关联 |
 | `plugin_list()` | 插件清单：元信息、启用状态、初始化状态、来源、可用能力及具体方法、缺少的必需能力 |
 | `plugin_import(source)` | 导入：本地路径、URL、粘贴的源码、插件列表 |
-| `hpp_manage("distribution.preview", { kind, locations?, content?, requestId })` | 内部读取预览。使用地址列表或粘贴内容，`kind` 支持 `auto`，条目返回识别后的类型 |
-| `hpp_manage("distribution.apply", { token, selected, allowDowngrade, allowDowngradeKeys?, installOnly, preserveUnselected?, concurrency?, requestId })` | 按可选 `concurrency`（1–32，默认 8）并发安装所选预览条目，支持通过 `allowDowngradeKeys` 按条目授权降级、`preserveUnselected` 保留未确认的待降级条目，返回 `items` 及可选的 `retry`、`downgrade`。`retry` 包含普通失败条目的一次性 `token`、`selected` 和安装选项；`downgrade` 包含待确认降级条目的 `token` 与 `keys`，供结果页对比、逐条确认或忽略 |
+| `hpp_manage("distribution.preview", { kind, locations?, content?, progressive?, concurrency?, requestId })` | 内部读取预览。使用地址列表或粘贴内容，`kind` 支持 `auto`，条目返回识别后的类型；传入 `progressive: true` 时聚合清单与多地址批次按可选 `concurrency`（1–8，默认 4）异步逐步暂存并通过 `distribution.preview.progress` 返回增量快照 |
+| `hpp_manage("distribution.preview.progress", { requestId, revision? })` | 查询正在进行的渐进读取预览快照。传入上次 `revision` 未变化时仅返回 `{ revision, unchanged: true }`；读取结束后返回 `null` |
+| `hpp_manage("distribution.apply", { token, selected, allowDowngrade, allowDowngradeKeys?, installOnly, preserveUnselected?, keepPreview?, concurrency?, requestId })` | 按可选 `concurrency`（1–32，默认 8）并发安装所选预览条目，支持通过 `allowDowngradeKeys` 按条目授权降级、`preserveUnselected` 保留未确认的待降级条目、`keepPreview` 保留当前预览令牌以便继续增量添加，返回 `items` 及可选的 `retry`、`downgrade`。`retry` 包含普通失败条目的一次性 `token`、`selected` 和安装选项；`downgrade` 包含待确认降级条目的 `token` 与 `keys`，供结果页对比、逐条确认或忽略 |
 | `hpp_manage("distribution.compare", { token, key, requestId })` | 读取临时预览/待降级候选与本机已安装版本做静态对比，返回版本关系、当前健康摘要、是否代码完全一致、推荐结论、元信息变化、站点域名增删及受行数保护的行级差异，不消费 `token` 且不调用插件工厂 |
 | `hpp_manage("distribution.probeCompare", { token, key, query?, timeoutSec?, recheckInstalled?, requestId })` | 在独立临时目录与空会话沙箱内试测待导入候选（内容源复用 `source.check` 链路，解析器验证初始化与规则），并与当前已安装版本并发对比返回客观结论，支持取消与隔离清理，不改动当前插件数据 |
-| `hpp_manage("distribution.progress", { requestId })` | 查询同一导入请求的处理数量、失败数量和当前条目。导入结束后返回 `null`，最终结果由导入请求返回 |
+| `hpp_manage("distribution.progress", { requestId, installedOffset?, replacedOffset? })` | 查询同一导入请求的处理数量、失败数量、当前条目，以及自 `installedOffset`/`replacedOffset` 起新完成安装的插件与被替代 ID。导入结束后返回 `null`，最终结果由导入请求返回 |
 | `hpp_manage("subscriptions.save", { token, locations })` | 保存当前预览中的一个或多个远程列表，按地址合并并一次写入。也可用 `location` 保存单个地址 |
 | `plugin_set_enabled(id, enabled)` / `plugin_remove(id)` | 开关与移除 |
 | `hpp_manage("groups.enable", { id, enabled })` | 按成员 ID 启停对应导入分组。插件清单的 `enabled` 为实际运行状态，`configuredEnabled` 和 `groupEnabled` 分别为单项及组开关 |
@@ -328,6 +329,7 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 | `media_session_register(...)` | 内部：把 `ImageRef` / `Stream` 登记为本地媒体地址，供 `<img>` 与播放器使用 |
 | `plugin_call_cancel(requestId)` | 通用调用取消；搜索改词、离开页面等使用同一机制 |
 | `media_session_release(sessionId)` | 释放媒体会话，取消无人使用的资源请求 |
+| `hpp_manage("download.*", params)` / `export_downloaded_video(id)` | 离线下载队列与边下边播：`download.add`（挂载当前会话并复用已有缓存）、`download.add_episode`（延迟入队串行下载）、`download.status`、`download.list`（含速率、分片进度与能力标记）、`download.open`（传 `stream: true` 可对未完成任务边下边播）、`download.pause` / `download.resume` / `download.pause_all` / `download.resume_all` / `download.remove`，以及 Tauri 端已完成视频单文件导出 |
 
 聚合搜索与首页播放队列由界面并行发起多个 `plugin_call` 实现，各来源的结果独立渲染；
 宿主侧的限速与去重对界面透明（见 [03 §3](03-host-rules.md)）。

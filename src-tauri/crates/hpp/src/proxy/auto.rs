@@ -89,27 +89,42 @@ pub(crate) fn concrete_proxy(route: &Route, target: &Url) -> Option<Route> {
     }
 }
 
-pub(crate) fn connect_failed(error: &reqwest::Error) -> bool {
+pub(crate) fn connect_failed(error: &reqwest::Error, is_direct: bool) -> bool {
     use std::error::Error;
     if error.is_timeout() {
         return true;
     }
-    if !error.is_connect() {
+    if is_direct && error.is_connect() {
+        return true;
+    }
+    let check_io = error.is_connect() || (is_direct && error.is_request());
+    let check_incomplete = is_direct && error.is_request();
+    if !check_io && !check_incomplete {
         return false;
     }
     let mut current = error.source();
     while let Some(cause) = current {
-        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
-            if socket_failed(io.kind())
-                || matches!(
-                    io.kind(),
-                    std::io::ErrorKind::ConnectionReset
-                        | std::io::ErrorKind::ConnectionAborted
-                        | std::io::ErrorKind::UnexpectedEof
-                )
-            {
-                return true;
+        if check_io {
+            if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+                if socket_failed(io.kind())
+                    || matches!(
+                        io.kind(),
+                        std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::UnexpectedEof
+                            | std::io::ErrorKind::BrokenPipe
+                    )
+                {
+                    return true;
+                }
             }
+        }
+        if check_incomplete
+            && cause
+                .to_string()
+                .contains("connection closed before message completed")
+        {
+            return true;
         }
         current = cause.source();
     }
@@ -124,6 +139,7 @@ pub(super) fn socket_failed(kind: std::io::ErrorKind) -> bool {
             | ErrorKind::TimedOut
             | ErrorKind::AddrNotAvailable
             | ErrorKind::NetworkUnreachable
+            | ErrorKind::NetworkDown
             | ErrorKind::HostUnreachable
     )
 }

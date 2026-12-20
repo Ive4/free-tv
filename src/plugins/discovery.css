@@ -37,12 +37,17 @@
   gap: 6px;
   min-width: 0;
 }
+.category-plugin-search .category-plugin-search-form {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+}
 .category-plugin-search .category-plugin-search-input {
   flex: 1 1 0;
-  width: auto;
+  width: 100%;
   min-width: 0;
 }
-.discovery-page.hpp-category-page .category-plugin-search .category-plugin-search-submit {
+.discovery-page.hpp-category-page .category-plugin-search .category-plugin-settings {
   flex: none;
   width: 32px;
   height: 32px;
@@ -50,10 +55,15 @@
   padding: 0;
   border-radius: 999px;
 }
-.discovery-page.hpp-category-page.refined-mobile .category-plugin-search .category-plugin-search-submit {
+.discovery-page.hpp-category-page.refined-mobile .category-plugin-search .category-plugin-settings {
   width: 40px;
   height: 40px;
   min-height: 40px;
+}
+.discovery-page.hpp-category-page .category-plugin-search .category-plugin-settings-button {
+  width: 100%;
+  justify-content: center;
+  gap: 6px;
 }
 .category-search-heading {
   display: flex;

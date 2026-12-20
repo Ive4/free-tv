@@ -804,3 +804,124 @@ async fn evicts_lru_parked_vod_session_past_capacity_without_rate_limiting() {
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn auto_switches_to_proxy_when_direct_drops_after_tcp_connect_or_fails_tls() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let _proxy_guard = PROXY_LOCK.lock().await;
+
+    let drop_hits = Arc::new(AtomicUsize::new(0));
+    let drop_counter = drop_hits.clone();
+    let drop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let drop_url = format!("http://{}/drop", drop_listener.local_addr().unwrap());
+    let drop_task = tokio::spawn(async move {
+        while let Ok((socket, _)) = drop_listener.accept().await {
+            drop_counter.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+
+    let tls_direct_hits = Arc::new(AtomicUsize::new(0));
+    let tls_direct_counter = tls_direct_hits.clone();
+    let tls_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tls_addr = tls_listener.local_addr().unwrap();
+    let tls_url = format!("https://{tls_addr}/tls");
+    let tls_task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = tls_listener.accept().await {
+            tls_direct_counter.fetch_add(1, Ordering::SeqCst);
+            let mut record = [0u8; 5];
+            let _ = socket.read_exact(&mut record).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    let proxy_tls_hits = Arc::new(AtomicUsize::new(0));
+    let proxy_tls_counter = proxy_tls_hits.clone();
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_url = format!("http://{}", proxy_listener.local_addr().unwrap());
+    let proxy_task = tokio::spawn(async move {
+        while let Ok((socket, _)) = proxy_listener.accept().await {
+            let proxy_tls_counter = proxy_tls_counter.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(socket);
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).await.unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                }
+                let mut socket = reader.into_inner();
+                if request_line.starts_with("CONNECT ") {
+                    proxy_tls_counter.fetch_add(1, Ordering::SeqCst);
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                } else {
+                    let body = "via proxy after drop";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"custom","policy":"auto","url":proxy_url}),
+    )
+    .await
+    .unwrap();
+    let code = format!(
+        "export const meta={{id:'fixture.tun-drop',name:'TunDrop',version:'1.0.0',protocol:1,allowInsecureHttp:true}};
+        export default hg=>({{
+            media:{{getDetail(){{}},resolvePlayback(){{return {{streams:[]}};}}}},
+            search:{{async search({{query}}){{
+                const url = query==='tls' ? '{tls_url}' : '{drop_url}';
+                const r = await hg.http.fetch({{url, retry:0, cache:{{ttlSec:0}}}});
+                return {{items:[{{id:'item',title:r.data}}]}};
+            }}}}
+        }});"
+    );
+    manager.import_code(code, None, false).await.unwrap();
+
+    let dropped = manager
+        .call(
+            "fixture.tun-drop",
+            "search.search",
+            json!({"query":"drop"}),
+            "drop-test".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dropped["items"][0]["title"], "via proxy after drop");
+    assert_eq!(drop_hits.load(Ordering::SeqCst), 1);
+
+    let tls_err = manager
+        .call(
+            "fixture.tun-drop",
+            "search.search",
+            json!({"query":"tls"}),
+            "tls-test".into(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(tls_err.code, "NETWORK");
+    assert_eq!(tls_direct_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(proxy_tls_hits.load(Ordering::SeqCst), 1);
+
+    drop_task.abort();
+    tls_task.abort();
+    proxy_task.abort();
+}

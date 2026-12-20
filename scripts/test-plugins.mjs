@@ -68,6 +68,11 @@ try {
     const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer()); let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte); return btoa(binary);
   }, clipDuration);
   const clip = Buffer.from(recording, "base64"); await writeFile(join(output, "clip.mp4"), clip);
+  const padSize = 2621440;
+  const freeBox = Buffer.alloc(padSize);
+  freeBox.writeUInt32BE(padSize, 0);
+  freeBox.write("free", 4, "ascii");
+  const downloadClip = Buffer.concat([clip, freeBox]);
   const boxes = []; for (let offset = 0; offset + 8 <= clip.length;) { const size = clip.readUInt32BE(offset); assert(size >= 8 && offset + size <= clip.length, "Expected bounded MP4 boxes"); boxes.push({ offset, size, type: clip.toString("ascii", offset + 4, offset + 8) }); offset += size; }
   const firstFragment = boxes.find(b => b.type === "moof"); assert(firstFragment, "Expected fragmented MP4");
   const initialization = clip.subarray(0, firstFragment.offset), fragment = clip.subarray(firstFragment.offset);
@@ -107,9 +112,10 @@ try {
     else if (mediaPath === "/clip.mp4" || torrentFixture) { body = clip; type = "video/mp4"; }
     else if (url.pathname === "/download-clip.mp4") {
       if (downloadOffline) { res.writeHead(503); return res.end(); }
-      if (req.headers.range === "bytes=0-262143") await downloadDelay;
+      const rangeMatch = /^bytes=(\d+)-/.exec(req.headers.range || "");
+      if (req.headers.range === "bytes=0-262143" || (rangeMatch && Number(rangeMatch[1]) >= 2 * 1024 * 1024)) await downloadDelay;
       if (res.destroyed) return;
-      body = clip;
+      body = downloadClip;
       type = "video/mp4";
       res.setHeader("ETag", '"download-fixture"');
     }
@@ -228,12 +234,14 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
       await page.getByRole("button",{name:"返回",exact:true}).click();
       await navigation.getByRole("button",{name:"我的",exact:true}).click();
       await page.getByRole("button",{name:"下载",exact:true}).click();
+      await page.getByRole("button",{name:"边下边播",exact:true}).waitFor();
       await page.getByRole("button",{name:"暂停",exact:true}).click();
       await page.getByRole("button",{name:"继续",exact:true}).waitFor();
       unblockDownload();
       await page.getByRole("button",{name:"继续",exact:true}).click();
       const watch = page.getByRole("button",{name:"播放",exact:true});
       await watch.waitFor();
+      assert.equal(upstream.filter(request => request.url === "/download-clip.mp4" && request.range === "bytes=0-262143").length, 0);
       const count = upstream.filter(request => request.url === "/download-clip.mp4").length;
       downloadOffline = true;
       await watch.click();
@@ -612,7 +620,7 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     assert.deepEqual(errors, []);
     report.passed.push("M3U 导入、保存订阅、按组切换频道、实际 MP4 和 HLS 播放");
   } else if (process.argv.includes("--collection-import")) {
-    await testPluginCollection({ page, dispatch, base, distributionFiles, report });
+    await testPluginCollection({ page, dispatch, base, distributionFiles, delayedDownloads, report });
   } else if (process.argv.includes("--import-auto")) {
     await openPluginCenter(page);
     await importTab(page);

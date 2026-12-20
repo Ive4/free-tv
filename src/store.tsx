@@ -7,7 +7,7 @@ import type { MediaItem } from "./plugins/protocol";
 import type { SourceStart } from "./plugins/sourceMatching";
 import type { RemoteImport } from "./plugins/PluginDistribution";
 import type { CategoryLaunchTarget, SearchLaunchTarget } from "./plugins/detailCategory";
-import type { VideoCategoryType } from "./plugins/categoryTaxonomy";
+import { VIDEO_CATEGORY_TYPES, type VideoCategoryType } from "./plugins/categoryTaxonomy";
 export type Tab = "home" | "category" | "search" | "profile";
 export type Theme = "dark" | "light";
 export const NAV_SIZES = {
@@ -22,6 +22,42 @@ export function isNavSize(value: unknown): value is NavSize {
 export type PageInput = { kind: "plugins"; focusId?: string; importResultId?: string; remoteImport?: RemoteImport } | { kind: "settings" } | { kind: "cacheSettings" } | { kind: "openMedia" } | { kind: "downloads" } | { kind: "remoteSmart" } | { kind: "remoteSearch"; query: string } | { kind: "media"; pluginId: string; mediaId: string; item?: MediaItem; start?: SourceStart | HandoffStart } | { kind: "live"; pluginId: string } | { kind: "articles"; pluginId: string } | { kind: "article"; pluginId: string; articleId: string } | { kind: "feed"; pluginId: string };
 export type Page = PageInput & { key: string };
 function read<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; } catch { return fallback; } }
+const MAX_CATEGORY_CHOICES = 200;
+const VALID_VIDEO_TYPES = new Set<string>(VIDEO_CATEGORY_TYPES.map(t => t.id));
+function readCategoryChoices(): Map<string, string> {
+  const raw = read<unknown>("hpp.categoryChoices", null);
+  const map = new Map<string, string>();
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [pluginId, categoryId] of Object.entries(raw)) {
+      if (pluginId && typeof categoryId === "string" && categoryId) {
+        map.set(pluginId, categoryId);
+      }
+    }
+  }
+  while (map.size > MAX_CATEGORY_CHOICES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+  return map;
+}
+function readTypeCategorySelection(): {
+  activeType: VideoCategoryType;
+  selectedSubTag: string;
+  selectedPluginId: string;
+} {
+  const raw = read<unknown>("hpp.typeCategorySelection", null);
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const record = raw as Record<string, unknown>;
+    const activeType = typeof record.activeType === "string" && VALID_VIDEO_TYPES.has(record.activeType)
+      ? record.activeType as VideoCategoryType
+      : "movie";
+    const selectedSubTag = typeof record.selectedSubTag === "string" ? record.selectedSubTag : "";
+    const selectedPluginId = typeof record.selectedPluginId === "string" ? record.selectedPluginId : "";
+    return { activeType, selectedSubTag, selectedPluginId };
+  }
+  return { activeType: "movie", selectedSubTag: "", selectedPluginId: "" };
+}
 function useApplication() {
   const [theme, setTheme] = useState<Theme>(() => read<string>("hpp.theme", "dark") === "light" ? "light" : "dark");
   const [motionLevel, setMotionLevel] = useState<MotionLevel>(() => {
@@ -38,17 +74,36 @@ function useApplication() {
   const isTv = isAndroidTv;
   const [tab, setTabRaw] = useState<Tab>(startPage), [stack, setStack] = useState<Page[]>([]);
   const [categoryLaunch, setCategoryLaunch] = useState<CategoryLaunchTarget | null>(null);
-  const [categoryPluginId, setCategoryPluginId] = useState("");
-  const categoryChoices = useRef(new Map<string, string>());
+  const [categoryPluginId, setCategoryPluginId] = useState<string>(() => {
+    const value = read<unknown>("hpp.categoryPluginId", "");
+    return typeof value === "string" ? value : "";
+  });
+  const categoryChoices = useRef<Map<string, string>>(null!);
+  if (categoryChoices.current === null) {
+    categoryChoices.current = readCategoryChoices();
+  }
   const getCategoryChoice = useCallback((pluginId: string) => categoryChoices.current.get(pluginId), []);
   const setCategoryChoice = useCallback((pluginId: string, categoryId: string) => {
-    categoryChoices.current.set(pluginId, categoryId);
+    if (!pluginId || !categoryId) return;
+    const map = categoryChoices.current;
+    map.delete(pluginId);
+    map.set(pluginId, categoryId);
+    while (map.size > MAX_CATEGORY_CHOICES) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+    try {
+      localStorage.setItem("hpp.categoryChoices", JSON.stringify(Object.fromEntries(map)));
+    } catch {
+      setError("无法保存应用偏好");
+    }
   }, []);
   const [typeCategorySelection, setTypeCategorySelection] = useState<{
     activeType: VideoCategoryType;
     selectedSubTag: string;
     selectedPluginId: string;
-  }>({ activeType: "movie", selectedSubTag: "", selectedPluginId: "" });
+  }>(readTypeCategorySelection);
   const [searchLaunch, setSearchLaunch] = useState<SearchLaunchTarget | null>(null);
   const [muteOnStartup, setMuteOnStartup] = useState(() => read<boolean>("hpp.startMuted", false) === true);
   const [volume, setVolume] = useState(() => { const v = read("hpp.volume", 0.7); return typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.7; });
@@ -79,6 +134,20 @@ function useApplication() {
     }
     catch { setError("无法保存应用偏好"); }
   }, [startPage, cardColumns, motionLevel, navSize, desktopTvMode]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("hpp.categoryPluginId", JSON.stringify(categoryPluginId));
+    } catch {
+      setError("无法保存应用偏好");
+    }
+  }, [categoryPluginId]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("hpp.typeCategorySelection", JSON.stringify(typeCategorySelection));
+    } catch {
+      setError("无法保存应用偏好");
+    }
+  }, [typeCategorySelection]);
   useEffect(() => {
     void invoke<{ strict_security: boolean; remember_window: boolean }>("app_boot").then(v => {
       setStrict(v.strict_security);

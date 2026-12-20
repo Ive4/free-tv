@@ -133,7 +133,15 @@ async fn dispatch_inner(
         "subscriptions.remove" => json!(manager.subscription_remove(text(p, "id")?).await?),
         "subscriptions.refresh" => json!(
             manager
-                .subscription_refresh(text(p, "id")?, text(p, "requestId")?)
+                .subscription_refresh_with_options(
+                    text(p, "id")?,
+                    text(p, "requestId")?,
+                    p["progressive"].as_bool().unwrap_or(false),
+                    p["concurrency"]
+                        .as_u64()
+                        .map(|value| value.clamp(1, 8) as usize)
+                        .unwrap_or(4),
+                )
                 .await?
         ),
         "resolver.preferences.get" => json!(manager.resolver_preferences.get()),
@@ -176,8 +184,24 @@ async fn dispatch_inner(
                     .ok_or_else(|| PluginError::invalid("请粘贴要读取的内容"))?.into()),
                 _ => return Err(PluginError::invalid("请选择地址、文件或粘贴内容")),
             };
-            json!(Box::pin(manager.preview_input(mode, input, text(p, "requestId")?)).await?)
+            json!(
+                Box::pin(manager.preview_input_with_options(
+                    mode,
+                    input,
+                    text(p, "requestId")?,
+                    p["progressive"].as_bool().unwrap_or(false),
+                    p["concurrency"]
+                        .as_u64()
+                        .map(|value| value.clamp(1, 8) as usize)
+                        .unwrap_or(4),
+                ))
+                .await?
+            )
         }
+        "distribution.preview.progress" => json!(manager.preview_progress(
+            text(p, "requestId")?,
+            p.get("revision").and_then(Value::as_u64),
+        )),
         "distribution.apply" => {
             let allow_downgrade_keys: std::collections::HashSet<String> = match p.get("allowDowngradeKeys") {
                 None | Some(Value::Null) => std::collections::HashSet::new(),
@@ -193,6 +217,7 @@ async fn dispatch_inner(
                     allow_downgrade_keys,
                     p["installOnly"].as_bool().unwrap_or(false),
                     p["preserveUnselected"].as_bool().unwrap_or(false),
+                    p["keepPreview"].as_bool().unwrap_or(false),
                     p["concurrency"]
                         .as_u64()
                         .map(|value| value.clamp(1, 32) as usize)
@@ -230,7 +255,11 @@ async fn dispatch_inner(
                 .await?
             )
         }
-        "distribution.progress" => json!(manager.import_progress(text(p, "requestId")?)),
+        "distribution.progress" => json!(manager.import_progress(
+            text(p, "requestId")?,
+            p["installedOffset"].as_u64().unwrap_or(0) as usize,
+            p["replacedOffset"].as_u64().unwrap_or(0) as usize,
+        )),
         "distribution.discard" => {
             manager.discard_import(text(p, "token")?);
             Value::Null

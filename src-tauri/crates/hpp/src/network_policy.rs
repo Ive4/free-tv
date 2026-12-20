@@ -88,13 +88,23 @@ fn is_internal_webview_host(name: &str) -> bool {
     )
 }
 
+pub(crate) fn is_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, _, _] = ip.octets();
+            a == 198 && (b == 18 || b == 19)
+        }
+        IpAddr::V6(ip) => ip.to_ipv4_mapped().is_some_and(|v4| is_fake_ip(IpAddr::V4(v4))),
+    }
+}
+
 pub fn allowed_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            if a == 198 && (b == 18 || b == 19) {
+            if is_fake_ip(IpAddr::V4(ip)) {
                 return true;
             }
+            let [a, b, c, _] = ip.octets();
             !(a == 0
                 || a == 10
                 || a == 127
@@ -209,19 +219,31 @@ fn sort_ipv6_first(addrs: &mut [SocketAddr]) {
 }
 
 pub async fn resolve_target(url: &Url, strict: bool) -> Result<Vec<SocketAddr>, String> {
+    resolve_target_with_timeout(url, strict, Duration::from_secs(10)).await
+}
+
+pub async fn resolve_target_with_timeout(
+    url: &Url,
+    strict: bool,
+    timeout: Duration,
+) -> Result<Vec<SocketAddr>, String> {
     let port = url.port_or_known_default().ok_or("目标端口无效")?;
+    let mut is_domain = false;
     let mut addrs = match url.host().ok_or("目标缺少主机名")? {
         Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
         Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
-        Host::Domain(host) => tokio::time::timeout(
-            Duration::from_secs(10),
-            tokio::net::lookup_host((host, port)),
-        )
-        .await
-        .map_err(|_| "DNS 解析超时")?
-        .map_err(|_| "DNS 解析失败")?
-        .collect(),
+        Host::Domain(host) => {
+            is_domain = true;
+            tokio::time::timeout(timeout, tokio::net::lookup_host((host, port)))
+                .await
+                .map_err(|_| "DNS 解析超时")?
+                .map_err(|_| "DNS 解析失败")?
+                .collect()
+        }
     };
+    if strict && is_domain && !addrs.is_empty() && addrs.iter().all(|addr| addr.ip().is_unspecified()) {
+        return Err("目标没有可用的 DNS 地址".into());
+    }
     sort_ipv6_first(&mut addrs);
     addrs.dedup();
     validated_addresses(addrs, strict)
@@ -298,6 +320,29 @@ mod tests {
             "::ffff:198.18.0.1",
         ] {
             assert!(allowed_ip(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn fake_ip_detection_matches_benchmark_range_and_v4_mapped() {
+        for ip in [
+            "198.18.0.0",
+            "198.18.12.34",
+            "198.19.255.255",
+            "::ffff:198.18.0.1",
+            "::ffff:198.19.255.254",
+        ] {
+            assert!(is_fake_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "198.17.255.255",
+            "198.20.0.0",
+            "127.0.0.1",
+            "1.1.1.1",
+            "2606:4700:4700::1111",
+            "::ffff:1.1.1.1",
+        ] {
+            assert!(!is_fake_ip(ip.parse().unwrap()), "{ip}");
         }
     }
 

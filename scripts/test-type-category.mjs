@@ -171,6 +171,11 @@ export async function testTypeCategory({ page, dispatch, report, rail }) {
   // Switch to 短剧: verifies pure short-drama site fingerprinting, cross-source merge, and mature exclusion.
   await typeNav.getByRole("button", { name: /短剧/ }).click();
   await page.getByRole("button", { name: /霸总归来/ }).waitFor();
+  await page.reload();
+  await rail.getByRole("button", { name: "分类", exact: true }).click();
+  await typeNav.waitFor();
+  assert.equal(await typeNav.getByRole("button", { name: /短剧/ }).getAttribute("aria-pressed"), "true");
+  await page.getByRole("button", { name: /霸总归来/ }).waitFor();
   await page.getByRole("button", { name: /凤临天下/ }).waitFor();
   const mergedCardText = await page.getByRole("button", { name: /霸总归来/ }).innerText();
   assert(mergedCardText.includes("2 个来源"), `Expected merged card to indicate 2 sources, got: ${mergedCardText}`);

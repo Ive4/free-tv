@@ -492,3 +492,401 @@ async fn segment(State(ready): State<Arc<std::sync::atomic::AtomicBool>>) -> Res
         StatusCode::SERVICE_UNAVAILABLE.into_response()
     }
 }
+
+#[tokio::test]
+async fn progressive_stream_while_downloading_fetches_once() {
+    use std::collections::HashMap;
+    let dir = tempfile::tempdir().unwrap();
+    let bytes: Vec<u8> = (0..SIZE).map(|i| (i * 13 % 251) as u8).collect();
+    let hits = Arc::new(Mutex::new(HashMap::<usize, usize>::new()));
+    let block_at = Arc::new(AtomicUsize::new(256 * 1024));
+    let release = Arc::new(Notify::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/once.mp4", listener.local_addr().unwrap());
+    let router = {
+        let bytes = bytes.clone();
+        let hits = hits.clone();
+        let block_at = block_at.clone();
+        let release = release.clone();
+        Router::new().route(
+            "/once.mp4",
+            get(move |request: Request| {
+                let bytes = bytes.clone();
+                let hits = hits.clone();
+                let block_at = block_at.clone();
+                let release = release.clone();
+                async move {
+                    let (start, end) = if let Some(range) = request
+                        .headers()
+                        .get(header::RANGE)
+                        .and_then(|v| v.to_str().ok())
+                    {
+                        let (s, e) = range
+                            .strip_prefix("bytes=")
+                            .unwrap()
+                            .split_once('-')
+                            .unwrap();
+                        let s: usize = s.parse().unwrap();
+                        let e: usize = if e.is_empty() {
+                            SIZE - 1
+                        } else {
+                            e.parse::<usize>().unwrap().min(SIZE - 1)
+                        };
+                        (s, e)
+                    } else {
+                        (0, SIZE - 1)
+                    };
+                    *hits.lock().unwrap().entry(start).or_insert(0) += 1;
+                    while start >= block_at.load(Ordering::SeqCst) {
+                        release.notified().await;
+                    }
+                    (
+                        StatusCode::PARTIAL_CONTENT,
+                        [
+                            (header::CONTENT_TYPE, "video/mp4".to_owned()),
+                            (header::ETAG, "\"once-v1\"".to_owned()),
+                            (header::CONTENT_RANGE, format!("bytes {start}-{end}/{SIZE}")),
+                        ],
+                        bytes[start..=end].to_vec(),
+                    )
+                }
+            }),
+        )
+    };
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let host = host(dir.path()).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // Path 1: player buffers first 256 KiB before clicking download -> download must NOT re-fetch 0.
+    let media = prepare(&host, &url, "ep-seed").await;
+    let first_chunk = client
+        .get(media["url"].as_str().unwrap())
+        .header("range", "bytes=0-262143")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(first_chunk.as_ref(), &bytes[..262144]);
+    block_at.store(usize::MAX, Ordering::SeqCst);
+    let task = dispatch(
+        &host,
+        "download.add",
+        json!({"sessionId":media["sessionId"],"version":media["version"],"title":"单次拉取测试"}),
+    )
+    .await
+    .unwrap();
+    wait_item(&host, |item| item["id"] == task["id"] && item["state"] == "complete").await;
+    assert_eq!(hits.lock().unwrap().get(&0).copied(), Some(1));
+    assert_eq!(hits.lock().unwrap().get(&262144).copied(), Some(1));
+    let offline = dispatch(&host, "download.open", json!({"id":task["id"]}))
+        .await
+        .unwrap();
+    let full = client
+        .get(offline["url"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(full.as_ref(), bytes.as_slice());
+
+    // Path 2: download started first, then stream-while-downloading with an out-of-order seek.
+    hits.lock().unwrap().clear();
+    block_at.store(256 * 1024, Ordering::SeqCst);
+    let media2 = prepare(&host, &url, "ep-stream").await;
+    // Also test a distinct source by removing the first job.
+    dispatch(&host, "download.remove", json!({"id":task["id"]}))
+        .await
+        .unwrap();
+    let task2 = dispatch(
+        &host,
+        "download.add",
+        json!({"sessionId":media2["sessionId"],"version":media2["version"],"title":"边下边播"}),
+    )
+    .await
+    .unwrap();
+    wait_item(&host, |item| item["id"] == task2["id"] && item["bytes"].as_u64().unwrap_or(0) >= 262144).await;
+    let stream_media = dispatch(&host, "download.open", json!({"id":task2["id"],"stream":true}))
+        .await
+        .unwrap();
+    assert_eq!(stream_media["playback"]["local"]["streaming"], true);
+    let head = client
+        .get(stream_media["url"].as_str().unwrap())
+        .header("range", "bytes=0-262143")
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(head.as_ref(), &bytes[..262144]);
+    assert_eq!(hits.lock().unwrap().get(&0).copied(), Some(1));
+
+    block_at.store(usize::MAX, Ordering::SeqCst);
+    release.notify_waiters();
+    let seeked = client
+        .get(stream_media["url"].as_str().unwrap())
+        .header("range", "bytes=524288-786431")
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(seeked.as_ref(), &bytes[524288..786432]);
+    wait_item(&host, |item| item["id"] == task2["id"] && item["state"] == "complete").await;
+    for (&offset, &count) in hits.lock().unwrap().iter() {
+        assert_eq!(count, 1, "offset {offset} fetched {count} times");
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn hls_stream_while_downloading_fetches_each_segment_once() {
+    use std::collections::HashMap;
+    let dir = tempfile::tempdir().unwrap();
+    let seg_hits = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
+    let gate_seg1 = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let release = Arc::new(Notify::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = {
+        let seg_hits = seg_hits.clone();
+        let gate_seg1 = gate_seg1.clone();
+        let release = release.clone();
+        Router::new()
+            .route(
+                "/list.m3u8",
+                get(|| async {
+                    "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n#EXTINF:1,\nseg1.ts\n#EXTINF:1,\nseg2.ts\n#EXTINF:1,\nseg3.ts\n#EXT-X-ENDLIST\n"
+                }),
+            )
+            .route(
+                "/:name",
+                get(move |axum::extract::Path(name): axum::extract::Path<String>| {
+                    let seg_hits = seg_hits.clone();
+                    let gate_seg1 = gate_seg1.clone();
+                    let release = release.clone();
+                    async move {
+                        *seg_hits.lock().unwrap().entry(name.clone()).or_insert(0) += 1;
+                        if name == "seg1.ts" {
+                            while gate_seg1.load(Ordering::SeqCst) {
+                                release.notified().await;
+                            }
+                        }
+                        let fill = match name.as_str() {
+                            "seg0.ts" => 10u8,
+                            "seg1.ts" => 11u8,
+                            "seg2.ts" => 12u8,
+                            "seg3.ts" => 13u8,
+                            _ => return StatusCode::NOT_FOUND.into_response(),
+                        };
+                        ([("content-type", "video/mp2t")], vec![fill; 256]).into_response()
+                    }
+                }),
+            )
+    };
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let host = host(dir.path()).await;
+    let source = r#"
+        export const meta={id:"fixture.hls-once",name:"HLS单次",version:"1.0.0",protocol:1,allowInsecureHttp:true};
+        export default ()=>({media:{
+          getDetail({id}){return {id,title:id,playlists:[{id:"main",episodes:[]}]};},
+          resolvePlayback(){return {streams:[{url:"__BASE__/list.m3u8",format:"hls"}]};}
+        }});
+    "#.replace("__BASE__", &base);
+    host.import_code(source, None, false).await.unwrap();
+    let media = dispatch(&host, "media.prepare", json!({
+        "id":"fixture.hls-once","requestId":"hls-once","args":{"mediaId":"m","episodeId":"e","reason":"play"}
+    })).await.unwrap();
+    let task = dispatch(
+        &host,
+        "download.add",
+        json!({"sessionId":media["sessionId"],"version":0,"title":"HLS边下边播"}),
+    )
+    .await
+    .unwrap();
+    let stream_media = dispatch(&host, "download.open", json!({"id":task["id"],"stream":true}))
+        .await
+        .unwrap();
+    let root = url::Url::parse(stream_media["url"].as_str().unwrap()).unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let seg3 = client.get(root.join("4").unwrap()).send().await.unwrap().error_for_status().unwrap().bytes().await.unwrap();
+    assert_eq!(seg3.as_ref(), vec![13u8; 256].as_slice());
+    let seg0 = client.get(root.join("1").unwrap()).send().await.unwrap().error_for_status().unwrap().bytes().await.unwrap();
+    assert_eq!(seg0.as_ref(), vec![10u8; 256].as_slice());
+    // Pause and resume must keep already-downloaded segments (seg0, seg3) without re-fetching.
+    dispatch(&host, "download.pause", json!({"id":task["id"]})).await.unwrap();
+    gate_seg1.store(false, Ordering::SeqCst);
+    release.notify_waiters();
+    dispatch(&host, "download.resume", json!({"id":task["id"]})).await.unwrap();
+    let done = wait_item(&host, |item| item["id"] == task["id"] && item["state"] == "complete").await;
+    assert_eq!(done["completedSegments"], 4);
+    assert_eq!(done["totalSegments"], 4);
+    for seg in ["seg0.ts", "seg2.ts", "seg3.ts"] {
+        assert_eq!(seg_hits.lock().unwrap().get(seg).copied(), Some(1), "{seg} fetched != 1");
+    }
+    // seg1.ts was blocked in-flight when paused, so resume re-fetches only the incomplete segment.
+    let seg1_hits = seg_hits.lock().unwrap().get("seg1.ts").copied().unwrap_or(0);
+    assert!((1..=2).contains(&seg1_hits), "seg1.ts fetched {seg1_hits} times");
+    server.abort();
+}
+
+#[tokio::test]
+async fn export_downloaded_progressive_and_hls_files() {
+    use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
+    let dir = tempfile::tempdir().unwrap();
+    let key = [0x42u8; 16];
+    let plain0 = b"plaintext-segment-zero-123456".to_vec();
+    let plain1 = b"plaintext-segment-one-abcdefg".to_vec();
+    let enc = |data: &[u8], seq: u64| {
+        let mut iv = [0u8; 16];
+        iv[8..16].copy_from_slice(&seq.to_be_bytes());
+        let pad_len = 16 - (data.len() % 16);
+        let mut buf = data.to_vec();
+        buf.resize(data.len() + pad_len, pad_len as u8);
+        let cipher = aes::Aes128::new(&key.into());
+        let mut prev = iv;
+        for chunk in buf.chunks_exact_mut(16) {
+            for (b, p) in chunk.iter_mut().zip(prev.iter()) {
+                *b ^= p;
+            }
+            cipher.encrypt_block(GenericArray::from_mut_slice(chunk));
+            prev.copy_from_slice(chunk);
+        }
+        buf
+    };
+    let enc0 = enc(&plain0, 1);
+    let enc1 = enc(&plain1, 2);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new()
+        .route("/key.bin", get(move || async move { ([("content-type", "application/octet-stream")], key.to_vec()) }))
+        .route("/enc.m3u8", get(|| async {
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:1,\n0.ts\n#EXTINF:1,\n1.ts\n#EXT-X-ENDLIST\n"
+        }))
+        .route("/0.ts", get(move || async move { ([("content-type", "video/mp2t")], enc0.clone()) }))
+        .route("/1.ts", get(move || async move { ([("content-type", "video/mp2t")], enc1.clone()) }))
+        .route("/fmp4.m3u8", get(|| async {
+            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:1,\npart.m4s\n#EXT-X-ENDLIST\n"
+        }))
+        .route("/init.mp4", get(|| async { ([("content-type", "video/mp4")], b"INIT".to_vec()) }))
+        .route("/part.m4s", get(|| async { ([("content-type", "video/iso.segment")], b"MOOF".to_vec()) }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let host = host(dir.path()).await;
+    let source = r#"
+        export const meta={id:"fixture.export",name:"导出夹具",version:"1.0.0",protocol:1,allowInsecureHttp:true};
+        export default ()=>({media:{
+          getDetail({id}){return {id,title:id,playlists:[{id:"main",episodes:[]}]};},
+          resolvePlayback({episodeId}){return {streams:[{url:"__BASE__/"+episodeId+".m3u8",format:"hls"}]};}
+        }});
+    "#.replace("__BASE__", &base);
+    host.import_code(source, None, false).await.unwrap();
+
+    let enc_media = dispatch(&host, "media.prepare", json!({
+        "id":"fixture.export","requestId":"exp1","args":{"mediaId":"s","episodeId":"enc","reason":"play"}
+    })).await.unwrap();
+    let enc_task = dispatch(&host, "download.add", json!({"sessionId":enc_media["sessionId"],"version":0,"title":"加密视频"})).await.unwrap();
+    wait_item(&host, |item| item["id"] == enc_task["id"] && item["state"] == "complete").await;
+    let spec = host.download_export_spec(enc_task["id"].as_str().unwrap()).unwrap();
+    assert_eq!(spec.extension, "ts");
+    let mut out = Vec::new();
+    host.export_download_to_writer(enc_task["id"].as_str().unwrap(), &mut out).unwrap();
+    assert_eq!(out, [plain0.as_slice(), plain1.as_slice()].concat());
+
+    let fmp4_media = dispatch(&host, "media.prepare", json!({
+        "id":"fixture.export","requestId":"exp2","args":{"mediaId":"s","episodeId":"fmp4","reason":"play"}
+    })).await.unwrap();
+    let fmp4_task = dispatch(&host, "download.add", json!({"sessionId":fmp4_media["sessionId"],"version":0,"title":"FMP4视频"})).await.unwrap();
+    wait_item(&host, |item| item["id"] == fmp4_task["id"] && item["state"] == "complete").await;
+    let spec = host.download_export_spec(fmp4_task["id"].as_str().unwrap()).unwrap();
+    assert_eq!(spec.extension, "mp4");
+    let mut out2 = Vec::new();
+    host.export_download_to_writer(fmp4_task["id"].as_str().unwrap(), &mut out2).unwrap();
+    assert_eq!(out2, b"INITMOOF");
+    server.abort();
+}
+
+#[tokio::test]
+async fn download_add_episode_queues_lazily() {
+    let dir = tempfile::tempdir().unwrap();
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = {
+        let active = active.clone();
+        let max_active = max_active.clone();
+        Router::new().route(
+            "/:ep",
+            get(move || {
+                let active = active.clone();
+                let max_active = max_active.clone();
+                async move {
+                    let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_active.fetch_max(cur, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    ([("content-type", "video/mp4"), ("etag", "\"ep\"")], vec![9u8; 1024])
+                }
+            }),
+        )
+    };
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let host = host(dir.path()).await;
+    let source = r#"
+        export const meta={id:"fixture.batch",name:"批量",version:"1.0.0",protocol:1,allowInsecureHttp:true};
+        export default ()=>({media:{
+          getDetail({id}){return {id,title:id,playlists:[{id:"main",episodes:[]}]};},
+          resolvePlayback({episodeId}){return {streams:[{url:"__BASE__/"+episodeId,format:"progressive"}]};}
+        }});
+    "#.replace("__BASE__", &base);
+    host.import_code(source, None, false).await.unwrap();
+    let mut ids = Vec::new();
+    for ep in ["ep1", "ep2", "ep3"] {
+        let added = dispatch(&host, "download.add_episode", json!({
+            "pluginId":"fixture.batch","mediaId":"show","playlistId":"main","episodeId":ep,"title":"剧集","episodeLabel":ep
+        })).await.unwrap();
+        ids.push(added["id"].clone());
+    }
+    for id in ids {
+        wait_item(&host, |item| item["id"] == id && item["state"] == "complete").await;
+    }
+    assert_eq!(max_active.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn remove_streaming_download_releases_session_and_deletes_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Arc::new(Media {
+        bytes: vec![5u8; SIZE],
+        offsets: Mutex::new(Vec::new()),
+        block_at: AtomicUsize::new(256 * 1024),
+        release: Notify::new(),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/rm.mp4", listener.local_addr().unwrap());
+    let router = Router::new().route("/rm.mp4", get(upstream)).with_state(source.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let host = host(dir.path()).await;
+    let media = prepare(&host, &url, "ep-rm").await;
+    let task = dispatch(&host, "download.add", json!({"sessionId":media["sessionId"],"version":0,"title":"删除边下边播"})).await.unwrap();
+    wait_item(&host, |item| item["id"] == task["id"] && item["bytes"].as_u64().unwrap_or(0) >= 262144).await;
+    let stream_media = dispatch(&host, "download.open", json!({"id":task["id"],"stream":true})).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let first = client.get(stream_media["url"].as_str().unwrap()).header("range", "bytes=0-1023").send().await.unwrap();
+    assert_eq!(first.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    drop(first);
+    dispatch(&host, "download.remove", json!({"id":task["id"]})).await.unwrap();
+    assert!(!dir.path().join("downloads").join(task["id"].as_str().unwrap()).exists());
+    let after = client.get(stream_media["url"].as_str().unwrap()).send().await.unwrap();
+    assert_eq!(after.status(), reqwest::StatusCode::NOT_FOUND);
+    source.release.notify_waiters();
+    server.abort();
+}

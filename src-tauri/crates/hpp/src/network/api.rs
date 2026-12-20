@@ -238,14 +238,14 @@ impl Network {
     ) -> Result<Response> {
         let Route::Auto(proxy, generation, plan) = outgoing.route.clone() else {
             return self
-                .send_once(outgoing, queue, cancel, Duration::from_secs(10))
+                .send_once(outgoing, queue, cancel, Duration::from_secs(10), None)
                 .await
                 .map_err(|failure| failure.error);
         };
         let Some(proxy) = crate::proxy::auto::concrete_proxy(&proxy, &outgoing.target) else {
             outgoing.route = Route::Direct;
             return self
-                .send_once(outgoing, queue, cancel, Duration::from_secs(10))
+                .send_once(outgoing, queue, cancel, Duration::from_secs(10), None)
                 .await
                 .map_err(|failure| failure.error);
         };
@@ -260,12 +260,27 @@ impl Network {
         loop {
             let can_switch = may_switch && plan.lock().unwrap().switched.is_none();
             let connect_timeout = if can_switch {
-                Duration::from_secs(3)
+                if use_proxy && matches!(proxy, Route::Builtin(_)) {
+                    Duration::from_secs(8)
+                } else {
+                    Duration::from_secs(3)
+                }
             } else {
                 Duration::from_secs(10)
             };
+            let direct_header_timeout =
+                (can_switch && !use_proxy && outgoing.target.scheme() == "http")
+                    .then_some(Duration::from_secs(5));
             outgoing.route = if use_proxy { proxy.clone() } else { Route::Direct };
-            let result = self.send_once(outgoing.clone(), queue, cancel, connect_timeout).await;
+            let result = self
+                .send_once(
+                    outgoing.clone(),
+                    queue,
+                    cancel,
+                    connect_timeout,
+                    direct_header_timeout,
+                )
+                .await;
             match result {
                 Ok(response) => {
                     if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
@@ -288,7 +303,12 @@ impl Network {
     }
 
     async fn send_once(
-        &self, outgoing: Outgoing, queue: Queue, cancel: &CancellationToken, connect_timeout: Duration,
+        &self,
+        outgoing: Outgoing,
+        queue: Queue,
+        cancel: &CancellationToken,
+        connect_timeout: Duration,
+        direct_header_timeout: Option<Duration>,
     ) -> std::result::Result<Response, SendFailure> {
         if cancel.is_cancelled() {
             return Err(PluginError::cancelled().into());
@@ -306,7 +326,7 @@ impl Network {
         let (client, receipt) = self.client(&outgoing.route, &outgoing.target, connect_timeout, cancel).await.map_err(|error| {
             // These values come from the host's DNS boundary before any HTTP request.
             let connection = matches!(error.message.as_str(),
-                "DNS 解析超时" | "DNS 解析失败" | "内置代理 DNS 查询失败" | "内置代理 DNS 没有返回地址");
+                "DNS 解析超时" | "DNS 解析失败" | "目标没有可用的 DNS 地址" | "内置代理 DNS 查询失败" | "内置代理 DNS 没有返回地址");
             SendFailure { error, connection }
         })?;
         let credentialed = outgoing.credentialed();
@@ -317,10 +337,24 @@ impl Network {
             request = request.body(body);
         }
         let retry_template = receipt.as_ref().and_then(|_| request.try_clone());
+        let is_direct = matches!(outgoing.route, Route::Direct);
         let mut response = loop {
-            let sent = tokio::select! {
-                _ = cancel.cancelled() => return Err(PluginError::cancelled().into()),
-                value = request.send() => value,
+            let sent = if let Some(limit) = direct_header_timeout {
+                tokio::select! {
+                    _ = cancel.cancelled() => return Err(PluginError::cancelled().into()),
+                    value = tokio::time::timeout(limit, request.send()) => match value {
+                        Ok(result) => result,
+                        Err(_) => return Err(SendFailure {
+                            error: PluginError::new("NETWORK", "连接超时，请检查代理与网络"),
+                            connection: true,
+                        }),
+                    },
+                }
+            } else {
+                tokio::select! {
+                    _ = cancel.cancelled() => return Err(PluginError::cancelled().into()),
+                    value = request.send() => value,
+                }
             };
             let error = match sent {
                 Ok(response) => break response,
@@ -342,7 +376,7 @@ impl Network {
                     ConnectAction::Stop => false,
                 }
             } else {
-                crate::proxy::auto::connect_failed(&error)
+                crate::proxy::auto::connect_failed(&error, is_direct)
             };
             return Err(SendFailure {
                 error: PluginError::new("NETWORK", crate::proxy::connection_error(&error)),

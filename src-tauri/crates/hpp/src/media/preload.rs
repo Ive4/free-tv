@@ -21,6 +21,16 @@ struct Entry {
     policy: (String, bool),
     request_range: Option<String>,
     sticky: bool,
+    final_url: Option<String>,
+}
+
+pub(crate) struct ProgressiveSeed {
+    pub(crate) start: u64,
+    pub(crate) total: u64,
+    pub(crate) data: Bytes,
+    pub(crate) etag: String,
+    pub(crate) final_url: String,
+    pub(crate) content_type: Option<String>,
 }
 #[derive(Default)]
 pub(super) struct Cache {
@@ -176,6 +186,7 @@ pub(super) fn record_playlist(
             policy: (policy_route.to_owned(), network.strict()),
             request_range: None,
             sticky: true,
+            final_url: None,
         },
     );
 }
@@ -206,6 +217,10 @@ pub(super) fn capture_foreground(
         return response;
     }
     let saved_headers = response.headers().clone();
+    let final_url = response
+        .extensions()
+        .get::<url::Url>()
+        .map(|u| u.as_str().to_owned());
     let content_length = saved_headers
         .get("content-length")
         .and_then(|v| v.to_str().ok())
@@ -289,6 +304,7 @@ pub(super) fn capture_foreground(
         sticky: bool,
         is_media: bool,
         exact_len: Option<usize>,
+        final_url: Option<String>,
         buf: Vec<u8>,
         active: bool,
     }
@@ -307,6 +323,7 @@ pub(super) fn capture_foreground(
         sticky,
         is_media,
         exact_len,
+        final_url,
         buf: Vec::new(),
         active: true,
     };
@@ -337,6 +354,7 @@ pub(super) fn capture_foreground(
                         policy: state.policy.clone(),
                         request_range: state.request_range.take(),
                         sticky: state.sticky,
+                        final_url: state.final_url.take(),
                     },
                 );
             }
@@ -373,6 +391,7 @@ pub(super) fn capture_foreground(
                                 policy: state.policy.clone(),
                                 request_range: state.request_range.take(),
                                 sticky: state.sticky,
+                                final_url: state.final_url.take(),
                             },
                         );
                     } else {
@@ -404,6 +423,7 @@ pub(super) fn capture_foreground(
                                 policy: state.policy.clone(),
                                 request_range: state.request_range.take(),
                                 sticky: state.sticky,
+                                final_url: state.final_url.take(),
                             },
                         );
                     } else {
@@ -579,6 +599,101 @@ pub(super) async fn serve_cached_range(
         out = out.header("content-range", format!("bytes {start}-{end}/{}", total));
     }
     Ok(Some(out.body(body).unwrap()))
+}
+
+impl MediaSessions {
+    pub(crate) fn progressive_seeds(&self, session_id: &str, version: u64) -> Vec<ProgressiveSeed> {
+        let Some(session) = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .filter(|s| s.version == version && !s.cancel.is_cancelled())
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let entries = session.cache.entries.lock().unwrap();
+        entries
+            .iter()
+            .filter(|e| e.resource == 0 && e.total > 0 && !e.data.is_empty())
+            .filter_map(|e| {
+                let final_url = e.final_url.clone()?;
+                let etag = e
+                    .headers
+                    .get("etag")
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|tag| tag.len() >= 2 && tag.starts_with('"') && tag.ends_with('"'))?
+                    .to_owned();
+                let (range_start, _, range_total) = e
+                    .headers
+                    .get("content-range")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(content_range)?;
+                if range_start != e.start || range_total != e.total {
+                    return None;
+                }
+                let content_type = e
+                    .headers
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                Some(ProgressiveSeed {
+                    start: e.start,
+                    total: e.total,
+                    data: e.data.clone(),
+                    etag,
+                    final_url,
+                    content_type,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn segment_seeds(
+        &self,
+        session_id: &str,
+        version: u64,
+    ) -> (HashMap<String, (Bytes, String)>, Vec<String>) {
+        let Some(session) = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .filter(|s| s.version == version && !s.cancel.is_cancelled())
+            .cloned()
+        else {
+            return (HashMap::new(), Vec::new());
+        };
+        let resources = session.resources.lock().unwrap().clone();
+        let preferred_variants = resources
+            .iter()
+            .skip(1)
+            .filter(|r| r.kind == "playlist")
+            .map(|r| r.url.clone())
+            .collect();
+        let entries = session.cache.entries.lock().unwrap();
+        let mut seeds = HashMap::new();
+        for entry in entries.iter() {
+            if entry.start != 0 || entry.total == 0 || entry.data.len() as u64 != entry.total {
+                continue;
+            }
+            let Some(resource) = resources.get(entry.resource) else {
+                continue;
+            };
+            if !matches!(resource.kind.as_str(), "segment" | "key" | "map") {
+                continue;
+            }
+            let mime = entry
+                .headers
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("application/octet-stream")
+                .to_owned();
+            seeds.insert(resource.url.clone(), (entry.data.clone(), mime));
+        }
+        (seeds, preferred_variants)
+    }
 }
 
 impl PluginManager {
@@ -804,6 +919,7 @@ impl PluginManager {
                     policy,
                     request_range: range,
                     sticky: index == 0 || matches!(r.kind.as_str(), "key" | "map"),
+                    final_url: None,
                 },
             );
         }

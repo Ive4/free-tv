@@ -961,7 +961,8 @@ pub(super) async fn progressive(
     } else {
         None
     };
-    let mut response = response_builder(&upstream);
+    let final_url = upstream.url().clone();
+    let mut response = response_builder(&upstream).extension(final_url);
     if let Some(egress) = egress {
         response = response.extension(egress);
     }

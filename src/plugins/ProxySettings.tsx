@@ -57,10 +57,11 @@ export default function ProxySettings() {
   </>;
 }
 
-export function ProxyDialog({ onClose, onSaved, forcedTheme }: {
+export function ProxyDialog({ onClose, onSaved, forcedTheme, initialTarget }: {
   onClose: () => void;
   onSaved: (value: ProxyConfig) => void;
   forcedTheme?: "dark" | "light";
+  initialTarget?: string;
 }) {
   const { theme: appTheme } = useGlassPreferences();
   const theme = forcedTheme ?? appTheme;
@@ -77,7 +78,7 @@ export function ProxyDialog({ onClose, onSaved, forcedTheme }: {
   const [change, setChange] = useState<ProfileChange | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const targets = sources.flatMap(source => source.endpoint ? [{ id: source.meta.id, name: source.meta.name, url: source.endpoint.url }] : []);
-  const [target, setTarget] = useState(targets[0]?.url ?? "");
+  const [target, setTarget] = useState(initialTarget || targets[0]?.url || "");
   const draftId = change?.kind === "replace" ? change.draftId : undefined;
   const removing = change?.kind === "remove";
 
@@ -202,7 +203,7 @@ export function ProxyDialog({ onClose, onSaved, forcedTheme }: {
       : change ? "配置已读取，保存后生效。" : "";
 
   return <dialog className="hg-settings-dialog hg-proxy-dialog" data-theme={forcedTheme} ref={dialogRef} aria-labelledby="proxy-title"
-    onCancel={event => { event.preventDefault(); back(); }} onClick={event => { if (event.target === event.currentTarget) back(); }}>
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); back(); }} onClick={event => { if (event.target === event.currentTarget) back(); }}>
     <GlassCard as="div" blur={12} tint={theme === "dark" ? 0.8 : 0.9} optics={FREETV_DIALOG_OPTICS} className="hg-dialog-glass-frame hg-proxy-frame">
     <header>
       <h2 id="proxy-title">代理访问</h2>

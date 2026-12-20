@@ -23,11 +23,11 @@ import PlaybackLock from "./PlaybackLock";
 import { registerBackHandler } from "../back";
 import { registerRemotePlayback, type PlaybackHandler, type RemoteEpisode, type RemotePlayback } from "../remote/tvActions";
 import { useVerticalSwipe } from './useVerticalSwipe';
-import type { PreparedMedia } from "../plugins/client";
+import { downloadPercent, type PreparedMedia } from "../plugins/client";
 import { PlaybackDiagnosisView } from "../plugins/PlaybackDiagnosisView";
-import SaveOffline from "../plugins/SaveOffline";
+import SaveOffline, { useMediaDownload } from "../plugins/SaveOffline";
 import { PlayerProxyPanel, PlayerProxyQuickSelect } from "../plugins/PlayerProxyPanel";
-import { IMore, IHeart, IHeartF, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, ILink, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
+import { IMore, ICheck, IDownload, IHeart, IHeartF, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, ILink, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
 import { FREETV_MEDIA_OPTICS, useGlassPreferences } from "./liquidGlassSupport";
 
 export type PlayerPanel = "detail" | "episodes" | "comments" | "playback";
@@ -482,12 +482,46 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
       wake();
     };window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key);
   },[active,controlsLocked,panel,time,onNext,onPrevious,fs,preview,onNextEpisode,onPreviousEpisode]);
+  const downloadTrackSelection = useMemo(
+    () => !media || media.format === "progressive" || !(subtitles?.length || audioTracks?.length)
+      ? undefined
+      : { subtitle: subtitles?.[subtitle]?.id ?? null, audio: audioTrack?.id ?? null },
+    [media, subtitles, subtitle, audioTracks, audioTrack],
+  );
+  const downloadController = useMediaDownload(
+    media?.playback.downloadable ? media : null,
+    title,
+    downloadTrackSelection,
+    episodeLabel || undefined,
+  );
+  const downloadPct = downloadController.item ? downloadPercent(downloadController.item) : null;
+  const triggerDownload = () => {
+    if (!media?.playback.downloadable) return;
+    if (!downloadController.item) {
+      void downloadController.start().then(added => {
+        if (!added) return;
+        toast(added.state === "complete" ? "已离线保存" : "已开启边下边播下载");
+      });
+    } else {
+      setPanel("playback");
+    }
+  };
   const showDetails = () => { if (isTouch && fs) { setPanel('detail'); return; } setPanel(null); if (onOpenDetail) onOpenDetail(); else setPanel("detail"); };
   const panelContent=panel && <><header className="legacy-panel-heading"><h2 id={panelTitle}>{{detail:"作品详情",episodes:"选集",comments:"评论",playback:"画质与线路",proxy:"代理设置",more:"更多播放选项"}[panel]}</h2><button type="button" className="hg-panel-close" aria-label="关闭面板" onClick={()=>setPanel(null)}><IClose size={18}/></button></header><div className="legacy-panel-body">
     {panel === "more" ? <div className="hg-more-menu">
       <div className="hg-more-shortcuts">
         <Button size="sm" onClick={showDetails}><IList size={16}/>作品详情</Button>
         {onFavorite && <Button size="sm" onClick={onFavorite} aria-label={favorite?"取消本地收藏":"本地收藏"} aria-pressed={favorite}>{favorite ? <IHeartF size={16}/> : <IHeart size={16}/>}收藏</Button>}
+        {media?.playback.downloadable && (
+          <Button size="sm" disabled={downloadController.busy} onClick={triggerDownload}>
+            {downloadController.item?.state === "complete" ? <ICheck size={16}/> : <IDownload size={16}/>}
+            {downloadController.item?.state === "complete"
+              ? "已下载"
+              : downloadController.item && (downloadController.item.state === "running" || downloadController.item.state === "queued")
+                ? `下载中${downloadPct !== null ? ` ${downloadPct}%` : ""}`
+                : "下载视频"}
+          </Button>
+        )}
         {panels.playback && <Button size="sm" onClick={()=>setPanel("playback")}><ISettings size={16}/>画质与线路</Button>}
         <Button size="sm" onClick={()=>setPanel("proxy")}><ILink size={16}/>代理设置</Button>
         {panels.comments && <Button size="sm" onClick={()=>setPanel("comments")}><ICommentF size={16}/>评论</Button>}
@@ -514,8 +548,7 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
       {audioTrack && audioLoadingUrl === audioTrack.url && <span role="status">音轨加载中…</span>}
     </label>}
     {panel === "playback" && media?.playback.downloadable && <SaveOffline key={playKey}
-      media={media} title={title} trackSelection={media.format === "progressive" || !(subtitles?.length || audioTracks?.length)
-        ? undefined : { subtitle: subtitles?.[subtitle]?.id ?? null, audio: audioTrack?.id ?? null }}/>}
+      media={media} title={title} episodeLabel={episodeLabel || undefined} trackSelection={downloadTrackSelection} controller={downloadController}/>}
     {panel === "playback" && <div className="mt-4"><Button size="sm" onClick={() => setPanel("proxy")}><ILink size={16}/>代理设置</Button></div>}
   </div></>;
   /* —— 双指捏合缩放 & 平移（Pinch-to-Zoom & Pan） —— */
@@ -1090,7 +1123,15 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
                 onMouseDown={e=>{if(isDesktop&&e.button===0&&!(e.target as HTMLElement).closest("button,input,select,a")){e.preventDefault();const win=getCurrentWindow();void (e.detail===2?win.toggleMaximize():win.startDragging()).catch(()=>{});}}}>
                 {onBack&&<button type="button" aria-label="返回" onClick={onBack}><IBack size={22}/></button>}
                 <div className="hg-watch-title"><h1>{title}</h1><p>{episodeLabel ? `${/^第/.test(episodeLabel)?episodeLabel:`第 ${episodeLabel} 集`}${episodeCount?` / 共 ${episodeCount} 集`:""}` : author}{qualityLabel ? ` · ${qualityLabel}` : ""}</p></div>
-                  {!isDesktop&&!isTv&&<><button type="button" aria-label={muted?"取消静音":"静音"} onClick={()=>setMuted(v=>!v)}>{muted?<IVolMute size={23}/>:<IVol size={23}/>}</button><button type="button" aria-label="更多" onClick={()=>setPanel("more")}><IMore size={24}/></button></>}
+                  {!isDesktop&&!isTv&&<>
+                    {media?.playback.downloadable && (
+                      <button type="button" disabled={downloadController.busy} aria-label={downloadController.item?.state === "complete" ? "已离线保存" : "下载视频"} onClick={triggerDownload}>
+                        {downloadController.item?.state === "complete" ? <ICheck size={21}/> : <IDownload size={21}/>}
+                      </button>
+                    )}
+                    <button type="button" aria-label={muted?"取消静音":"静音"} onClick={()=>setMuted(v=>!v)}>{muted?<IVolMute size={23}/>:<IVol size={23}/>}</button>
+                    <button type="button" aria-label="更多" onClick={()=>setPanel("more")}><IMore size={24}/></button>
+                  </>}
                 {isDesktop&&store.watching&&<PlaybackWindowActions/>}
               </header>}
             </section>
@@ -1115,6 +1156,12 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
           onMute={() => setMuted((m) => !m)}
           onVolume={(v) => setVolume(v)}
           favorite={favorite} onFavorite={onFavorite}
+          download={media?.playback.downloadable ? {
+            state: downloadController.item?.state,
+            percent: downloadPct,
+            busy: downloadController.busy,
+            onClick: triggerDownload,
+          } : undefined}
           onLock={lockControls}
           onFullscreen={isDesktop ? toggleFull : enterFs}
           mobile={isTouch} onMore={()=>setPanel("more")}

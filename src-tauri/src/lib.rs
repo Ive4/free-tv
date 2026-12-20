@@ -123,6 +123,7 @@ pub fn run() {
             plugins::hpp_manage,
             plugins::pick_plugin_files,
             plugins::media_open_file,
+            plugins::export_downloaded_video,
             logging::export_playback_diagnostics,
             background_playback::background_playback_start,
             background_playback::background_playback_finish,

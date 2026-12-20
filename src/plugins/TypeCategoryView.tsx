@@ -111,7 +111,7 @@ export default function TypeCategoryView({ open, manage, openContent }: {
   const setSelectedPluginId = useCallback((selectedPluginId: string) => {
     setTypeCategorySelection(prev => ({ ...prev, selectedPluginId }));
   }, [setTypeCategorySelection]);
-  const { plugins, discoverySources, prefs, reload } = useHost();
+  const { plugins, discoverySources, pluginList, prefs, reload } = useHost();
   const handledLaunchNonce = useRef<string | null>(null);
   const [ensuringPlugin, setEnsuringPlugin] = useState<string | null>(null);
 
@@ -204,11 +204,11 @@ export default function TypeCategoryView({ open, manage, openContent }: {
   const activeBucket = index.byType[activeType];
 
   useEffect(() => {
-    if (!index.hydrated || (categoryLaunch && handledLaunchNonce.current !== categoryLaunch.nonce)) return;
+    if (pluginList.kind !== "ready" || !index.hydrated || index.scanning || (categoryLaunch && handledLaunchNonce.current !== categoryLaunch.nonce)) return;
     if (selectedSubTag && !activeBucket.subTags.includes(selectedSubTag)) {
       setSelectedSubTag("");
     }
-  }, [index.hydrated, activeBucket.subTags, selectedSubTag, categoryLaunch, setSelectedSubTag]);
+  }, [pluginList.kind, index.hydrated, index.scanning, activeBucket.subTags, selectedSubTag, categoryLaunch, setSelectedSubTag]);
 
   useEffect(() => {
     if (!categoryLaunch || handledLaunchNonce.current === categoryLaunch.nonce) return;
@@ -262,11 +262,11 @@ export default function TypeCategoryView({ open, manage, openContent }: {
   ]);
 
   useEffect(() => {
-    if (!index.hydrated) return;
+    if (pluginList.kind !== "ready" || !index.hydrated || index.scanning) return;
     if (selectedPluginId && !activeBucket.plugins.some(p => p.meta.id === selectedPluginId)) {
       setSelectedPluginId("");
     }
-  }, [index.hydrated, activeBucket.plugins, selectedPluginId, setSelectedPluginId]);
+  }, [pluginList.kind, index.hydrated, index.scanning, activeBucket.plugins, selectedPluginId, setSelectedPluginId]);
 
   const targets = useMemo(
     () => (searchText.trim() || inspectMatch ? [] : selectTargetsForType(activeBucket, selectedPluginId, selectedSubTag)),

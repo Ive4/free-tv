@@ -29,6 +29,7 @@ pub mod web_login;
 pub mod wire;
 
 pub use diagnostics::PlaybackDiagnosis;
+pub use downloads::ExportSpec;
 pub use error::{PluginError, Result};
 pub use manager::{DetectedSiteChange, PluginInfo, PluginManager, SiteOverride};
 pub use repair::{ImageDiagnosticsSummary, ImageRepairRule};

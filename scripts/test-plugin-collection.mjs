@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { importTab, openPluginCenter } from "./frontend-navigation.mjs";
 
-export async function testPluginCollection({ page, dispatch, base, distributionFiles, report }) {
+export async function testPluginCollection({ page, dispatch, base, distributionFiles, delayedDownloads, report }) {
   const root = "/distribution/collection";
   const missing = `${base}${root}/missing.json`;
   const put = (path, value) => distributionFiles.set(`${root}/${path}`, JSON.stringify(value));
@@ -104,4 +104,102 @@ export default () => ({media:{getDetail(){},resolvePlayback(){}}});`);
   assert.equal(await otherItem.isChecked(), false);
   assert.equal(await uniqueItem.isChecked(), false);
   report.passed.push("Collection groups and isolated source failure, mixed batch, exclusive candidate selection, single subscription, and added or upgraded defaults on refresh");
+
+  // Progressive async loading: operate (add fast item) before slow source completes.
+  const progRoot = `${root}/progressive`;
+  const progFastPath = `${progRoot}/fast/manifest.json`;
+  const progSlowPath = `${progRoot}/slow/manifest.json`;
+  const makeScript = (id, name) => `export const meta = ${JSON.stringify({ id, name, version: "1.0.0", protocol: 1 })};
+export default () => ({media:{getDetail(){},resolvePlayback(){}}});`;
+  distributionFiles.set(`${progRoot}/fast/prog.fast.js`, makeScript("fixture.prog.fast", "快速流式插件"));
+  distributionFiles.set(`${progRoot}/slow/prog.slow.js`, makeScript("fixture.prog.slow", "慢速流式插件"));
+  distributionFiles.set(progFastPath, JSON.stringify({
+    name: "快速来源",
+    plugins: [{ id: "fixture.prog.fast", name: "快速流式插件", version: "1.0.0", url: "prog.fast.js" }],
+  }));
+  distributionFiles.set(progSlowPath, JSON.stringify({
+    name: "慢速来源",
+    plugins: [{ id: "fixture.prog.slow", name: "慢速流式插件", version: "1.0.0", url: "prog.slow.js" }],
+  }));
+  distributionFiles.set(`${progRoot}/collection.json`, JSON.stringify({
+    format: "freetv-collection",
+    version: 1,
+    name: "渐进聚合",
+    sources: [
+      { type: "hpp", url: "fast/manifest.json" },
+      { type: "hpp", url: "slow/manifest.json" },
+    ],
+  }));
+
+  await close.click();
+  let releaseSlow;
+  delayedDownloads.set(progSlowPath, new Promise(resolve => { releaseSlow = resolve; }));
+  try {
+    await address.fill(`${base}${progRoot}/collection.json`);
+    await read.click();
+    await preview.getByText("正在逐步读取（1 / 2）").waitFor({ timeout: 5000 });
+    const fastAdd = preview.getByRole("button", { name: "添加 快速流式插件", exact: true });
+    await fastAdd.waitFor();
+    await preview.getByRole("button", { name: "停止读取", exact: true }).waitFor();
+
+    // Add fast item while slow source is still blocked.
+    await fastAdd.click();
+    await preview.getByText("已添加", { exact: true }).waitFor({ timeout: 5000 });
+    const duringLoad = (await dispatch({ action: "list", params: {} })).value;
+    assert.ok(duringLoad.some(plugin => plugin.meta.id === "fixture.prog.fast"));
+    assert.ok(!duringLoad.some(plugin => plugin.meta.id === "fixture.prog.slow"));
+    assert.equal(await preview.isVisible(), true);
+  } finally {
+    delayedDownloads.delete(progSlowPath);
+    releaseSlow();
+  }
+  await preview.getByText("正在逐步读取").waitFor({ state: "hidden", timeout: 5000 });
+  const slowAdd = preview.getByRole("button", { name: "添加 慢速流式插件", exact: true });
+  await slowAdd.waitFor();
+  await slowAdd.click();
+  await preview.getByRole("group", { name: "慢速来源", exact: true }).getByText("已添加", { exact: true }).waitFor({ timeout: 5000 });
+  const afterLoad = (await dispatch({ action: "list", params: {} })).value;
+  assert.ok(afterLoad.some(plugin => plugin.meta.id === "fixture.prog.slow"));
+
+  // Stop reading keeps already-loaded items interactive.
+  const stopRoot = `${root}/stop-test`;
+  const stopFastPath = `${stopRoot}/fast/manifest.json`;
+  const stopSlowPath = `${stopRoot}/slow/manifest.json`;
+  distributionFiles.set(`${stopRoot}/fast/stop.fast.js`, makeScript("fixture.stop.fast", "停止测试插件"));
+  distributionFiles.set(stopFastPath, JSON.stringify({
+    name: "可保留来源",
+    plugins: [{ id: "fixture.stop.fast", name: "停止测试插件", version: "1.0.0", url: "stop.fast.js" }],
+  }));
+  distributionFiles.set(stopSlowPath, JSON.stringify({
+    name: "被中止来源",
+    plugins: [{ id: "fixture.stop.slow", name: "不会加载插件", version: "1.0.0", url: "stop.slow.js" }],
+  }));
+  distributionFiles.set(`${stopRoot}/collection.json`, JSON.stringify({
+    format: "freetv-collection",
+    version: 1,
+    name: "中止测试聚合",
+    sources: [
+      { type: "hpp", url: "fast/manifest.json" },
+      { type: "hpp", url: "slow/manifest.json" },
+    ],
+  }));
+  let releaseStopSlow;
+  delayedDownloads.set(stopSlowPath, new Promise(resolve => { releaseStopSlow = resolve; }));
+  try {
+    await close.click();
+    await address.fill(`${base}${stopRoot}/collection.json`);
+    await read.click();
+    await preview.getByText("正在逐步读取（1 / 2）").waitFor({ timeout: 5000 });
+    await preview.getByRole("button", { name: "停止读取", exact: true }).click();
+    await preview.getByText("正在逐步读取").waitFor({ state: "hidden", timeout: 5000 });
+    await preview.getByRole("button", { name: "添加 停止测试插件", exact: true }).click();
+    await preview.getByRole("group", { name: "可保留来源", exact: true }).getByText("已添加", { exact: true }).waitFor({ timeout: 5000 });
+  } finally {
+    delayedDownloads.delete(stopSlowPath);
+    releaseStopSlow();
+  }
+  const afterStop = (await dispatch({ action: "list", params: {} })).value;
+  assert.ok(afterStop.some(plugin => plugin.meta.id === "fixture.stop.fast"));
+  assert.ok(!afterStop.some(plugin => plugin.meta.id === "fixture.stop.slow"));
+  report.passed.push("Progressive collection preview streams sources, allows adding before load finishes, keeps preview open, and stops remaining reads while preserving loaded items");
 }

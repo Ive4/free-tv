@@ -1,6 +1,8 @@
 import { selectCategorySource } from "./frontend-navigation.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import http from "node:http";
+import net from "node:net";
 import { join } from "node:path";
 
 const sourcePage = strip => strip.evaluate(nav => {
@@ -103,6 +105,7 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   });
   assert(categorySearchLayout, "Current-plugin search sits between source picker and category directory");
   const categorySearchInput = page.getByRole("searchbox", { name: "搜索当前插件", exact: true });
+  assert.equal(await page.locator(".category-plugin-search button[type='submit']").count(), 0);
   await categorySearchInput.fill("catfilter");
   await categorySearchInput.press("Enter");
   await page.getByRole("button", { name: /分页影院甲 · 搜索catfilter · 0/ }).waitFor();
@@ -220,6 +223,85 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await page.getByRole("navigation", {name:"分类目录"}).getByRole("button", {name:"修订后的分类",exact:true}).waitFor();
   assert((await call(ids[0])).filter(c => c.method === "catalog.getCategories").length > metadataCalls, "Same-version replacement invalidates category metadata");
 
+  const proxyState = await dispatch({ action: "proxy.get", params: {} });
+  assert(proxyState.ok, JSON.stringify(proxyState));
+  await page.locator(".category-plugin-search").getByRole("button", { name: "代理设置", exact: true }).click();
+  const proxyDialog = page.getByRole("dialog", { name: "代理设置", exact: true });
+  await proxyDialog.waitFor();
+  const pluginProxySelect = proxyDialog.getByRole("combobox", { name: "当前片源代理", exact: true });
+  assert.equal(await pluginProxySelect.inputValue(), "default");
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/__hpp_test_ipc")
+      && response.request().postDataJSON()?.action === "proxy.plugin.set" && response.status() === 200),
+    pluginProxySelect.selectOption("direct"),
+  ]);
+  assert.equal((await dispatch({ action: "list", params: {} })).value.find(p => p.meta.id === ids[0]).proxyMode, "direct");
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/__hpp_test_ipc")
+      && response.request().postDataJSON()?.action === "proxy.plugin.set" && response.status() === 200),
+    pluginProxySelect.selectOption("default"),
+  ]);
+  assert.equal((await dispatch({ action: "list", params: {} })).value.find(p => p.meta.id === ids[0]).proxyMode, "default");
+
+  if (proxyState.value.builtinAvailable) {
+    const probeOrigin = http.createServer((_req, res) => { res.writeHead(204); res.end(); });
+    await new Promise(resolve => probeOrigin.listen(0, "127.0.0.1", resolve));
+    const originPort = probeOrigin.address().port;
+    const closedListener = net.createServer();
+    await new Promise(resolve => closedListener.listen(0, "127.0.0.1", resolve));
+    const closedPort = closedListener.address().port;
+    await new Promise(resolve => closedListener.close(resolve));
+    const connectProxy = http.createServer();
+    connectProxy.on("connect", (req, clientSocket, head) => {
+      const targetUrl = new URL(`http://${req.url}`);
+      const upstream = net.connect(Number(targetUrl.port), targetUrl.hostname, () => {
+        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length) upstream.write(head);
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      });
+      const closeBoth = () => { upstream.destroy(); clientSocket.destroy(); };
+      upstream.on("error", closeBoth);
+      clientSocket.on("error", closeBoth);
+    });
+    await new Promise(resolve => connectProxy.listen(0, "127.0.0.1", resolve));
+    try {
+      const proxyPort = connectProxy.address().port;
+      const yaml = [
+        "mode: rule",
+        "proxies:",
+        `  - { name: Good, type: http, server: 127.0.0.1, port: ${proxyPort} }`,
+        `  - { name: Broken, type: http, server: 127.0.0.1, port: ${closedPort} }`,
+        "proxy-groups:",
+        `  - { name: Proxy, type: fallback, url: http://127.0.0.1:${originPort}/, proxies: [Good, Broken] }`,
+        "rules: [ 'MATCH,Proxy' ]",
+      ].join("\n");
+      const prepared = await dispatch({ action: "proxy.prepare", params: { input: { kind: "yaml", name: "CategoryProxyTest", yaml } } });
+      assert(prepared.ok, JSON.stringify(prepared));
+      const saved = await dispatch({ action: "proxy.set", params: { source: "builtin", policy: "proxy", draftId: prepared.value.draftId } });
+      assert(saved.ok, JSON.stringify(saved));
+      await page.evaluate(() => window.dispatchEvent(new Event("hpp.proxy.changed")));
+      await proxyDialog.getByLabel("Proxy 节点", { exact: true }).waitFor();
+      await proxyDialog.getByRole("button", { name: "测试节点", exact: true }).click();
+      const goodItem = proxyDialog.locator(".hg-proxy-node-item").filter({ hasText: "Good" });
+      const brokenItem = proxyDialog.locator(".hg-proxy-node-item").filter({ hasText: "Broken" });
+      await goodItem.filter({ hasText: /\d+\s*ms/ }).waitFor({ timeout: 10000 });
+      await brokenItem.and(proxyDialog.locator('[data-state="fail"]')).waitFor({ timeout: 10000 });
+      await Promise.all([
+        page.waitForResponse(response => response.url().endsWith("/__hpp_test_ipc")
+          && response.request().postDataJSON()?.action === "proxy.set" && response.status() === 200),
+        goodItem.click(),
+      ]);
+      assert.equal(await proxyDialog.getByLabel("Proxy 节点", { exact: true }).inputValue(), "Good");
+    } finally {
+      await new Promise(resolve => connectProxy.close(resolve));
+      await new Promise(resolve => probeOrigin.close(resolve));
+      await dispatch({ action: "proxy.set", params: { source: "system", policy: "auto", removeProfile: true } });
+    }
+  }
+  await proxyDialog.getByRole("button", { name: "关闭代理设置", exact: true }).click();
+  await proxyDialog.waitFor({ state: "detached" });
+
   const manyId = "fixture.many-categories", manyName = "多分类滚动测试源";
   const manyCode = `export const meta = { id: ${JSON.stringify(manyId)}, name: ${JSON.stringify(manyName)}, version: "1.0.0", protocol: 1 };
     const categories = Array.from({ length: 40 }, (_, i) => ({ id: "cat-" + String(i + 1).padStart(2, "0"), label: "分类 " + String(i + 1).padStart(2, "0") }));
@@ -242,6 +324,7 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
     await selectCategorySource(page, manyName);
     await page.getByRole("button", { name: "分类 01 · 影片 0", exact: true }).waitFor();
     assert.equal(await page.getByRole("searchbox", { name: "搜索当前插件", exact: true }).count(), 0);
+    assert.equal(await page.locator(".category-plugin-search").getByRole("button", { name: "代理设置", exact: true }).count(), 1);
 
     const categoryNav = page.getByRole("navigation", { name: "分类目录" });
     const resultsScroll = page.locator(".category-results-scroll");

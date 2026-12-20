@@ -583,17 +583,19 @@ impl Network {
         }
         let addrs = tokio::select! {
             _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-            value = proxy::resolve(route, target, strict) => value.map_err(|e| PluginError::new("NETWORK", e))?,
+            value = proxy::resolve(route, target, strict, connect_timeout) => value.map_err(|e| PluginError::new("NETWORK", e))?,
         };
-        let builder = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .referer(false)
             .connect_timeout(connect_timeout)
             .pool_idle_timeout(Duration::from_secs(45))
             .pool_max_idle_per_host(6)
-            .user_agent("HGhub/HPP-dev")
-            .resolve_to_addrs(target.host_str().unwrap(), &addrs);
-        let (builder, receipt) = proxy::configure_target(builder, route, target, &addrs).await
+            .user_agent("HGhub/HPP-dev");
+        if !addrs.is_empty() {
+            builder = builder.resolve_to_addrs(target.host_str().unwrap(), &addrs);
+        }
+        let (builder, receipt) = proxy::configure_target(builder, route, target, &addrs, strict).await
             .map_err(|e| PluginError::new("NETWORK", e))?;
         let client = builder.build()
             .map_err(|_| PluginError::new("NETWORK", "无法创建 HTTP 客户端"))?;
