@@ -5,7 +5,7 @@ use crate::{
     PluginError, PluginManager, Result,
 };
 use axum::{
-    body::{to_bytes, Body, Bytes},
+    body::{Body, Bytes},
     http::{header, HeaderMap, Method, Response, StatusCode},
 };
 use futures_util::StreamExt;
@@ -14,8 +14,10 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
     fs,
+    future::Future,
     io::{self, Read, Seek, SeekFrom},
     path::PathBuf,
+    pin::Pin,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -31,10 +33,23 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) const FIRST_CHUNK: u64 = 256 * 1024;
 pub(super) const RANGE_CHUNK: u64 = 1024 * 1024;
+pub(super) const LARGE_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
+pub(super) const LARGE_FILE_THRESHOLD: u64 = 64 * 1024 * 1024;
 pub(super) const ON_DEMAND_CHUNK: u64 = 512 * 1024;
 pub(super) const READ_BLOCK: usize = 256 * 1024;
+pub(super) const STREAM_WRITE_SLICE: usize = 128 * 1024;
 const SPEED_WINDOW: Duration = Duration::from_secs(2);
 const SEQUENTIAL_WAIT_AHEAD: u64 = 2 * 1024 * 1024;
+const BATCH_SYNC_BYTES: u64 = 4 * 1024 * 1024;
+const BATCH_SYNC_INTERVAL: Duration = Duration::from_secs(2);
+const SEEK_JUMP_THRESHOLD: u64 = 2 * 1024 * 1024;
+const PREEMPT_DISTANCE: u64 = 4 * 1024 * 1024;
+const RESCUE_STALL_TIMEOUT: Duration = Duration::from_secs(4);
+const RESCUE_SLOW_MIN_AGE: Duration = Duration::from_secs(3);
+const RESCUE_SLOW_MIN_AVG: u64 = 512 * 1024;
+const RESCUE_SLOW_MAX_SPEED: u64 = 256 * 1024;
+const RESCUE_MIN_REMAINING: u64 = 128 * 1024;
+const SEGMENT_MAX_RETRIES: usize = 2;
 
 #[derive(Default)]
 pub(super) struct SpeedTracker {
@@ -110,16 +125,33 @@ impl Drop for ViewerGuard {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct InFlightRange {
     id: u64,
     start: u64,
     end: u64,
+    written_end: u64,
+    started_at: Instant,
+    last_progress_at: Instant,
+    bytes_received: u64,
+    rescued: bool,
+    cancel: CancellationToken,
 }
 
 pub(super) struct InFlightGuard {
     handle: Arc<ProgressiveHandle>,
     id: u64,
+}
+
+impl InFlightGuard {
+    pub(super) fn record_progress(&self, written_end: u64, added: u64) {
+        let mut state = self.handle.state.lock().unwrap();
+        if let Some(item) = state.in_flight.iter_mut().find(|item| item.id == self.id) {
+            item.written_end = item.written_end.max(written_end);
+            item.bytes_received = item.bytes_received.saturating_add(added);
+            item.last_progress_at = Instant::now();
+        }
+    }
 }
 
 impl Drop for InFlightGuard {
@@ -158,6 +190,9 @@ pub(super) struct ProgressiveState {
     pub(super) error: Option<String>,
     pub(super) generation: u64,
     next_flight_id: u64,
+    last_sync_at: Instant,
+    unsynced_bytes: u64,
+    has_synced_chunk: bool,
 }
 
 pub(crate) struct ProgressiveHandle {
@@ -169,6 +204,7 @@ pub(crate) struct ProgressiveHandle {
     pub(crate) active_viewers: Arc<AtomicUsize>,
     pub(super) notify: Arc<Notify>,
     write_lock: tokio::sync::Mutex<()>,
+    writer: tokio::sync::Mutex<Option<tokio::fs::File>>,
     pub(super) speed: Mutex<SpeedTracker>,
 }
 
@@ -189,6 +225,7 @@ impl ProgressiveHandle {
         } else {
             job.item.total_bytes
         };
+        let has_synced_chunk = !ranges.is_empty();
         Self {
             job_id: job.item.id.clone(),
             path,
@@ -208,11 +245,15 @@ impl ProgressiveHandle {
                 error: job.item.error.clone(),
                 generation: 0,
                 next_flight_id: 1,
+                last_sync_at: Instant::now(),
+                unsynced_bytes: 0,
+                has_synced_chunk,
             }),
             media: Mutex::new(None),
             active_viewers: Arc::new(AtomicUsize::new(0)),
             notify: Arc::new(Notify::new()),
             write_lock: tokio::sync::Mutex::new(()),
+            writer: tokio::sync::Mutex::new(None),
             speed: Mutex::new(SpeedTracker::default()),
         }
     }
@@ -239,8 +280,17 @@ impl ProgressiveHandle {
     }
 
     pub(super) fn mark_stopped(&self, completed: bool, error: Option<String>) {
+        if let Ok(mut writer) = self.writer.try_lock() {
+            if let Some(file) = writer.take() {
+                if let Ok(std_file) = file.try_into_std() {
+                    let _ = std_file.sync_data();
+                }
+            }
+        }
         let mut state = self.state.lock().unwrap();
         state.stopped = true;
+        state.unsynced_bytes = 0;
+        state.last_sync_at = Instant::now();
         if completed {
             state.completed = true;
             state.error = None;
@@ -252,37 +302,187 @@ impl ProgressiveHandle {
         self.notify.notify_waiters();
     }
 
-    pub(super) fn register_in_flight(self: &Arc<Self>, start: u64, end: u64) -> InFlightGuard {
+    pub(super) fn register_in_flight(
+        self: &Arc<Self>,
+        start: u64,
+        end: u64,
+        parent_cancel: &CancellationToken,
+    ) -> (InFlightGuard, CancellationToken) {
         let mut state = self.state.lock().unwrap();
         let id = state.next_flight_id;
         state.next_flight_id += 1;
-        state.in_flight.push(InFlightRange { id, start, end });
-        InFlightGuard {
-            handle: self.clone(),
+        let now = Instant::now();
+        let cancel = parent_cancel.child_token();
+        state.in_flight.push(InFlightRange {
             id,
-        }
+            start,
+            end,
+            written_end: start,
+            started_at: now,
+            last_progress_at: now,
+            bytes_received: 0,
+            rescued: false,
+            cancel: cancel.clone(),
+        });
+        (
+            InFlightGuard {
+                handle: self.clone(),
+                id,
+            },
+            cancel,
+        )
     }
 
-    pub(super) fn next_download_range(&self) -> Option<(u64, u64)> {
-        let state = self.state.lock().unwrap();
+    pub(super) fn claim_next_download_range(
+        self: &Arc<Self>,
+        chunk_size: u64,
+        parent_cancel: &CancellationToken,
+    ) -> Option<(u64, u64, InFlightGuard, CancellationToken)> {
+        let mut state = self.state.lock().unwrap();
         if state.completed {
             return None;
         }
-        let Some(total) = state.total else {
-            let covered = state.in_flight.iter().any(|f| f.start == 0);
-            return (!covered).then_some((0, FIRST_CHUNK));
+        let (start, end) = match state.total {
+            None => {
+                let covered = state.in_flight.iter().any(|f| f.start == 0);
+                if covered {
+                    return None;
+                }
+                (0, FIRST_CHUNK)
+            }
+            Some(total) => {
+                if state.ranges.is_complete(total) {
+                    return None;
+                }
+                let mut occupied = state.ranges.clone();
+                for f in &state.in_flight {
+                    occupied.add(f.start, f.end);
+                }
+                let (start, gap_end) = occupied.next_gap(state.read_cursor, total)?;
+                let end = gap_end.min(start.saturating_add(chunk_size));
+                if start >= end {
+                    return None;
+                }
+                (start, end)
+            }
         };
-        if state.ranges.is_complete(total) {
+        let id = state.next_flight_id;
+        state.next_flight_id += 1;
+        let now = Instant::now();
+        let cancel = parent_cancel.child_token();
+        state.in_flight.push(InFlightRange {
+            id,
+            start,
+            end,
+            written_end: start,
+            started_at: now,
+            last_progress_at: now,
+            bytes_received: 0,
+            rescued: false,
+            cancel: cancel.clone(),
+        });
+        Some((
+            start,
+            end,
+            InFlightGuard {
+                handle: self.clone(),
+                id,
+            },
+            cancel,
+        ))
+    }
+
+    pub(super) fn find_rescue_range(
+        self: &Arc<Self>,
+        parent_cancel: &CancellationToken,
+    ) -> Option<(u64, CancellationToken, u64, u64, InFlightGuard, CancellationToken)> {
+        let avg_speed = self.speed_bytes_per_sec();
+        let mut state = self.state.lock().unwrap();
+        if state.completed {
             return None;
         }
-        let mut occupied = state.ranges.clone();
-        for f in &state.in_flight {
-            occupied.add(f.start, f.end);
+        let now = Instant::now();
+        let read_cursor = state.read_cursor;
+        let candidate_idx = state
+            .in_flight
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| {
+                if f.rescued || f.cancel.is_cancelled() {
+                    return false;
+                }
+                let resume_start = f.written_end.max(f.start);
+                let remaining = f.end.saturating_sub(resume_start);
+                if remaining == 0 || state.ranges.is_range_covered(resume_start, f.end) {
+                    return false;
+                }
+                let stalled = now.saturating_duration_since(f.last_progress_at) >= RESCUE_STALL_TIMEOUT;
+                let age = now.saturating_duration_since(f.started_at);
+                let slow = age >= RESCUE_SLOW_MIN_AGE
+                    && avg_speed >= RESCUE_SLOW_MIN_AVG
+                    && remaining >= RESCUE_MIN_REMAINING
+                    && {
+                        let speed = (f.bytes_received as f64 / age.as_secs_f64()) as u64;
+                        speed < RESCUE_SLOW_MAX_SPEED && speed.saturating_mul(4) < avg_speed
+                    };
+                stalled || slow
+            })
+            .min_by_key(|(_, f)| {
+                let covers = f.start <= read_cursor && read_cursor < f.end;
+                let tier = if covers { 0u8 } else { 1u8 };
+                let dist = if covers { 0 } else { f.start.abs_diff(read_cursor) };
+                (tier, dist, f.started_at)
+            })
+            .map(|(idx, _)| idx)?;
+
+        let victim = &mut state.in_flight[candidate_idx];
+        victim.rescued = true;
+        let victim_id = victim.id;
+        let victim_cancel = victim.cancel.clone();
+        let resume_start = victim.written_end.max(victim.start);
+        let end_exclusive = victim.end;
+
+        let id = state.next_flight_id;
+        state.next_flight_id += 1;
+        let rescue_cancel = parent_cancel.child_token();
+        state.in_flight.push(InFlightRange {
+            id,
+            start: resume_start,
+            end: end_exclusive,
+            written_end: resume_start,
+            started_at: now,
+            last_progress_at: now,
+            bytes_received: 0,
+            rescued: true,
+            cancel: rescue_cancel.clone(),
+        });
+        Some((
+            victim_id,
+            victim_cancel,
+            resume_start,
+            end_exclusive,
+            InFlightGuard {
+                handle: self.clone(),
+                id,
+            },
+            rescue_cancel,
+        ))
+    }
+
+    pub(super) fn overtake_victim(&self, victim_id: u64, rescue_written_end: u64, finished: bool) {
+        let cancel = {
+            let state = self.state.lock().unwrap();
+            state.in_flight.iter().find(|f| f.id == victim_id).and_then(|victim| {
+                if finished || rescue_written_end > victim.written_end.max(victim.start) {
+                    Some(victim.cancel.clone())
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(cancel) = cancel {
+            cancel.cancel();
         }
-        let (start, gap_end) = occupied.next_gap(state.read_cursor, total)?;
-        let max_len = if start == 0 { FIRST_CHUNK } else { RANGE_CHUNK };
-        let end = gap_end.min(start.saturating_add(max_len));
-        (start < end).then_some((start, end))
     }
 
     pub(super) fn generation(&self) -> u64 {
@@ -291,6 +491,11 @@ impl ProgressiveHandle {
 
     pub(super) async fn reset_file(&self) -> Result<u64> {
         let _guard = self.write_lock.lock().await;
+        let mut writer = self.writer.lock().await;
+        if let Some(mut file) = writer.take() {
+            let _ = file.flush().await;
+            let _ = file.sync_data().await;
+        }
         if let Some(parent) = self.path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
@@ -303,6 +508,7 @@ impl ProgressiveHandle {
         file.set_len(0).await?;
         file.sync_data().await?;
         drop(file);
+        drop(writer);
         let generation = {
             let mut state = self.state.lock().unwrap();
             state.total = None;
@@ -311,6 +517,9 @@ impl ProgressiveHandle {
             state.sequential_only = false;
             state.ranges.clear();
             state.completed = false;
+            state.last_sync_at = Instant::now();
+            state.unsynced_bytes = 0;
+            state.has_synced_chunk = false;
             state.generation = state.generation.wrapping_add(1);
             state.generation
         };
@@ -346,21 +555,28 @@ impl ProgressiveHandle {
                 }
             }
         }
-        if let Some(parent) = self.path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
+        let mut writer = self.writer.lock().await;
+        if writer.is_none() {
+            if let Some(parent) = self.path.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            let file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&self.path)
+                .await?;
+            *writer = Some(file);
         }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&self.path)
-            .await?;
-        file.seek(SeekFrom::Start(offset)).await?;
-        file.write_all(data).await?;
+        let file = writer.as_mut().unwrap();
+        if !data.is_empty() {
+            file.seek(SeekFrom::Start(offset)).await?;
+            file.write_all(data).await?;
+        }
         if sync {
             file.sync_data().await?;
         }
-        drop(file);
+        drop(writer);
         let end = offset.saturating_add(data.len() as u64);
         let outcome = {
             let mut state = self.state.lock().unwrap();
@@ -389,6 +605,15 @@ impl ProgressiveHandle {
             if added > 0 {
                 self.speed.lock().unwrap().record(added);
             }
+            if sync {
+                state.unsynced_bytes = 0;
+                state.last_sync_at = Instant::now();
+                if !state.ranges.is_empty() {
+                    state.has_synced_chunk = true;
+                }
+            } else if added > 0 {
+                state.unsynced_bytes = state.unsynced_bytes.saturating_add(added);
+            }
             let completed = state.total.is_some_and(|t| state.ranges.is_complete(t));
             if completed {
                 state.completed = true;
@@ -404,6 +629,49 @@ impl ProgressiveHandle {
         };
         self.notify.notify_waiters();
         Ok(outcome)
+    }
+
+    pub(super) async fn sync_checkpoint(&self, host: &PluginManager, force: bool) -> Result<()> {
+        let _guard = self.write_lock.lock().await;
+        let (should_sync, should_persist) = {
+            let state = self.state.lock().unwrap();
+            let first_chunk = !state.has_synced_chunk && !state.ranges.is_empty();
+            let batch_due = state.unsynced_bytes >= BATCH_SYNC_BYTES
+                || (state.unsynced_bytes > 0
+                    && state.last_sync_at.elapsed() >= BATCH_SYNC_INTERVAL);
+            let complete_dirty = state.completed && state.unsynced_bytes > 0;
+            let need = force || first_chunk || complete_dirty || batch_due;
+            let persist = need && (!state.ranges.is_empty() || state.completed);
+            (need, persist)
+        };
+        if !should_sync {
+            return Ok(());
+        }
+        let mut writer = self.writer.lock().await;
+        if let Some(file) = writer.as_mut() {
+            file.sync_data().await?;
+        }
+        drop(writer);
+        let outcome = {
+            let mut state = self.state.lock().unwrap();
+            state.unsynced_bytes = 0;
+            state.last_sync_at = Instant::now();
+            if !state.ranges.is_empty() {
+                state.has_synced_chunk = true;
+            }
+            WriteOutcome::Written {
+                bytes: state.ranges.total_bytes(),
+                total: state.total,
+                etag: state.etag.clone(),
+                checkpoint_uri: state.checkpoint_uri.clone(),
+                ranges: state.ranges.clone(),
+                completed: state.completed,
+            }
+        };
+        if should_persist {
+            self.persist_checkpoint(host, &outcome).await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn persist_checkpoint(
@@ -472,6 +740,71 @@ impl ProgressiveHandle {
         Ok(media)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn stream_partial_body(
+        self: &Arc<Self>,
+        host: &PluginManager,
+        gen: u64,
+        offset: u64,
+        expected_len: u64,
+        total: u64,
+        etag: Option<String>,
+        checkpoint_uri: Option<String>,
+        content_type: Option<String>,
+        body: Body,
+        flight: &InFlightGuard,
+        cancel: &CancellationToken,
+        victim_id: Option<u64>,
+    ) -> Result<bool> {
+        let mut stream = body.into_data_stream();
+        let mut cursor = offset;
+        let mut written = 0u64;
+        while let Some(chunk) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+            item = stream.next() => item.transpose().map_err(|_| PluginError::new("NETWORK", "下载字节范围读取失败"))?,
+        } {
+            if written.saturating_add(chunk.len() as u64) > expected_len {
+                return Err(PluginError::new("NETWORK", "下载长度与字节范围不一致"));
+            }
+            for slice in chunk.chunks(STREAM_WRITE_SLICE) {
+                if cancel.is_cancelled() {
+                    return Err(PluginError::cancelled());
+                }
+                let outcome = self
+                    .write_range(
+                        gen,
+                        cursor,
+                        slice,
+                        Some(total),
+                        etag.clone(),
+                        checkpoint_uri.clone(),
+                        content_type.clone(),
+                        Some(true),
+                        false,
+                    )
+                    .await?;
+                if matches!(outcome, WriteOutcome::EntityMismatch) {
+                    return Ok(false);
+                }
+                cursor = cursor.saturating_add(slice.len() as u64);
+                written = written.saturating_add(slice.len() as u64);
+                flight.record_progress(cursor, slice.len() as u64);
+                if let Some(vid) = victim_id {
+                    self.overtake_victim(vid, cursor, false);
+                }
+            }
+        }
+        if written != expected_len {
+            return Err(PluginError::new("NETWORK", "下载长度与字节范围不一致"));
+        }
+        if let Some(vid) = victim_id {
+            self.overtake_victim(vid, cursor, true);
+        }
+        self.sync_checkpoint(host, false).await?;
+        Ok(true)
+    }
+
     async fn fetch_and_store_range(
         self: &Arc<Self>,
         host: &Arc<PluginManager>,
@@ -479,10 +812,11 @@ impl ProgressiveHandle {
         end_inclusive: u64,
         cancel: CancellationToken,
     ) -> Result<()> {
-        let _flight = self.register_in_flight(start, end_inclusive.saturating_add(1));
+        let (flight, flight_cancel) =
+            self.register_in_flight(start, end_inclusive.saturating_add(1), &cancel);
         let mut refreshed = false;
         loop {
-            let media = self.ensure_media(host, cancel.clone(), refreshed).await?;
+            let media = self.ensure_media(host, flight_cancel.clone(), refreshed).await?;
             let (gen, expected_etag) = {
                 let state = self.state.lock().unwrap();
                 (state.generation, state.etag.clone())
@@ -528,30 +862,49 @@ impl ProgressiveHandle {
                     self.notify.notify_waiters();
                     let mut stream = response.into_body().into_data_stream();
                     let mut offset = 0u64;
-                    let mut published = 0u64;
+                    let mut first_synced = false;
                     while let Some(chunk) = tokio::select! {
                         biased;
-                        _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                        _ = flight_cancel.cancelled() => return Err(PluginError::cancelled()),
                         item = stream.next() => item.transpose().map_err(|_| PluginError::new("NETWORK", "下载连接已中断"))?,
                     } {
-                        let sync = offset.saturating_add(chunk.len() as u64) >= published + FIRST_CHUNK;
-                        let outcome = self
-                            .write_range(gen, offset, &chunk, expected_total, None, None, None, accepts_ranges, sync)
-                            .await?;
-                        offset = offset.saturating_add(chunk.len() as u64);
-                        if sync {
-                            self.persist_checkpoint(host, &outcome).await?;
-                            published = offset;
+                        for slice in chunk.chunks(STREAM_WRITE_SLICE) {
+                            let outcome = self
+                                .write_range(
+                                    gen,
+                                    offset,
+                                    slice,
+                                    expected_total,
+                                    None,
+                                    None,
+                                    None,
+                                    accepts_ranges,
+                                    false,
+                                )
+                                .await?;
+                            if matches!(outcome, WriteOutcome::EntityMismatch) {
+                                return Err(PluginError::new("UPSTREAM_CHANGED", "下载期间媒体内容已变化"));
+                            }
+                            offset = offset.saturating_add(slice.len() as u64);
+                            flight.record_progress(offset, slice.len() as u64);
+                        }
+                        if !first_synced && offset >= FIRST_CHUNK {
+                            self.sync_checkpoint(host, true).await?;
+                            first_synced = true;
+                        } else {
+                            self.sync_checkpoint(host, false).await?;
                         }
                     }
                     if offset == 0 || expected_total.is_some_and(|total| total != offset) {
                         return Err(PluginError::new("NETWORK", "下载长度与响应不一致"));
                     }
-                    let final_total = Some(offset);
                     let outcome = self
-                        .write_range(gen, offset, &[], final_total, None, None, None, accepts_ranges, true)
+                        .write_range(gen, offset, &[], Some(offset), None, None, None, accepts_ranges, false)
                         .await?;
-                    self.persist_checkpoint(host, &outcome).await?;
+                    if matches!(outcome, WriteOutcome::EntityMismatch) {
+                        return Err(PluginError::new("UPSTREAM_CHANGED", "下载期间媒体内容已变化"));
+                    }
+                    self.sync_checkpoint(host, true).await?;
                     return Ok(());
                 }
                 let mut state = self.state.lock().unwrap();
@@ -587,37 +940,27 @@ impl ProgressiveHandle {
                 .get(header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
-            let max_len = (last - offset + 1) as usize;
-            let bytes = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-                body = to_bytes(response.into_body(), max_len) => body.map_err(|_| PluginError::new("NETWORK", "下载字节范围读取失败"))?,
-            };
-            if bytes.len() != max_len {
-                return Err(PluginError::new("NETWORK", "下载长度与字节范围不一致"));
-            }
-            let outcome = self
-                .write_range(
+            let expected_len = last - offset + 1;
+            let written = self
+                .stream_partial_body(
+                    host,
                     gen,
                     offset,
-                    &bytes,
-                    Some(total),
+                    expected_len,
+                    total,
                     etag,
                     checkpoint_uri,
                     content_type,
-                    Some(true),
-                    true,
+                    response.into_body(),
+                    &flight,
+                    &flight_cancel,
+                    None,
                 )
                 .await?;
-            match outcome {
-                WriteOutcome::Written { .. } => {
-                    self.persist_checkpoint(host, &outcome).await?;
-                    return Ok(());
-                }
-                WriteOutcome::EntityMismatch => {
-                    return Err(PluginError::new("UPSTREAM_CHANGED", "下载期间媒体内容已变化"));
-                }
+            if written {
+                return Ok(());
             }
+            return Err(PluginError::new("UPSTREAM_CHANGED", "下载期间媒体内容已变化"));
         }
     }
 
@@ -690,6 +1033,23 @@ impl ProgressiveHandle {
         }
         if method == Method::HEAD {
             return Ok(response.body(Body::empty()).unwrap());
+        }
+
+        // Seek preemption: cancel far-away background workers that are < 60% complete.
+        {
+            let mut st = self.state.lock().unwrap();
+            if req_start.abs_diff(st.read_cursor) > SEEK_JUMP_THRESHOLD {
+                st.read_cursor = req_start;
+                for f in &st.in_flight {
+                    let len = f.end.saturating_sub(f.start);
+                    if len > 0
+                        && f.start.abs_diff(req_start) > PREEMPT_DISTANCE
+                        && f.bytes_received.saturating_mul(100) < len.saturating_mul(60)
+                    {
+                        f.cancel.cancel();
+                    }
+                }
+            }
         }
 
         let state = StreamCursor {
@@ -812,6 +1172,29 @@ impl ProgressiveHandle {
     }
 }
 
+struct RemoveOnDrop(Option<PathBuf>);
+
+impl RemoveOnDrop {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+enum SegmentAttempt {
+    Done(ArchiveFile, PathBuf),
+    AuthExpired,
+    Retryable(PluginError),
+    Fatal(PluginError),
+}
+
 enum StreamAction {
     ReadDisk(usize),
     Wait,
@@ -849,6 +1232,7 @@ pub(super) struct RuntimeSlot {
     pub(super) origin_url: String,
     pub(super) session_url: Option<String>,
     pub(super) kind: String,
+    pub(super) allow_stripe: bool,
     pub(super) file: Option<ArchiveFile>,
 }
 
@@ -1097,15 +1481,16 @@ impl SegmentArchiveHandle {
         slot: usize,
         cancel: &CancellationToken,
     ) -> Result<ArchiveFile> {
-        let (mut receiver, guard, origin_url, session_url) = {
+        let (mut receiver, guard, origin_url, session_url, allow_stripe) = {
             let mut state = self.state.lock().unwrap();
-            let (origin_url, session_url, existing_file) = {
+            let (origin_url, session_url, allow_stripe, existing_file) = {
                 let Some(entry) = state.slots.get(slot) else {
                     return Err(PluginError::new("NOT_FOUND", "离线资源槽位不存在"));
                 };
                 (
                     entry.origin_url.clone(),
                     entry.session_url.clone(),
+                    entry.allow_stripe,
                     entry.file.clone(),
                 )
             };
@@ -1117,7 +1502,7 @@ impl SegmentArchiveHandle {
                 }
             }
             if let Some(tx) = state.in_flight.get(&slot) {
-                (Some(tx.subscribe()), None, String::new(), None)
+                (Some(tx.subscribe()), None, String::new(), None, false)
             } else {
                 let (tx, _rx) = watch::channel(None);
                 state.in_flight.insert(slot, tx.clone());
@@ -1127,7 +1512,7 @@ impl SegmentArchiveHandle {
                     sender: tx,
                     sent: false,
                 };
-                (None, Some(guard), origin_url, session_url)
+                (None, Some(guard), origin_url, session_url, allow_stripe)
             }
         };
         if let Some(ref mut rx) = receiver {
@@ -1148,10 +1533,265 @@ impl SegmentArchiveHandle {
             }
         }
         let mut guard = guard.unwrap();
-        let result = self.download_slot(host, slot, &origin_url, session_url, cancel).await;
+        let result = self
+            .download_slot(host, slot, &origin_url, session_url, allow_stripe, cancel)
+            .await;
         guard.sent = true;
         guard.sender.send_replace(Some(result.clone()));
         result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_segment_once(
+        &self,
+        host: &Arc<PluginManager>,
+        media: &DownloadMedia,
+        origin_url: &str,
+        session_url: Option<&str>,
+        allow_stripe: bool,
+        part_path: PathBuf,
+        cancel: &CancellationToken,
+        refreshed: bool,
+        progress: &watch::Sender<(u64, Instant)>,
+    ) -> SegmentAttempt {
+        let mut use_stripe = allow_stripe && media.multi_node_allowed();
+        let mut retried_single = false;
+        let response = loop {
+            let stripe_slot =
+                (use_stripe && media.multi_node_allowed()).then(|| media.next_stripe_slot());
+            let scoped = media
+                .clone()
+                .with_cancel(cancel.clone())
+                .with_streaming_flag(self.active_viewers.clone());
+            let res = if let Some(target) = session_url {
+                scoped
+                    .request_resource_striped(host, Some(target), HeaderMap::new(), stripe_slot)
+                    .await
+            } else {
+                scoped
+                    .request_url_striped(host, origin_url, HeaderMap::new(), stripe_slot)
+                    .await
+            };
+            let resp = match res {
+                Ok(resp) => resp,
+                Err(err) => {
+                    if cancel.is_cancelled() || err.code == "CANCELLED" {
+                        return SegmentAttempt::Fatal(PluginError::cancelled());
+                    }
+                    if matches!(err.code.as_str(), "NETWORK" | "TIMEOUT") {
+                        return SegmentAttempt::Retryable(err);
+                    }
+                    return SegmentAttempt::Fatal(err);
+                }
+            };
+            let was_striped = resp
+                .extensions()
+                .get::<crate::network::StripedEgress>()
+                .is_some();
+            let status = resp.status();
+            if was_striped
+                && !retried_single
+                && matches!(
+                    status,
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::GONE
+                )
+            {
+                media.disable_multi_node();
+                use_stripe = false;
+                retried_single = true;
+                continue;
+            }
+            break resp;
+        };
+        let status = response.status();
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            if !refreshed {
+                return SegmentAttempt::AuthExpired;
+            }
+            return SegmentAttempt::Fatal(http::status_error(status));
+        }
+        if status.is_server_error() {
+            return SegmentAttempt::Retryable(http::status_error(status));
+        }
+        if !status.is_success() {
+            return SegmentAttempt::Fatal(http::status_error(status));
+        }
+        let mime = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let expected = response
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+        progress.send_replace((0, Instant::now()));
+
+        // Drop `file` before `cleanup` so Windows releases the handle before unlinking.
+        let mut cleanup = RemoveOnDrop(Some(part_path.clone()));
+        let mut file = match tokio::fs::File::create(&part_path).await {
+            Ok(file) => file,
+            Err(err) => return SegmentAttempt::Fatal(err.into()),
+        };
+        let mut stream = response.into_body().into_data_stream();
+        let mut length = 0u64;
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return SegmentAttempt::Fatal(PluginError::cancelled()),
+                item = stream.next() => match item.transpose() {
+                    Ok(v) => v,
+                    Err(_) => return SegmentAttempt::Retryable(PluginError::new("NETWORK", "离线分段读取中断")),
+                },
+            };
+            let Some(chunk) = chunk else { break };
+            if let Err(err) = file.write_all(&chunk).await {
+                return SegmentAttempt::Fatal(err.into());
+            }
+            length = length.saturating_add(chunk.len() as u64);
+            progress.send_replace((length, Instant::now()));
+        }
+        if length == 0 || expected.is_some_and(|exp| exp != length) {
+            return SegmentAttempt::Retryable(PluginError::new("NETWORK", "离线分段长度不一致"));
+        }
+        if let Err(err) = file.sync_data().await {
+            return SegmentAttempt::Fatal(err.into());
+        }
+        drop(file);
+        cleanup.disarm();
+        SegmentAttempt::Done(ArchiveFile { length, mime }, part_path)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_segment_hedged(
+        &self,
+        host: &Arc<PluginManager>,
+        media: &DownloadMedia,
+        slot: usize,
+        origin_url: &str,
+        session_url: Option<&str>,
+        allow_stripe: bool,
+        attempt: usize,
+        cancel: &CancellationToken,
+        refreshed: bool,
+    ) -> SegmentAttempt {
+        let started_at = Instant::now();
+        let (p_tx, p_rx) = watch::channel((0u64, started_at));
+        let (h_tx, _h_rx) = watch::channel((0u64, started_at));
+        let p_cancel = cancel.child_token();
+        let h_cancel = cancel.child_token();
+        let p_part = self.archive_dir.join(format!("{slot}.part.{attempt}.a"));
+        let h_part = self.archive_dir.join(format!("{slot}.part.{attempt}.b"));
+
+        let primary = self.fetch_segment_once(
+            host,
+            media,
+            origin_url,
+            session_url,
+            allow_stripe,
+            p_part,
+            &p_cancel,
+            refreshed,
+            &p_tx,
+        );
+        tokio::pin!(primary);
+        let mut primary_err: Option<PluginError> = None;
+        let mut hedge: Option<Pin<Box<dyn Future<Output = SegmentAttempt> + Send + '_>>> = None;
+        let mut hedge_started = false;
+        let mut hedge_err: Option<PluginError> = None;
+        let sleep = tokio::time::sleep(Duration::from_millis(250));
+        tokio::pin!(sleep);
+
+        loop {
+            if !hedge_started && primary_err.is_none() {
+                let (bytes, last_at) = *p_rx.borrow();
+                let stalled = last_at.elapsed() >= RESCUE_STALL_TIMEOUT;
+                let avg_speed = self.speed_bytes_per_sec();
+                let age = started_at.elapsed();
+                let slow = age >= RESCUE_SLOW_MIN_AGE
+                    && avg_speed >= RESCUE_SLOW_MIN_AVG
+                    && {
+                        let speed = (bytes as f64 / age.as_secs_f64()) as u64;
+                        speed < RESCUE_SLOW_MAX_SPEED && speed.saturating_mul(4) < avg_speed
+                    };
+                if stalled || slow {
+                    hedge = Some(Box::pin(self.fetch_segment_once(
+                        host,
+                        media,
+                        origin_url,
+                        session_url,
+                        allow_stripe,
+                        h_part.clone(),
+                        &h_cancel,
+                        refreshed,
+                        &h_tx,
+                    )));
+                    hedge_started = true;
+                }
+            }
+
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    p_cancel.cancel();
+                    h_cancel.cancel();
+                    return SegmentAttempt::Fatal(PluginError::cancelled());
+                }
+                res = &mut primary, if primary_err.is_none() => {
+                    match res {
+                        SegmentAttempt::Done(entry, path) => {
+                            h_cancel.cancel();
+                            drop(hedge);
+                            return SegmentAttempt::Done(entry, path);
+                        }
+                        SegmentAttempt::AuthExpired => {
+                            h_cancel.cancel();
+                            drop(hedge);
+                            return SegmentAttempt::AuthExpired;
+                        }
+                        SegmentAttempt::Fatal(err) => {
+                            h_cancel.cancel();
+                            drop(hedge);
+                            return SegmentAttempt::Fatal(err);
+                        }
+                        SegmentAttempt::Retryable(err) => {
+                            if hedge.is_some() {
+                                primary_err = Some(err);
+                            } else {
+                                return SegmentAttempt::Retryable(hedge_err.take().unwrap_or(err));
+                            }
+                        }
+                    }
+                }
+                res = async { hedge.as_mut().unwrap().await }, if hedge.is_some() => {
+                    hedge = None;
+                    match res {
+                        SegmentAttempt::Done(entry, path) => {
+                            p_cancel.cancel();
+                            return SegmentAttempt::Done(entry, path);
+                        }
+                        SegmentAttempt::AuthExpired => {
+                            p_cancel.cancel();
+                            return SegmentAttempt::AuthExpired;
+                        }
+                        SegmentAttempt::Fatal(err) => {
+                            p_cancel.cancel();
+                            return SegmentAttempt::Fatal(err);
+                        }
+                        SegmentAttempt::Retryable(err) => {
+                            if let Some(prev) = primary_err.take() {
+                                return SegmentAttempt::Retryable(prev);
+                            }
+                            hedge_err = Some(err);
+                        }
+                    }
+                }
+                _ = &mut sleep, if !hedge_started && primary_err.is_none() => {
+                    sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(250));
+                }
+            }
+        }
     }
 
     async fn download_slot(
@@ -1160,6 +1800,7 @@ impl SegmentArchiveHandle {
         slot: usize,
         origin_url: &str,
         session_url: Option<String>,
+        allow_stripe: bool,
         cancel: &CancellationToken,
     ) -> Result<ArchiveFile> {
         let dest = self.archive_dir.join(slot.to_string());
@@ -1177,7 +1818,11 @@ impl SegmentArchiveHandle {
             }
         } else {
             let mut refreshed = false;
+            let mut retries = 0usize;
             loop {
+                if cancel.is_cancelled() {
+                    return Err(PluginError::cancelled());
+                }
                 let media = {
                     let cached = (!refreshed).then(|| self.media.lock().unwrap().clone()).flatten();
                     match cached {
@@ -1197,69 +1842,52 @@ impl SegmentArchiveHandle {
                         }
                     }
                 };
-                let target = if let Some(ref url) = session_url {
-                    Some(url.as_str())
-                } else {
-                    None
-                };
-                let response = if let Some(target) = target {
-                    media.request_resource(host, Some(target), HeaderMap::new()).await?
-                } else {
-                    media.request_url(host, origin_url, HeaderMap::new()).await?
-                };
-                if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) && !refreshed {
-                    let job = host.downloads.get(&self.job_id)?;
-                    if matches!(job.source, crate::media::DownloadSource::Plugin { .. }) {
-                        refreshed = true;
-                        continue;
+                match self
+                    .fetch_segment_hedged(
+                        host,
+                        &media,
+                        slot,
+                        origin_url,
+                        session_url.as_deref(),
+                        allow_stripe,
+                        retries,
+                        cancel,
+                        refreshed,
+                    )
+                    .await
+                {
+                    SegmentAttempt::Done(entry, winner_part) => {
+                        if let Err(err) = tokio::fs::rename(&winner_part, &dest).await {
+                            let _ = tokio::fs::remove_file(&winner_part).await;
+                            return Err(err.into());
+                        }
+                        break entry;
                     }
-                }
-                if !response.status().is_success() {
-                    return Err(http::status_error(response.status()));
-                }
-                let mime = response
-                    .headers()
-                    .get(header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("application/octet-stream")
-                    .to_owned();
-                let expected = response
-                    .headers()
-                    .get(header::CONTENT_LENGTH)
-                    .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-                let mut file = tokio::fs::File::create(&part).await?;
-                let mut stream = response.into_body().into_data_stream();
-                let mut length = 0u64;
-                loop {
-                    let chunk = tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => {
-                            let _ = tokio::fs::remove_file(&part).await;
+                    SegmentAttempt::AuthExpired => {
+                        let job = host.downloads.get(&self.job_id)?;
+                        if !refreshed && matches!(job.source, crate::media::DownloadSource::Plugin { .. }) {
+                            refreshed = true;
+                            continue;
+                        }
+                        return Err(http::status_error(StatusCode::FORBIDDEN));
+                    }
+                    SegmentAttempt::Fatal(err) => return Err(err),
+                    SegmentAttempt::Retryable(err) => {
+                        if cancel.is_cancelled() || err.code == "CANCELLED" {
                             return Err(PluginError::cancelled());
                         }
-                        item = stream.next() => match item.transpose() {
-                            Ok(v) => v,
-                            Err(_) => {
-                                let _ = tokio::fs::remove_file(&part).await;
-                                return Err(PluginError::new("NETWORK", "离线分段读取中断"));
-                            }
-                        },
-                    };
-                    let Some(chunk) = chunk else { break };
-                    if let Err(err) = file.write_all(&chunk).await {
-                        let _ = tokio::fs::remove_file(&part).await;
-                        return Err(err.into());
+                        if retries >= SEGMENT_MAX_RETRIES {
+                            return Err(err);
+                        }
+                        retries += 1;
+                        let backoff = Duration::from_millis(150 * retries as u64);
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                            _ = tokio::time::sleep(backoff) => {}
+                        }
                     }
-                    length = length.saturating_add(chunk.len() as u64);
                 }
-                if length == 0 || expected.is_some_and(|exp| exp != length) {
-                    let _ = tokio::fs::remove_file(&part).await;
-                    return Err(PluginError::new("NETWORK", "离线分段长度不一致"));
-                }
-                file.sync_data().await?;
-                drop(file);
-                tokio::fs::rename(&part, &dest).await?;
-                break ArchiveFile { length, mime };
             }
         };
         let (done, total, total_bytes) = {

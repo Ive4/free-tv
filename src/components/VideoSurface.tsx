@@ -265,7 +265,7 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
         if (!disposed) destroyDash = attachDash(v, p.media.url, () => fail("failed"));
       }).catch(() => fail("failed"));
     } else if(p.media.format==="hls"&&hlsPlaybackPath(v)==="mse"){
-      const engine=new Hls({enableWorker:true,workerPath,autoStartLoad:p.active&&!document.hidden,startPosition:Math.max(0,p.position),backBufferLength:30,interstitialsController:undefined,contentSteeringController:undefined,enableInterstitialPlayback:false});
+      const engine=new Hls({enableWorker:true,workerPath,autoStartLoad:p.active&&!document.hidden,startPosition:Math.max(0,p.position),backBufferLength:30,startFragPrefetch:true,maxBufferLength:30,maxMaxBufferLength:90,fragLoadingMaxRetry:4,fragLoadingRetryDelay:500,interstitialsController:undefined,contentSteeringController:undefined,enableInterstitialPlayback:false});
       hls.current=engine;engine.loadSource(p.media.url);engine.attachMedia(v);
       engine.on(Hls.Events.ERROR,(_,data)=>{
         if (data.fatal) fail(data.type === Hls.ErrorTypes.NETWORK_ERROR ? "networkFailed" : "failed");

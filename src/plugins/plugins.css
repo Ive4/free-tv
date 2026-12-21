@@ -167,6 +167,17 @@
 .hpp-setting{flex-wrap:wrap}
 .hpp-cards{grid-template-columns:repeat(auto-fill,minmax(125px,1fr))}}
 
+.hpp-toast-stack {
+  position: absolute;
+  inset-block-start: max(14px, var(--sat, 0px));
+  inset-inline-end: max(14px, env(safe-area-inset-right));
+  z-index: 66;
+  width: min(420px, 100% - 28px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
 .hpp-import-notification {
   position: absolute;
   inset-block-start: max(14px, var(--sat, 0px));
@@ -174,6 +185,15 @@
   z-index: 66;
   width: min(420px, 100% - 28px);
   pointer-events: none;
+}
+.hpp-toast-stack .hpp-import-notification {
+  position: static;
+  width: 100%;
+}
+.hpp-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 .hpp-import-toast {
   position: relative;

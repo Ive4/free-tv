@@ -341,6 +341,10 @@ impl PluginManager {
             attached_download: Mutex::new(None),
             expires_at: None,
             cache: Default::default(),
+            progressive_buffer: Mutex::new(None),
+            hls_prefetch: Arc::new(super::hls_prefetch::HlsPrefetcher::default()),
+            multi_node_disabled: AtomicBool::new(false),
+            stripe_seq: AtomicU64::new(0),
             egress: Default::default(),
         };
         let stream = json!({"url":target.as_str()});

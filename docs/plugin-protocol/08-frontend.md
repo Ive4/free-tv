@@ -275,7 +275,7 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 
 「设置 → 外观 → 界面动效」提供关闭、低、中、高。切换后立即预览，可重播页面或弹层。键盘导航及系统减少动态效果优先使用即时显示。
 
-「设置 → 网络 → 代理访问」分别选择代理来源和默认选路。「导入文件」接受自包含的 YAML 或节点链接列表，HTTPS 订阅也可返回这两种内容。添加和更新订阅时优先显示下载响应提供的文件名，缺少可用文件名时显示主机名，有更新时间时一并显示。添加和修改订阅时可直接在文本框中查看和编辑完整地址，电视端可用已配对手机填写。手动更新订阅时保留仍在原代理组里的固定节点。内置代理支持在设置弹窗和播放器内代理面板并发测试全部或单个代理组的节点可用性与延迟，实时显示进度、按延迟排序、筛选仅看可用并点击直接选用（支持随时停止）。配置变更先预览，可测试后再保存。确认删除配置并保存后，内置代理来源切换为跟随系统。单插件设置及资源归属见[宿主网络规则](03-host-rules.md#2-网络)。
+「设置 → 网络 → 代理访问」分别选择代理来源和默认选路。「导入文件」接受自包含的 YAML 或节点链接列表，HTTPS 订阅也可返回这两种内容。内置代理最多保存 32 个命名配置，可在设置弹窗内添加、切换、重命名、更新、替换或删除配置，也可在播放器内代理面板的下拉框直接切换当前配置；每个配置的 `proxy-providers` 缓存目录相互隔离，删除配置后清理对应缓存，旧版单配置自动迁移并保留缓存键。添加和更新订阅时优先显示下载响应提供的文件名，缺少可用文件名时显示主机名，有更新时间时一并显示。添加和修改订阅时可直接在文本框中查看和编辑完整地址，电视端可用已配对手机填写。手动更新订阅时保留仍在原代理组里的固定节点。内置代理支持在设置弹窗和播放器内代理面板并发测试全部或单个代理组的节点可用性与延迟，实时显示进度、按延迟排序、筛选仅看可用并点击直接选用（支持随时停止）。在设置弹窗的内置代理配置下，折叠的「高级选项」提供默认关闭的「多节点并发分片」开关，仅对媒体分片与 Range 下载生效，绑定出口 IP 的源会自动回退单节点。配置变更先预览，可测试后再保存。确认删除全部配置并保存后，内置代理来源切换为跟随系统。单插件设置及资源归属见[宿主网络规则](03-host-rules.md#2-网络)。
 
 「设置 → 关于 → 应用更新」检查 [FreeTV 的正式发布](https://github.com/Ive4/free-tv/releases)。发现更高版本时可打开该版本的发布页下载安装包。
 
@@ -312,9 +312,9 @@ Android 的相对文件列表通过“选择列表所在目录”授予目录访
 | `plugin_check_update(id?)` / `plugin_apply_update(id)` | 检查与执行更新 |
 | `plugin_form_actions(id)` / `plugin_form_submit(id, target, values)` | 插件页表单：`target` 为 `auth` 的方法 id 或 `ui` 的动作 id |
 | `plugin_settings_get(id)` / `plugin_settings_set(id, key, value)` | 插件设置 |
-| `hpp_manage("proxy.get")` / `hpp_manage("proxy.set", { source, policy, url?, draftId?, nodes?, removeProfile? })` / `hpp_manage("proxy.test", { source, policy, url?, draftId?, nodes?, removeProfile?, target })` | 应用代理、默认选路及草稿连接测试。`proxy.set` 接受 `removeProfile` 保存删除，`proxy.test` 按移除配置后将采用的规则测试 |
-| `hpp_manage("proxy.prepare", { input })` / `hpp_manage("proxy.subscription.get", { draftId? })` | 读取配置或刷新订阅并返回草稿摘要。修改地址时单独读取完整订阅地址。刷新和修改可用 `draftId` 指定当前草稿 |
-| `hpp_manage("proxy.nodes.test", { draftId?, group?, nodes?, target?, timeoutMs?, requestId? })` / `hpp_manage("proxy.nodes.progress", { requestId })` | 并发探测内置代理节点可用性与延迟（只读测量，不改写运行态节点健康记录），支持按代理组或节点子集过滤、自定义目标地址校验及通过 `cancel` 中止并查询实时进度 |
+| `hpp_manage("proxy.get")` / `hpp_manage("proxy.set", { source, policy, url?, draftId?, profileId?, activeProfileId?, addProfile?, name?, profiles?, nodes?, removeProfile?, multiNodeMedia? })` / `hpp_manage("proxy.test", { source, policy, url?, draftId?, profileId?, activeProfileId?, nodes?, removeProfile?, target })` | 应用代理、多配置管理与切换、默认选路及草稿连接测试。`proxy.get` 返回当前 `profile`、`activeProfileId`、`profiles` 列表及 `multiNodeMedia`（默认 `false`，不返回 YAML 或订阅地址）。`proxy.set` 支持提交完整 `profiles` 数组或按 `profileId`/`addProfile`/`removeProfile` 增量管理，省略 `multiNodeMedia` 时保留当前值；`proxy.test` 按移除或切换配置后将采用的规则测试 |
+| `hpp_manage("proxy.prepare", { input })` / `hpp_manage("proxy.subscription.get", { draftId?, profileId? })` | 读取配置或刷新订阅并返回草稿摘要。修改地址时单独读取完整订阅地址。刷新和修改可用 `draftId` 或 `profileId` 指定目标草稿或已保存配置 |
+| `hpp_manage("proxy.nodes.test", { draftId?, profileId?, group?, nodes?, target?, timeoutMs?, requestId? })` / `hpp_manage("proxy.nodes.progress", { requestId })` | 并发探测内置代理节点可用性与延迟（只读测量，不改写运行态节点健康记录；探测非活动配置或草稿时不启动后台任务），支持按代理组或节点子集过滤、自定义目标地址校验及通过 `cancel` 中止并查询实时进度 |
 | `hpp_manage("proxy.plugin.set", { id, mode })` | 保存单插件代理偏好。`mode` 接受 `default`、`direct`、`proxy`、`auto`，插件清单返回 `proxyMode` 和 `defaultProxyPolicy` |
 | `plugin_logs(id)` | 日志 |
 | `hpp_manage("source.check", { id, requestId, query?, timeoutSec? })` | 内部来源抽查，返回 `revision` 和 `check`（含 `durationMs` 与 `networkError`）。每个片源的检测时限默认 12 秒，可设为 1–60 秒；失败（含超时、网络错误、媒体不可读）直接归为无效。支持单次传入或按插件已保存/全局默认测试词（多词逗号分隔回退）抽查搜索入口。插件清单的 `sourceCheck` 提供当前检测结果 |

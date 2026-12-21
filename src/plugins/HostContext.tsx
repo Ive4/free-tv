@@ -4,6 +4,7 @@ import type { MediaItem } from "./protocol";
 import { clearMetadataCache } from './metadataCache';
 import { emptyUpdateState, pendingUpdates, tickPluginUpdates, type UpdateState } from "./updateClient";
 import { usePluginImport } from "./usePluginImport";
+import { usePluginUpdates } from "./usePluginUpdates";
 import { librarySyncEvent, syncLibrary, type LibrarySyncUpdate } from "./LibrarySync";
 import {
   canCheckSource,
@@ -65,6 +66,7 @@ const Ctx = createContext<{
   authPrompt: { id: string; message: string } | null; clearAuth: () => void;
   updates: UpdateState; refreshUpdates: () => Promise<void>;
   pluginImport: ReturnType<typeof usePluginImport>;
+  pluginUpdates: ReturnType<typeof usePluginUpdates>;
   sourceChecks: ReturnType<typeof useSourceChecks>;
 }>(null!);
 export const useHost = () => useContext(Ctx);
@@ -145,6 +147,7 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
     if (removedIds.length) void refreshLibrary().catch(() => {});
   }, [refreshLibrary]);
   const pluginImport = usePluginImport(publishInstalled, prefs.sourceCheckConcurrency);
+  const pluginUpdates = usePluginUpdates(refreshUpdates, reload);
   const sourceChecks = useSourceChecks(setPlugins, prefs.sourceCheckConcurrency, prefs.sourceCheckTimeoutSec, prefs.sourceCheckDefaultQuery, reload);
   const autoCheckTriggered = useRef(false);
   useEffect(() => {
@@ -184,5 +187,5 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
   const discoverySources = useMemo(() => sources.filter(source => !source.sourceInvalid), [sources]);
   const put = useCallback(async (pluginId: string, item: MediaItem, changes = {}) => { await pluginCommand("library.put", { pluginId, item, ...changes }); await refreshLibrary(); }, [refreshLibrary]);
   const hostError = error || (pluginList.kind === "ready" ? pluginList.refreshError : "");
-  return <Ctx.Provider value={{ plugins, sources, discoverySources, library, error: hostError, pluginList, reload, publishInstalled, refreshLibrary, prefs, setPrefs, setPluginOrder, put, authPrompt, clearAuth: () => setAuthPrompt(null), updates, refreshUpdates, pluginImport, sourceChecks }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ plugins, sources, discoverySources, library, error: hostError, pluginList, reload, publishInstalled, refreshLibrary, prefs, setPrefs, setPluginOrder, put, authPrompt, clearAuth: () => setAuthPrompt(null), updates, refreshUpdates, pluginImport, pluginUpdates, sourceChecks }}>{children}</Ctx.Provider>;
 }

@@ -72,8 +72,11 @@ async fn dispatch_inner(
         "proxy.test" => Box::pin(manager.probe_proxy(p, text(p, "target")?)).await?,
         "proxy.nodes.test" => Box::pin(manager.test_proxy_nodes(p)).await?,
         "proxy.nodes.progress" => json!(crate::proxy::node_test_progress(text(p, "requestId")?)),
-        "proxy.subscription.get" => json!(crate::proxy::subscription(p["draftId"].as_str())
-            .map_err(PluginError::invalid)?),
+        "proxy.subscription.get" => json!(crate::proxy::subscription(
+            p["draftId"].as_str(),
+            p["profileId"].as_str(),
+        )
+        .map_err(PluginError::invalid)?),
         "proxy.prepare" => {
             let input = &p["input"];
             match text(input, "kind")? {
@@ -82,7 +85,11 @@ async fn dispatch_inner(
                 )).await.map_err(PluginError::invalid)?,
                 "subscription" => Box::pin(manager.prepare_proxy_subscription(text(input, "url")?.to_owned())).await?,
                 "refresh" => {
-                    let url = crate::proxy::subscription(input["draftId"].as_str()).map_err(PluginError::invalid)?;
+                    let url = crate::proxy::subscription(
+                        input["draftId"].as_str(),
+                        input["profileId"].as_str(),
+                    )
+                    .map_err(PluginError::invalid)?;
                     Box::pin(manager.prepare_proxy_subscription(url)).await?
                 }
                 _ => return Err(PluginError::invalid("代理配置来源无效")),
@@ -108,16 +115,18 @@ async fn dispatch_inner(
         ),
         "updates.install" => json!(
             manager
-                .apply_pending_updates(
+                .apply_pending_updates_with_options(
                     Some(
                         serde_json::from_value(p["ids"].clone())
                             .map_err(|_| PluginError::invalid("缺少 ids 数组"))?
                     ),
                     text(p, "requestId")?,
-                    false
+                    false,
+                    p["deferPlaying"].as_bool().unwrap_or(false)
                 )
                 .await?
         ),
+        "updates.progress" => json!(manager.update_progress(text(p, "requestId")?)),
         "updates.dismiss" => json!(manager.dismiss_update(text(p, "id")?)?),
         "subscriptions.save" => {
             let token = text(p, "token")?;

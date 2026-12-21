@@ -338,9 +338,9 @@ pub struct ImageDiagnosticsSummary {
     pub dominant_kind: Option<ImageIssueKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub affected_hosts: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub samples: Vec<ImageFailureSample>,
     pub updated_at: u64,
 }

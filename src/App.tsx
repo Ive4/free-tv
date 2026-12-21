@@ -7,6 +7,7 @@ import ResizeHandles from "./components/ResizeHandles";
 import Plugins from "./pages/Plugins";
 import { HostProvider, useHost } from "./plugins/HostContext";
 import PluginImportToast from "./plugins/PluginImportToast";
+import PluginUpdateToast from "./plugins/PluginUpdateToast";
 import { BrowseFrame, PluginCategory, PluginSearch } from "./plugins/BrowsePages";
 import PluginMediaDetail from "./plugins/PluginMediaDetail";
 import LibraryPage from "./plugins/LibraryPage";
@@ -273,8 +274,24 @@ function Application() {
           : <ContentRoute page={page} active={i===app.stack.length-1}/>}
       </div>)}
       {host.authPrompt&&<div className="hpp-global-auth" role="status"><span>{host.authPrompt.message}</span><Button size="sm" onClick={()=>manage(host.authPrompt?.id)}>去登录</Button><Button size="sm" onClick={host.clearAuth}>关闭</Button></div>}
-      {pendingUpdates(host.updates).length>0&&!top&&<div className="hpp-global-updates" role="status"><span>{pendingUpdates(host.updates).length} 个插件有更新{host.updates.policy.autoInstall?"，将在播放结束后安装":""}</span><Button size="sm" onClick={()=>{const pending=pendingUpdates(host.updates);manage(pending.length===1?pending[0].id:undefined);}}>查看更新</Button></div>}
-      <PluginImportToast result={host.pluginImport.result} onView={app.openPluginImport}/>
+      {!top && (host.pluginUpdates.running ? (
+        <div className="hpp-global-updates" role="status">
+          <span>{host.pluginUpdates.running.kind === "check" ? "正在后台检查更新" : "正在后台更新插件"} {host.pluginUpdates.running.completed} / {host.pluginUpdates.running.total}</span>
+          <Button size="sm" disabled={host.pluginUpdates.running.stopping} onClick={host.pluginUpdates.cancel}>{host.pluginUpdates.running.stopping ? "取消中" : "取消"}</Button>
+        </div>
+      ) : pendingUpdates(host.updates).length > 0 && (
+        <div className="hpp-global-updates" role="status">
+          <span>{pendingUpdates(host.updates).length} 个插件有更新{host.updates.policy.autoInstall ? "，将在播放结束后安装" : ""}</span>
+          <div className="hpp-toast-actions">
+            <Button size="sm" onClick={() => void host.pluginUpdates.install(pendingUpdates(host.updates).map(item => item.id), "all", "updates:install-all")}>后台更新</Button>
+            <Button size="sm" onClick={() => { const pending = pendingUpdates(host.updates); manage(pending.length === 1 ? pending[0].id : undefined); }}>查看更新</Button>
+          </div>
+        </div>
+      ))}
+      <div className="hpp-toast-stack">
+        <PluginImportToast result={host.pluginImport.result} onView={app.openPluginImport}/>
+        <PluginUpdateToast result={host.pluginUpdates.result} onInstall={ids => void host.pluginUpdates.install(ids, "all", "updates:install-all")} onView={() => manage()}/>
+      </div>
     </main></div>
     {showMobileNav&&<MainNavigation mobile/>}
     {handoff.prompt}

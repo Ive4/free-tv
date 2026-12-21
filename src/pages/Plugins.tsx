@@ -8,6 +8,7 @@ import { GlassInput } from "../components/liquid-glass/glass-input";
 import { IBack, ICheck, IChevR, ICpu, IFileText, IList, IPlugin, IPlus, IRefresh, ISearch, ISource, ITrash } from "../icons";
 import { pluginCommand, pluginError, type InstalledPlugin } from "../plugins/client";
 import { pendingUpdates, type UpdateNotice } from "../plugins/updateClient";
+import type { ActiveUpdateTask, InstallUpdateOptions, UpdateFeedback } from "../plugins/usePluginUpdates";
 import type { Endpoint, Setting } from "../plugins/protocol";
 import { usePluginRequests } from "../plugins/usePluginRequests";
 import PluginForms from "../plugins/PluginForms";
@@ -130,17 +131,17 @@ function SourceCheckAction({ scope, plugins, label, disabled, ownProgress, showQ
     onClick={() => void run(plugins, scope)}>{label}</Button>;
 }
 
-function SourceGroupDetail({ group, onSelectPlugin, onClose, onMark, busy, pendingAction, pendingUpdateById, updateFeedback, onCheckUpdates, onInstallUpdates }: {
+function SourceGroupDetail({ group, onSelectPlugin, onClose, onMark, busy, updateRunning, pendingUpdateById, updateFeedback, onCheckUpdates, onInstallUpdates }: {
   group: SourceGroup;
   onSelectPlugin: (id: string) => void;
   onClose: () => void;
   onMark: (plugins: InstalledPlugin[]) => void;
   busy: boolean;
-  pendingAction: string | null;
+  updateRunning: ActiveUpdateTask | null;
   pendingUpdateById: Map<string, UpdateNotice>;
-  updateFeedback: { scope: string; message: string; isError?: boolean } | null;
-  onCheckUpdates: (ids: string[], scope: string, actionKey: string) => Promise<void>;
-  onInstallUpdates: (ids: string[], scope: string, actionKey: string) => Promise<void>;
+  updateFeedback: UpdateFeedback | null;
+  onCheckUpdates: (ids: string[], scope: string, actionKey: string) => Promise<boolean>;
+  onInstallUpdates: (ids: string[], scope: string, actionKey: string, options?: InstallUpdateOptions) => Promise<boolean>;
 }) {
   const { sourceChecks: { progress } } = useHost();
   const ownProgress = progress?.scope.kind === "group" && progress.scope.key === group.key ? progress : null;
@@ -151,6 +152,7 @@ function SourceGroupDetail({ group, onSelectPlugin, onClose, onMark, busy, pendi
   for (const plugin of eligible) counts[plugin.sourceCheck?.state ?? "unchecked"]++;
   const groupPending = group.plugins.map(plugin => pendingUpdateById.get(plugin.meta.id)).filter((item): item is UpdateNotice => Boolean(item));
   const groupCheckFeedback = updateFeedback?.scope === `group:${group.key}` ? updateFeedback : null;
+  const updateBusy = Boolean(updateRunning);
 
   return <section className="source-group-detail" aria-label="分组详情">
     <header className="source-group-detail-header">
@@ -161,11 +163,11 @@ function SourceGroupDetail({ group, onSelectPlugin, onClose, onMark, busy, pendi
       <div className="source-group-detail-actions">
         <SourceCheckAction scope={{ kind: "group", key: group.key }} plugins={group.plugins} label="检测"
           disabled={busy || !eligible.length} ownProgress={ownProgress}/>
-        <Button size="sm" loading={pendingAction === `updates:group:${group.key}`} disabled={busy || !group.plugins.length}
+        <Button size="sm" loading={updateRunning?.actionKey === `updates:group:${group.key}`} disabled={busy || updateBusy || !group.plugins.length}
           onClick={() => void onCheckUpdates(group.plugins.map(plugin => plugin.meta.id), `group:${group.key}`, `updates:group:${group.key}`)}>
-          {pendingAction !== `updates:group:${group.key}` && <IRefresh size={14}/>}检查更新
+          {updateRunning?.actionKey !== `updates:group:${group.key}` && <IRefresh size={14}/>}检查更新
         </Button>
-        {groupPending.length > 0 && <Button variant="primary" size="sm" loading={pendingAction === `updates:install-group:${group.key}`} disabled={busy}
+        {groupPending.length > 0 && <Button variant="primary" size="sm" loading={updateRunning?.actionKey === `updates:install-group:${group.key}`} disabled={busy || updateBusy}
           onClick={() => void onInstallUpdates(groupPending.map(item => item.id), `group:${group.key}`, `updates:install-group:${group.key}`)}>
           更新（{groupPending.length}）
         </Button>}
@@ -278,12 +280,14 @@ export default function Plugins({onBack,focusId,importResultId,remoteImport}: {o
 function PluginManagement({ plugins, reload, focusId = "", importResultId, remoteImport, onBack }: { plugins: InstalledPlugin[]; reload: () => Promise<void>; focusId?: string; importResultId?: string; remoteImport?: RemoteImport; onBack: () => void }) {
   const { theme } = useGlassPreferences();
   const request = usePluginRequests();
-  const { plugins: installedPlugins, prefs, setPrefs, sourceChecks, pluginImport, pluginList, updates: hostUpdates, refreshUpdates } = useHost();
+  const { plugins: installedPlugins, prefs, setPrefs, sourceChecks, pluginImport, pluginUpdates, pluginList, updates: hostUpdates, refreshUpdates } = useHost();
   const drag = useRef<{ id: string; kind: "source" | "resolver"; pointerId: number; startY: number; y: number; timer: number; active: boolean; targetId: string; after: boolean } | null>(null);
   const [dragging, setDragging] = useState<{ id: string; offsetY: number } | null>(null), [dropTarget, setDropTarget] = useState<{ id: string; edge: "before" | "after" } | null>(null);
   const [error, setError] = useState(""), [pendingAction, setPendingAction] = useState<string | null>(null);
-  const [updateFeedback, setUpdateFeedback] = useState<{ scope: string; message: string; isError?: boolean } | null>(null);
   const busy = pendingAction !== null;
+  const updateRunning = pluginUpdates.running;
+  const updateFeedback = pluginUpdates.feedback;
+  const updateBusy = Boolean(updateRunning);
   const [selection, setSelection] = useState<DetailSelection | null>(focusId ? { kind: "plugin", id: focusId } : null);
   const [syncOpen, setSyncOpen] = useState(false);
   const [tab, setTab] = useState<"installed" | "import">(importResultId || remoteImport ? "import" : "installed");
@@ -296,81 +300,15 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
     catch (e) { setError(pluginError(e)); return false; }
     finally { setPendingAction(null); }
   };
-  const checkUpdatesFor = async (ids: string[], scope: string, actionKey: string) => {
-    if (!ids.length || busy) return;
-    setPendingAction(actionKey);
-    setError("");
-    setUpdateFeedback(null);
-    try {
-      const res = await request<{ preview: { token: string }; statuses: { id: string; status: "current" | "available" | "failed" | "noSource" | "skipped"; error?: { message: string } }[] }>("updates.check", { ids });
-      if (res.preview?.token) {
-        void pluginCommand("distribution.discard", { token: res.preview.token }).catch(() => {});
-      }
-      await refreshUpdates();
-      const available = res.statuses.filter(item => item.status === "available").length;
-      const failed = res.statuses.filter(item => item.status === "failed");
-      const noSource = res.statuses.filter(item => item.status === "noSource").length;
-      let message = "";
-      let isError = false;
-      if (ids.length === 1) {
-        const only = res.statuses[0];
-        if (!only || only.status === "current") message = "已是最新版本";
-        else if (only.status === "available") message = "发现新版本，可直接安装更新";
-        else if (only.status === "noSource") message = "没有远程更新地址，可通过导入替换文件";
-        else {
-          message = only.error?.message || "检查更新失败";
-          isError = only.status === "failed";
-        }
-      } else if (available > 0) {
-        message = `发现 ${available} 个插件有更新`;
-      } else if (failed.length === ids.length) {
-        message = failed[0]?.error?.message || "检查更新失败";
-        isError = true;
-      } else if (noSource === ids.length) {
-        message = "所选插件均没有远程更新地址";
-      } else {
-        const parts = ["已是最新版本"];
-        if (noSource > 0) parts.push(`${noSource} 个无更新地址`);
-        if (failed.length > 0) parts.push(`${failed.length} 个检查失败`);
-        message = parts.join(" · ");
-      }
-      setUpdateFeedback({ scope, message, isError });
-    } catch (e) {
-      setUpdateFeedback({ scope, message: pluginError(e), isError: true });
-    } finally {
-      setPendingAction(null);
-    }
-  };
-  const installUpdatesFor = async (ids: string[], scope: string, actionKey: string) => {
-    if (!ids.length || busy) return;
-    setPendingAction(actionKey);
-    setError("");
-    setUpdateFeedback(null);
-    try {
-      const state = await request<typeof hostUpdates>("updates.install", { ids });
-      await refreshUpdates();
-      await reload();
-      const installed = ids.filter(id => state.items.find(item => item.id === id)?.status === "installed").length;
-      const failed = ids.map(id => state.items.find(item => item.id === id)).filter(item => item?.status === "failed");
-      if (failed.length && installed === 0) {
-        setUpdateFeedback({ scope, message: failed[0]?.error?.message || "安装更新失败", isError: true });
-      } else if (failed.length) {
-        setUpdateFeedback({ scope, message: `已更新 ${installed} 个，${failed.length} 个失败`, isError: true });
-      } else if (installed > 0) {
-        setUpdateFeedback({ scope, message: ids.length === 1 ? "已更新到最新版本" : `已更新 ${installed} 个插件` });
-      }
-    } catch (e) {
-      setUpdateFeedback({ scope, message: pluginError(e), isError: true });
-    } finally {
-      setPendingAction(null);
-    }
-  };
+  const checkUpdatesFor = pluginUpdates.check;
+  const installUpdatesFor = pluginUpdates.install;
   const dismissUpdateFor = async (id: string, actionKey: string) => {
     if (busy) return;
     setPendingAction(actionKey);
     setError("");
     try {
       await request("updates.dismiss", { id });
+      pluginUpdates.forgetDeferred(id);
       await refreshUpdates();
     } catch (e) {
       setError(pluginError(e));
@@ -618,9 +556,9 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
             if (id === "resolver") setSourceFilter("all");
           }}/>}
         <div className="source-toolbar-actions">
-          {hasPlugins && <Button size="sm" className="source-update-trigger" loading={pendingAction === "updates:check-all"} disabled={busy}
+          {hasPlugins && <Button size="sm" className="source-update-trigger" loading={updateRunning?.actionKey === "updates:check-all"} disabled={busy || updateBusy}
             onClick={() => void checkUpdatesFor(plugins.map(p => p.meta.id), "all", "updates:check-all")}>
-            {pendingAction !== "updates:check-all" && <IRefresh size={16}/>}
+            {updateRunning?.actionKey !== "updates:check-all" && <IRefresh size={16}/>}
             更新
           </Button>}
           <Button variant="primary" size="sm" className="source-scan-trigger" disabled={busy || (progress?.running ? progress.stopped : !checkable.length)}
@@ -630,18 +568,31 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
           </Button>
         </div>
       </div>
-      {(pendingUpdateList.length > 0 || updateFeedback?.scope === "all") && <div className="plugin-update-banner" role="status">
+      {(pendingUpdateList.length > 0 || updateRunning || updateFeedback?.scope === "all") && <div className="plugin-update-banner" role="status">
         <div className="plugin-update-banner-text">
-          {pendingUpdateList.length > 0 && <strong>{pendingUpdateList.length} 个插件有更新{hostUpdates.policy.autoInstall ? "（将在播放结束后自动安装）" : ""}</strong>}
-          {updateFeedback?.scope === "all" && <span className={updateFeedback.isError ? "hpp-danger" : "hpp-muted"}>{updateFeedback.message}</span>}
+          {updateRunning ? <>
+            <LoadingSpinner size={13}/>
+            <strong>{updateRunning.kind === "check" ? "正在后台检查更新" : "正在后台安装更新"} {updateRunning.completed} / {updateRunning.total}</strong>
+            {updateRunning.currentName && <span className="hpp-muted">{updateRunning.currentName}</span>}
+          </> : <>
+            {pendingUpdateList.length > 0 && <strong>{pendingUpdateList.length} 个插件有更新{hostUpdates.policy.autoInstall ? "（将在播放结束后自动安装）" : ""}</strong>}
+            {updateFeedback?.scope === "all" && <span className={updateFeedback.isError ? "hpp-danger" : "hpp-muted"}>{updateFeedback.message}</span>}
+          </>}
         </div>
-        {pendingUpdateList.length > 0 && <div className="plugin-update-banner-actions">
-          <Button variant="primary" size="sm" loading={pendingAction === "updates:install-all"} disabled={busy}
-            onClick={() => void installUpdatesFor(pendingUpdateList.map(item => item.id), "all", "updates:install-all")}>
-            全部更新（{pendingUpdateList.length}）
-          </Button>
-          <Button size="sm" disabled={busy} onClick={() => setTab("import")}>详情</Button>
-        </div>}
+        <div className="plugin-update-banner-actions">
+          {updateRunning ? (
+            <Button size="sm" disabled={updateRunning.stopping} onClick={pluginUpdates.cancel}>
+              {updateRunning.stopping ? "取消中" : "取消"}
+            </Button>
+          ) : pendingUpdateList.length > 0 && <>
+            <Button variant="primary" size="sm" disabled={busy || updateBusy}
+              onClick={() => void installUpdatesFor(pendingUpdateList.map(item => item.id), "all", "updates:install-all")}>
+              全部更新（{pendingUpdateList.length}）
+            </Button>
+            <Button size="sm" disabled={busy} onClick={() => setTab("import")}>详情</Button>
+          </>}
+        </div>
+        {updateRunning && <progress aria-label="插件更新进度" max={updateRunning.total || 1} value={updateRunning.completed}/>}
       </div>}
       <div className="source-scan-feedback">
         <p className="source-scan-summary flex items-center gap-1.5" role="status">{progress?.running && <LoadingSpinner size={13}/>}{scanStatus}</p>
@@ -712,7 +663,7 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
     })()}</div>
     </div><aside className="refined-plugin-detail" hidden={!hasPlugins && !detailOpen}>{syncOpen ? <PluginConfigSync busy={busy} setBusy={next => setPendingAction(next ? "sync" : null)}/>
       : selectedGroup ? <SourceGroupDetail group={selectedGroup} onSelectPlugin={selectPlugin} onClose={closeDetail} onMark={openMarkDialog} busy={busy}
-          pendingAction={pendingAction} pendingUpdateById={pendingUpdateById} updateFeedback={updateFeedback}
+          updateRunning={updateRunning} pendingUpdateById={pendingUpdateById} updateFeedback={updateFeedback}
           onCheckUpdates={checkUpdatesFor} onInstallUpdates={installUpdatesFor}/>
       : selectedPlugin ? <section aria-label="插件详情">
       <div className="plugin-overview"><span className="refined-glyph" aria-hidden="true">{selectedPlugin.meta.kind === "resolver" ? <IPlugin size={26}/> : <ISource size={26}/>}</span><div>
@@ -779,8 +730,8 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
             )}
             <div className="plugin-maintenance-actions">
               {hasPendingUpdate && pluginUpdate && <>
-                <Button variant="primary" size="sm" loading={pendingAction === `updates:install:${selectedPlugin.meta.id}`} disabled={busy}
-                  onClick={() => void installUpdatesFor([selectedPlugin.meta.id], `plugin:${selectedPlugin.meta.id}`, `updates:install:${selectedPlugin.meta.id}`)}>
+                <Button variant="primary" size="sm" loading={updateRunning?.actionKey === `updates:install:${selectedPlugin.meta.id}`} disabled={busy || updateBusy}
+                  onClick={() => void installUpdatesFor([selectedPlugin.meta.id], `plugin:${selectedPlugin.meta.id}`, `updates:install:${selectedPlugin.meta.id}`, { deferPlaying: pluginUpdate.status !== "deferred" })}>
                   更新 v{pluginUpdate.version}
                 </Button>
                 <Button size="sm" loading={pendingAction === `updates:dismiss:${selectedPlugin.meta.id}`} disabled={busy}
@@ -788,9 +739,9 @@ function PluginManagement({ plugins, reload, focusId = "", importResultId, remot
                   忽略
                 </Button>
               </>}
-              <Button size="sm" loading={pendingAction === `updates:check:${selectedPlugin.meta.id}`} disabled={busy}
+              <Button size="sm" loading={updateRunning?.actionKey === `updates:check:${selectedPlugin.meta.id}`} disabled={busy || updateBusy}
                 onClick={() => void checkUpdatesFor([selectedPlugin.meta.id], `plugin:${selectedPlugin.meta.id}`, `updates:check:${selectedPlugin.meta.id}`)}>
-                {pendingAction !== `updates:check:${selectedPlugin.meta.id}` && <IRefresh size={16}/>}
+                {updateRunning?.actionKey !== `updates:check:${selectedPlugin.meta.id}` && <IRefresh size={16}/>}
                 检查更新
               </Button>
               {selectedPlugin.enabled && selectedPlugin.status !== "ready" && <Button size="sm" loading={pendingAction === `retry:${selectedPlugin.meta.id}`} disabled={busy}

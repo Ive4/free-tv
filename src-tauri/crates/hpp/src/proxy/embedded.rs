@@ -41,6 +41,7 @@ use url::Url;
 
 const LINK_GROUP: &str = "GLOBAL";
 const DEFAULT_PROXY_TEST_URL: &str = "https://cp.cloudflare.com/generate_204";
+const MAX_STRIPE_NODES: usize = 6;
 
 const RESERVED_ADAPTER_NAMES: [&str; 7] = [
     "DIRECT",
@@ -344,6 +345,7 @@ enum DialState {
     Ready(usize),
     Started,
     Tunneled(usize),
+    Pinned(usize),
     Failed,
 }
 
@@ -362,6 +364,7 @@ pub(crate) struct Dial {
     state: Mutex<DialState>,
     deadline: Instant,
     profile: String,
+    is_striped: bool,
 }
 
 impl Dial {
@@ -370,13 +373,29 @@ impl Dial {
             .scope(self.host_hook.clone(), async move {
                 let start = {
                     let mut state = self.state.lock().unwrap();
-                    let DialState::Ready(index) = *state else {
-                        return Err(MeowError::NoProxyAvailable);
-                    };
-                    *state = DialState::Started;
-                    index
+                    match *state {
+                        DialState::Ready(index) => {
+                            *state = DialState::Started;
+                            Ok(index)
+                        }
+                        DialState::Pinned(index) => Err(index),
+                        _ => return Err(MeowError::NoProxyAvailable),
+                    }
                 };
-                if start == 0 && self.candidates.len() >= 2 {
+                let start = match start {
+                    Ok(index) => index,
+                    Err(index) => {
+                        let deadline = Instant::now() + Duration::from_secs(10);
+                        return match self.dial_candidate(index, deadline).await {
+                            Ok(conn) => Ok(self.observe_conn(index, conn)),
+                            Err(err) => {
+                                self.fail_candidate(index, &err);
+                                Err(err)
+                            }
+                        };
+                    }
+                };
+                if !self.is_striped && start == 0 && self.candidates.len() >= 2 {
                     if let Some((store, member, override_ms)) = self.candidates[0].hedge.clone() {
                         if !rejected(self.candidates[0].adapter.as_ref())
                             && !rejected(self.candidates[1].adapter.as_ref())
@@ -513,7 +532,7 @@ impl Dial {
             .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into()))
     }
 
-    fn finish_connect(&self, index: usize, mut conn: Box<dyn ProxyConn>) -> Box<dyn ProxyConn> {
+    fn observe_conn(&self, index: usize, mut conn: Box<dyn ProxyConn>) -> Box<dyn ProxyConn> {
         let candidate = &self.candidates[index];
         if !is_exempt_adapter(candidate.adapter.as_ref()) {
             for (store, member) in &candidate.observers {
@@ -521,6 +540,11 @@ impl Dial {
                 conn = ObservedConn::wrap(conn, store.clone(), member.as_str().into());
             }
         }
+        conn
+    }
+
+    fn finish_connect(&self, index: usize, conn: Box<dyn ProxyConn>) -> Box<dyn ProxyConn> {
+        let conn = self.observe_conn(index, conn);
         *self.state.lock().unwrap() = DialState::Tunneled(index);
         conn
     }
@@ -563,13 +587,8 @@ impl Dial {
         }
     }
 
-    pub(super) fn response_path(&self) -> Option<String> {
-        let DialState::Tunneled(index) = *self.state.lock().unwrap() else {
-            return None;
-        };
-        let candidate = &self.candidates[index];
-        self.record(&candidate.members, true);
-        let adapter = &candidate.adapter;
+    fn candidate_path(&self, index: usize) -> Option<String> {
+        let adapter = &self.candidates[index].adapter;
         if adapter.has_configured_dialer()
             || matches!(
                 adapter.adapter_type(),
@@ -588,6 +607,60 @@ impl Dial {
         } else {
             format!("builtin:{}:{}", self.profile, adapter.name())
         })
+    }
+
+    pub(super) fn response_path(&self) -> Option<String> {
+        let index = match *self.state.lock().unwrap() {
+            DialState::Tunneled(index) | DialState::Pinned(index) => index,
+            _ => return None,
+        };
+        let candidate = &self.candidates[index];
+        self.record(&candidate.members, true);
+        self.candidate_path(index)
+    }
+
+    pub(super) fn promote_pinned(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let DialState::Tunneled(index) = *state else {
+            return false;
+        };
+        if self.candidate_path(index).is_none() {
+            return false;
+        }
+        self.record(&self.candidates[index].members, true);
+        *state = DialState::Pinned(index);
+        true
+    }
+
+    pub(super) fn fail_pinned(&self, error: &reqwest::Error) {
+        let mut state = self.state.lock().unwrap();
+        let DialState::Pinned(index) = *state else {
+            return;
+        };
+        let candidate = &self.candidates[index];
+        self.record_pinned_failure(&candidate.members);
+        if !is_exempt_adapter(candidate.adapter.as_ref()) {
+            for (store, member) in &candidate.observers {
+                if error.is_timeout() {
+                    store.record_soft_fault(member, FailureKind::TtfbStall);
+                } else {
+                    let io_err = MeowError::Io(io::Error::new(
+                        if peer_closed(error) {
+                            io::ErrorKind::ConnectionReset
+                        } else {
+                            io::ErrorKind::ConnectionAborted
+                        },
+                        "pooled proxy request failed",
+                    ));
+                    store.record_dial_failure(member, &io_err);
+                }
+            }
+        }
+        *state = DialState::Failed;
+    }
+
+    pub(super) fn is_failed(&self) -> bool {
+        matches!(*self.state.lock().unwrap(), DialState::Failed)
     }
 
     async fn dial_addresses(
@@ -658,6 +731,9 @@ impl Dial {
             }
             if success {
                 choices.failed.remove(&key);
+                if self.is_striped {
+                    continue;
+                }
                 if choices
                     .winners
                     .get(group)
@@ -674,6 +750,18 @@ impl Dial {
                     (self.sequence, Instant::now() + Duration::from_secs(30)),
                 );
             }
+        }
+    }
+
+    fn record_pinned_failure(&self, members: &[(String, String)]) {
+        let mut choices = self.choices.lock().unwrap();
+        let seq = choices.sequence.wrapping_add(1);
+        choices.sequence = seq;
+        let retry_after = Instant::now() + Duration::from_secs(30);
+        for (group, node) in members {
+            choices
+                .failed
+                .insert((group.clone(), node.clone()), (seq, retry_after));
         }
     }
 }
@@ -918,6 +1006,244 @@ fn collect_candidates(
             }
             ctx.path.pop();
         }
+    }
+}
+
+struct StripeContext<'a> {
+    table: &'a RouteTable,
+    metadata: &'a Metadata,
+    pins: &'a BTreeMap<String, String>,
+    choices: &'a Choices,
+    limit: usize,
+    seen: &'a mut HashSet<String>,
+    path: &'a mut Vec<(String, String)>,
+    observers: &'a mut Vec<(Arc<MemberQualityStore>, String)>,
+}
+
+fn delay_rank(delay: u16) -> (bool, u16) {
+    let untested = delay == 0;
+    (untested, if untested { u16::MAX } else { delay })
+}
+
+fn stripe_leaf_usable(adapter: &dyn ProxyAdapter) -> bool {
+    !rejected(adapter)
+        && !is_exempt_adapter(adapter)
+        && !adapter.has_configured_dialer()
+        && adapter.adapter_type() != AdapterType::Relay
+}
+
+fn push_stripe_leaf(
+    member: Arc<dyn Proxy>,
+    ctx: &mut StripeContext<'_>,
+    candidates: &mut Vec<Candidate>,
+) {
+    if candidates.len() >= ctx.limit || !member.alive() {
+        return;
+    }
+    let name = member.name();
+    if !stripe_leaf_usable(member.as_ref()) || ctx.seen.contains(name) {
+        return;
+    }
+    let last_delay = ctx
+        .table
+        .proxies
+        .get(name)
+        .map_or(0, |p| p.last_delay());
+    ctx.seen.insert(name.to_owned());
+    candidates.push(Candidate {
+        adapter: member,
+        last_delay,
+        members: ctx.path.clone(),
+        observers: ctx.observers.clone(),
+        hedge: None,
+    });
+}
+
+fn collect_stripe_candidates(
+    adapter: Arc<dyn ProxyAdapter>,
+    ctx: &mut StripeContext<'_>,
+    candidates: &mut Vec<Candidate>,
+) {
+    if candidates.len() >= ctx.limit {
+        return;
+    }
+    if !selectable(adapter.as_ref()) {
+        if !stripe_leaf_usable(adapter.as_ref()) {
+            return;
+        }
+        let name = adapter.name();
+        if let Some(proxy) = ctx.table.proxies.get(name).cloned() {
+            if !proxy.alive() || !ctx.seen.insert(name.to_owned()) {
+                return;
+            }
+            candidates.push(Candidate {
+                adapter,
+                last_delay: proxy.last_delay(),
+                members: ctx.path.clone(),
+                observers: ctx.observers.clone(),
+                hedge: None,
+            });
+        }
+        return;
+    }
+
+    let group = adapter.name().to_owned();
+    let Some(group_proxy) = ctx.table.proxies.get(group.as_str()).cloned() else {
+        return;
+    };
+    group_proxy.record_use(ctx.metadata);
+    let Some(mut names) = group_proxy.members() else {
+        return;
+    };
+    let member_map: HashMap<String, Arc<dyn Proxy>> = group_proxy
+        .member_proxies()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|member| (member.name().to_owned(), member))
+        .collect();
+    let lookup_member = |name: &str| member_map.get(name).or_else(|| ctx.table.proxies.get(name));
+    let now = Instant::now();
+    let is_failed = |name: &str| {
+        ctx.choices
+            .failed
+            .get(&(group.clone(), name.to_owned()))
+            .is_some_and(|(_, retry_after)| *retry_after > now)
+    };
+
+    if let Some(pinned) = ctx.pins.get(&group).cloned() {
+        let Some(pinned_member) = lookup_member(&pinned).cloned() else {
+            return;
+        };
+        if ctx.path.iter().any(|(parent, _)| parent == &pinned) {
+            return;
+        }
+        if selectable(pinned_member.as_ref()) {
+            ctx.path.push((group, pinned));
+            collect_stripe_candidates(pinned_member, ctx, candidates);
+            ctx.path.pop();
+            return;
+        }
+        if rejected(pinned_member.as_ref()) || is_exempt_adapter(pinned_member.as_ref()) {
+            return;
+        }
+        if !is_failed(&pinned) {
+            ctx.path.push((group.clone(), pinned.clone()));
+            push_stripe_leaf(pinned_member, ctx, candidates);
+            ctx.path.pop();
+        }
+        let mut siblings: Vec<String> = names.into_iter().filter(|n| n != &pinned).collect();
+        siblings.sort_by_key(|name| {
+            lookup_member(name.as_str()).map_or(delay_rank(0), |m| delay_rank(m.last_delay()))
+        });
+        for name in siblings {
+            if candidates.len() >= ctx.limit {
+                break;
+            }
+            if is_failed(&name) {
+                continue;
+            }
+            let Some(member) = lookup_member(name.as_str()).cloned() else {
+                continue;
+            };
+            if selectable(member.as_ref()) {
+                continue;
+            }
+            ctx.path.push((group.clone(), name));
+            push_stripe_leaf(member, ctx, candidates);
+            ctx.path.pop();
+        }
+        return;
+    }
+
+    let mut group_quality: Option<Arc<MemberQualityStore>> = None;
+    if let Some(auto_group) = group_proxy
+        .as_any()
+        .and_then(|any| any.downcast_ref::<AutoGroup>())
+    {
+        let std_now = std::time::Instant::now();
+        let primary = auto_group.unwrap_proxy(ctx.metadata, false);
+        let primary_name = primary.as_ref().map(|p| p.name().to_owned());
+        let store = Arc::clone(auto_group.quality_store());
+        let preferred = ctx
+            .choices
+            .winners
+            .get(&group)
+            .map(|(node, _)| node.as_str());
+        names.retain(|node| {
+            !is_failed(node)
+                && lookup_member(node.as_str()).is_some_and(|m| {
+                    m.alive()
+                        && (is_exempt_member(m) || store.is_available_at(node, std_now))
+                })
+        });
+        names.sort_by(|a, b| {
+            let rank = |node: &String| {
+                let not_primary = primary_name.as_deref().is_some_and(|p| p != node);
+                let cost = lookup_member(node.as_str())
+                    .and_then(|m| store.effective_cost_ms_at(node, m.last_delay(), std_now))
+                    .unwrap_or(f64::INFINITY);
+                let not_winner = preferred.is_some_and(|selected| selected != node);
+                (not_primary, cost, not_winner)
+            };
+            let ra = rank(a);
+            let rb = rank(b);
+            ra.0.cmp(&rb.0)
+                .then_with(|| ra.1.total_cmp(&rb.1))
+                .then_with(|| ra.2.cmp(&rb.2))
+        });
+        group_quality = Some(store);
+    } else if adapter.adapter_type() == AdapterType::LoadBalance
+        || adapter.adapter_type() == AdapterType::UrlTest
+    {
+        names.retain(|node| !is_failed(node));
+        names.sort_by_key(|name| {
+            lookup_member(name.as_str()).map_or(delay_rank(0), |m| delay_rank(m.last_delay()))
+        });
+    } else {
+        let preferred = ctx
+            .choices
+            .winners
+            .get(&group)
+            .map(|(node, _)| node.as_str());
+        let current = group_proxy.current();
+        let target = preferred.or_else(|| {
+            (adapter.adapter_type() == AdapterType::Fallback)
+                .then_some(current.as_deref())
+                .flatten()
+        });
+        names.retain(|node| !is_failed(node));
+        names.sort_by_key(|node| target.is_some_and(|selected| selected != node));
+    }
+
+    for name in names {
+        if candidates.len() >= ctx.limit {
+            break;
+        }
+        if ctx.path.iter().any(|(parent, _)| parent == &name) {
+            continue;
+        }
+        let Some(member) = lookup_member(name.as_str()).cloned() else {
+            continue;
+        };
+        if !member.alive() {
+            continue;
+        }
+        ctx.path.push((group.clone(), name.clone()));
+        let pushed_observer = if let Some(ref store) = group_quality {
+            ctx.observers.push((Arc::clone(store), name));
+            true
+        } else {
+            false
+        };
+        if selectable(member.as_ref()) {
+            collect_stripe_candidates(member, ctx, candidates);
+        } else {
+            push_stripe_leaf(member, ctx, candidates);
+        }
+        if pushed_observer {
+            ctx.observers.pop();
+        }
+        ctx.path.pop();
     }
 }
 
@@ -1244,7 +1570,7 @@ impl Engine {
         Some(if adapter.adapter_type() == AdapterType::Direct {
             "direct".into()
         } else {
-            format!("builtin:{}:{}", profile.id, adapter.name())
+            format!("builtin:{}:{}", profile.cache_id(), adapter.name())
         })
     }
 
@@ -1322,7 +1648,9 @@ impl Engine {
             .clone()
             .ok_or("代理设置尚未初始化")?;
         let geodata_dir = state_path.with_file_name("proxy-geodata");
-        let provider_cache_dir = state_path.with_file_name("proxy-providers");
+        let provider_cache_dir = state_path
+            .with_file_name("proxy-providers")
+            .join(profile.provider_dir_id());
         std::fs::create_dir_all(&provider_cache_dir)
             .map_err(|_| "无法创建内置代理缓存目录")?;
         sanitize_raw_config(&mut raw, &adapters, &domain_rule_providers, &geodata_dir)?;
@@ -1454,14 +1782,68 @@ impl Engine {
         }))
     }
 
-    pub(super) async fn configure(
+    pub(super) async fn stripe_egresses(
         &self,
-        builder: reqwest::ClientBuilder,
         profile: &Builtin,
         target: &Url,
+        max_nodes: usize,
+    ) -> Vec<(String, String)> {
+        let Some(host) = target.host_str().map(|h| h.trim_matches(['[', ']'])) else {
+            return Vec::new();
+        };
+        let Some(port) = target.port_or_known_default() else {
+            return Vec::new();
+        };
+        let metadata = Metadata {
+            host: host.into(),
+            dst_ip: host.parse::<IpAddr>().ok(),
+            dst_port: port,
+            ..Default::default()
+        };
+        let Some(selected) = self.tunnel.inner().resolve_proxy(&metadata).await else {
+            return Vec::new();
+        };
+        if rejected(selected.adapter.as_ref()) || is_exempt_adapter(selected.adapter.as_ref()) {
+            return Vec::new();
+        }
+        let limit = max_nodes.clamp(1, MAX_STRIPE_NODES);
+        let candidates = {
+            let choices = self.choices.lock().unwrap();
+            let mut candidates = Vec::with_capacity(limit);
+            let mut seen = HashSet::new();
+            let mut path = Vec::new();
+            let mut observers = Vec::new();
+            let mut ctx = StripeContext {
+                table: &selected.route,
+                metadata: &metadata,
+                pins: &profile.nodes,
+                choices: &choices,
+                limit,
+                seen: &mut seen,
+                path: &mut path,
+                observers: &mut observers,
+            };
+            collect_stripe_candidates(selected.adapter, &mut ctx, &mut candidates);
+            candidates
+        };
+        if candidates.len() < 2 {
+            return Vec::new();
+        }
+        candidates
+            .into_iter()
+            .map(|candidate| {
+                let name = candidate.adapter.name().to_owned();
+                let egress = format!("builtin:{}:{}", profile.cache_id(), name);
+                (name, egress)
+            })
+            .collect()
+    }
+
+    async fn resolve_configure_target(
+        &self,
+        target: &Url,
         addresses: &[SocketAddr],
-        strict: bool,
-    ) -> Result<(reqwest::ClientBuilder, Arc<Dial>), String> {
+    ) -> Result<(String, bool, Metadata, Vec<SocketAddr>, meow_tunnel::tunnel::ResolvedTarget), String> {
         let is_ip_literal = matches!(target.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)));
         let host = target
             .host_str()
@@ -1532,6 +1914,19 @@ impl Engine {
                 }
             }
         }
+        Ok((host.to_owned(), is_ip_literal, metadata, dial_addresses, selected))
+    }
+
+    pub(super) async fn configure(
+        &self,
+        builder: reqwest::ClientBuilder,
+        profile: &Builtin,
+        target: &Url,
+        addresses: &[SocketAddr],
+        strict: bool,
+    ) -> Result<(reqwest::ClientBuilder, Arc<Dial>), String> {
+        let (host, is_ip_literal, metadata, dial_addresses, selected) =
+            self.resolve_configure_target(target, addresses).await?;
         let (sequence, candidates) = {
             let mut choices = self.choices.lock().unwrap();
             choices.sequence = choices.sequence.wrapping_add(1);
@@ -1557,7 +1952,7 @@ impl Engine {
             return Err("目标被内置代理规则拒绝".into());
         }
         let dial = Arc::new(Dial {
-            host: host.to_owned(),
+            host,
             port: metadata.dst_port,
             cancel: CancellationToken::new(),
             is_ip_literal,
@@ -1570,7 +1965,92 @@ impl Engine {
             sequence,
             state: Mutex::new(DialState::Ready(0)),
             deadline: Instant::now() + Duration::from_secs(8),
-            profile: profile.id.clone(),
+            profile: profile.cache_id().to_owned(),
+            is_striped: false,
+        });
+        let ingress = self
+            .ingress
+            .get_or_try_init(|| async { super::ingress::Ingress::bind().await.map(Arc::new) })
+            .await?;
+        Ok((ingress.configure(builder, dial.clone())?, dial))
+    }
+
+    pub(super) async fn configure_for_node(
+        &self,
+        builder: reqwest::ClientBuilder,
+        profile: &Builtin,
+        target: &Url,
+        addresses: &[SocketAddr],
+        strict: bool,
+        preferred_node: &str,
+    ) -> Result<(reqwest::ClientBuilder, Arc<Dial>), String> {
+        let (host, is_ip_literal, metadata, dial_addresses, selected) =
+            self.resolve_configure_target(target, addresses).await?;
+        let (sequence, candidates, is_striped) = {
+            let mut choices = self.choices.lock().unwrap();
+            choices.sequence = choices.sequence.wrapping_add(1);
+            let mut candidates = Vec::with_capacity(MAX_STRIPE_NODES);
+            let mut seen = HashSet::new();
+            let mut path = Vec::new();
+            let mut observers = Vec::new();
+            let mut ctx = StripeContext {
+                table: &selected.route,
+                metadata: &metadata,
+                pins: &profile.nodes,
+                choices: &choices,
+                limit: MAX_STRIPE_NODES,
+                seen: &mut seen,
+                path: &mut path,
+                observers: &mut observers,
+            };
+            collect_stripe_candidates(selected.adapter.clone(), &mut ctx, &mut candidates);
+            let is_striped = !candidates.is_empty();
+            if is_striped {
+                if let Some(pos) = candidates
+                    .iter()
+                    .position(|candidate| candidate.adapter.name() == preferred_node)
+                {
+                    let chosen = candidates.remove(pos);
+                    candidates.insert(0, chosen);
+                }
+            } else {
+                let mut ctx = CandidateContext {
+                    table: &selected.route,
+                    metadata: &metadata,
+                    pins: &profile.nodes,
+                    choices: &choices,
+                    hedge_options: &self.hedge_options,
+                    max_candidates: 2,
+                    path: Vec::new(),
+                    observers: Vec::new(),
+                    hedge: None,
+                };
+                collect_candidates(selected.adapter, &mut ctx, &mut candidates);
+            }
+            (choices.sequence, candidates, is_striped)
+        };
+        if candidates
+            .first()
+            .is_some_and(|candidate| rejected(candidate.adapter.as_ref()))
+        {
+            return Err("目标被内置代理规则拒绝".into());
+        }
+        let dial = Arc::new(Dial {
+            host,
+            port: metadata.dst_port,
+            cancel: CancellationToken::new(),
+            is_ip_literal,
+            strict,
+            dns_resolver: self.dns.then(|| self.tunnel.resolver()),
+            host_hook: self.host_hook.clone(),
+            candidates,
+            addresses: dial_addresses,
+            choices: self.choices.clone(),
+            sequence,
+            state: Mutex::new(DialState::Ready(0)),
+            deadline: Instant::now() + Duration::from_secs(8),
+            profile: profile.cache_id().to_owned(),
+            is_striped,
         });
         let ingress = self
             .ingress

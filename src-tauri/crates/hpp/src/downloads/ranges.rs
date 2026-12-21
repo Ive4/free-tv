@@ -95,6 +95,10 @@ impl RangeSet {
         total > 0 && self.0.len() == 1 && self.0[0] == (0, total)
     }
 
+    pub(crate) fn is_range_covered(&self, start: u64, end: u64) -> bool {
+        start >= end || self.available_from(start).is_some_and(|avail| avail >= end)
+    }
+
     pub(crate) fn clamp_to_len(&mut self, file_len: u64) {
         self.0.retain_mut(|(s, e)| {
             if *s >= file_len {
@@ -147,6 +151,8 @@ mod tests {
         assert_eq!(set.next_gap(350, 500), Some((100, 300)));
         set.add(100, 300);
         assert_eq!(set.next_gap(200, 500), None);
+        assert!(set.is_range_covered(100, 400));
+        assert!(set.is_range_covered(200, 200));
         assert!(set.is_complete(500));
         assert!(!set.is_complete(501));
     }

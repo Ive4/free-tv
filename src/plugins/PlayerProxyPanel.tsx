@@ -95,16 +95,22 @@ function usePlayerProxy(pluginId?: string) {
   };
 
   const saveAppConfig = (
-    next: { source: ProxySource; policy: ProxyPolicy; url?: string; nodes?: Record<string, string> },
+    next: { source: ProxySource; policy: ProxyPolicy; url?: string; profileId?: string; nodes?: Record<string, string> },
     successText = "代理设置已更新",
   ) => {
     void runMutation(async () => {
-      const saved = await pluginCommand<ProxyConfig>("proxy.set", {
+      const payload: Record<string, unknown> = {
         source: next.source,
         policy: next.policy,
         url: next.source === "custom" ? (next.url ?? "") : "",
-        nodes: next.nodes ?? config?.profile?.nodes,
-      });
+      };
+      if (next.profileId) payload.profileId = next.profileId;
+      if (next.nodes !== undefined) {
+        payload.nodes = next.nodes;
+      } else if (!next.profileId && config?.profile?.nodes) {
+        payload.nodes = config.profile.nodes;
+      }
+      const saved = await pluginCommand<ProxyConfig>("proxy.set", payload);
       if (mounted.current) setConfig(saved);
     }, successText);
   };
@@ -240,6 +246,7 @@ export function PlayerProxyPanel({
   const activeSource = sourceDraft ?? config?.source ?? "system";
   const nodeTest = useProxyNodeTest({
     profile: activeSource === "builtin" ? (config?.profile ?? null) : null,
+    profileId: activeSource === "builtin" ? (config?.activeProfileId ?? config?.profile?.id) : undefined,
   });
   const openAdvanced = () => {
     nodeTest.stopTest();
@@ -384,12 +391,47 @@ export function PlayerProxyPanel({
             <div className="hg-player-proxy-builtin">
               {config.profile ? (
                 <>
-                  <div className="hg-player-proxy-profile">
-                    <span>{config.profile.name}</span>
-                    <Button size="sm" disabled={busy} onClick={openAdvanced}>
-                      管理配置
-                    </Button>
-                  </div>
+                  {config.profiles.length > 1 ? (
+                    <div className="hg-player-proxy-profile is-selectable">
+                      <label className="hg-player-proxy-field hg-player-proxy-profile-select">
+                        <span>代理配置</span>
+                        <GlassNativeSelect
+                          forcedTheme={forcedTheme}
+                          aria-label="代理配置"
+                          value={config.activeProfileId ?? config.profile.id}
+                          disabled={busy}
+                          onChange={event => {
+                            const nextId = event.target.value;
+                            if (!nextId || nextId === (config.activeProfileId ?? config.profile?.id)) return;
+                            const nextName = config.profiles.find(item => item.id === nextId)?.name;
+                            nodeTest.stopTest();
+                            saveAppConfig(
+                              {
+                                source: "builtin",
+                                policy: config.policy,
+                                profileId: nextId,
+                              },
+                              nextName ? `已切换至 ${nextName}` : "已切换代理配置",
+                            );
+                          }}
+                        >
+                          {config.profiles.map(item => (
+                            <option key={item.id} value={item.id}>{item.name}</option>
+                          ))}
+                        </GlassNativeSelect>
+                      </label>
+                      <Button size="sm" disabled={busy} onClick={openAdvanced}>
+                        管理配置
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="hg-player-proxy-profile">
+                      <span>{config.profile.name}</span>
+                      <Button size="sm" disabled={busy} onClick={openAdvanced}>
+                        管理配置
+                      </Button>
+                    </div>
+                  )}
                   <ProxyNodeGroups
                     compact
                     forcedTheme={forcedTheme}

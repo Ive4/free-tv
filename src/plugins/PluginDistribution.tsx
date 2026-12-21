@@ -17,7 +17,7 @@ import { usePluginRequests } from "./usePluginRequests";
 import type { ActiveImport } from "./usePluginImport";
 import { useHost } from "./HostContext";
 import { platform } from "../environment";
-import type { ImportKind, Subscription, SubscriptionKind } from "./updateClient";
+import type { ImportKind, Subscription, SubscriptionKind, UpdateStatus } from "./updateClient";
 import { SourceCheckLabel } from "./sourceGroups";
 import ImportComparePanel from "./ImportComparePanel";
 import { IChevronDown, IFileText, ILink, IList, IRefresh } from "../icons";
@@ -49,7 +49,6 @@ export interface ImportPreview {
   loading?: PreviewLoadingState;
 }
 export type RemoteImport = { kind: "locations"; locations: string[] } | { kind: "preview"; preview: ImportPreview };
-interface UpdateStatus { id: string; status: "current" | "available" | "failed" | "noSource"; error?: PluginFailure }
 type ReadKind = ImportKind | "auto";
 type ExpandedCompare = { scope: "preview" | "result"; key: string; mode: "diff" | "probe" };
 type PreviewReadState = { kind: string; label: string; requestId: string; changedOnly: boolean };
@@ -864,15 +863,33 @@ export default function PluginDistribution({ plugins, reload, active, importResu
         <Button size="sm" loading={blockingWork?.kind === `remove-sub:${subscription.id}`} disabled={blockingBusy} onClick={() => void run(`remove-sub:${subscription.id}`, "正在取消订阅…", async () => { await request("subscriptions.remove", { id: subscription.id }); await host.refreshUpdates(); })}>取消订阅 · {subscription.name}</Button></div>) : <p className="hpp-muted">远程来源列表可在导入预览中保存为订阅。</p>}
     </section>
     <section className="hpp-update-queue" aria-label="插件更新队列"><div className="hpp-section-title"><h2><IRefresh size={18}/>插件更新</h2>
-        <Button size="sm" loading={blockingWork?.kind === "updates-check"} disabled={blockingBusy || !plugins.length} onClick={() => void run("updates-check", "正在检查插件更新…", async () => {
-          const result = await request<{ preview: ImportPreview; statuses: UpdateStatus[] }>("updates.check", { ids: plugins.map(p => p.meta.id) });
-          replacePreview(result.preview.items.length ? result.preview : null); if (!result.preview.items.length) discardTokenWhenIdle(result.preview.token);
-          setUpdates(result.statuses);
-          await host.refreshUpdates();
+        <Button size="sm" loading={host.pluginUpdates.running?.actionKey === "updates:distribution-check"} disabled={blockingBusy || Boolean(host.pluginUpdates.running) || !plugins.length} onClick={() => void host.pluginUpdates.check<ImportPreview>(plugins.map(p => p.meta.id), "distribution", "updates:distribution-check", {
+          keepPreview: true,
+          onPreview: (nextPreview, statuses) => {
+            if (!mounted.current) return false;
+            setUpdates(statuses);
+            if (nextPreview.items.length) {
+              replacePreview(nextPreview);
+              return true;
+            }
+            replacePreview(null);
+            return false;
+          },
         })}>检查更新</Button>
-    </div>{host.updates.items.map(item => <div className="hpp-subscription" key={item.id}><div><strong>{item.name} · v{item.version}</strong><small>{item.error?.message || ({available:"有新版本",deferred:"等待播放结束后安装",installed:"已更新",current:"已是此版本或更高版本",failed:"更新失败，可重新检查或恢复上一版本"})[item.status]}</small></div>
-      {["available","deferred"].includes(item.status)&&<Button size="sm" loading={blockingWork?.kind === `update-install:${item.id}`} disabled={blockingBusy} onClick={() => void run(`update-install:${item.id}`, "正在安装插件更新…", async () => { await request("updates.install", { ids: [item.id] }); if (preview?.updatesOnly) replacePreview(null); await host.refreshUpdates(); await reload(); })}>安装更新 · {item.name}</Button>}
-      <Button size="sm" loading={blockingWork?.kind === `update-dismiss:${item.id}`} disabled={blockingBusy} onClick={() => void run(`update-dismiss:${item.id}`, "正在忽略更新…", async () => { await request("updates.dismiss", { id: item.id }); await host.refreshUpdates(); })}>忽略更新 · {item.name}</Button>
+    </div>
+    {host.pluginUpdates.running && <div className="hpp-subscription" role="status">
+      <div className="inline-flex items-center gap-2">
+        <LoadingSpinner size={13}/>
+        <strong>{host.pluginUpdates.running.kind === "check" ? "正在后台检查更新" : "正在后台安装更新"} {host.pluginUpdates.running.completed} / {host.pluginUpdates.running.total}</strong>
+        {host.pluginUpdates.running.currentName && <small>{host.pluginUpdates.running.currentName}</small>}
+      </div>
+      <Button size="sm" disabled={host.pluginUpdates.running.stopping} onClick={host.pluginUpdates.cancel}>
+        {host.pluginUpdates.running.stopping ? "取消中" : "取消"}
+      </Button>
+    </div>}
+    {host.updates.items.map(item => <div className="hpp-subscription" key={item.id}><div><strong>{item.name} · v{item.version}</strong><small>{item.error?.message || ({available:"有新版本",deferred:"等待播放结束后安装",installed:"已更新",current:"已是此版本或更高版本",failed:"更新失败，可重新检查或恢复上一版本"})[item.status]}</small></div>
+      {["available","deferred"].includes(item.status)&&<Button size="sm" loading={host.pluginUpdates.running?.actionKey === `updates:install:${item.id}`} disabled={blockingBusy || Boolean(host.pluginUpdates.running)} onClick={() => void host.pluginUpdates.install([item.id], "distribution", `updates:install:${item.id}`, { deferPlaying: item.status !== "deferred" }).then(ok => { if (ok && mounted.current && preview?.updatesOnly) replacePreview(null); })}>安装更新 · {item.name}</Button>}
+      <Button size="sm" loading={blockingWork?.kind === `update-dismiss:${item.id}`} disabled={blockingBusy} onClick={() => void run(`update-dismiss:${item.id}`, "正在忽略更新…", async () => { await request("updates.dismiss", { id: item.id }); host.pluginUpdates.forgetDeferred(item.id); await host.refreshUpdates(); })}>忽略更新 · {item.name}</Button>
     </div>)}</section>
   </div>;
 }

@@ -816,3 +816,41 @@ export default hg => ({
     assert!(prompt.contains("站点覆写（siteOverride）：https://landing.example -> https://mirror.example"));
     assert!(prompt.contains("仅调整 `endpoints.list()` 的数组顺序不会切换掉已选 `endpoint.id`"));
 }
+
+#[tokio::test]
+async fn image_diagnostics_json_preserves_empty_arrays_after_successful_loads() {
+    let (base, _state, server) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    manager
+        .import_code(base_plugin("fixture.diag_ok", &base), None, false)
+        .await
+        .unwrap();
+
+    let prep = dispatch(
+        &manager,
+        "assets.prepare".into(),
+        json!({ "id": "fixture.diag_ok", "assets": [{ "url": format!("{base}/plain.png") }] }),
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let resp = client
+        .get(prep["urls"][0].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    manager
+        .sessions
+        .release(prep["sessionId"].as_str().unwrap());
+
+    let list = dispatch(&manager, "list".into(), json!({})).await.unwrap();
+    let diag = &list[0]["imageDiagnostics"];
+    assert_eq!(diag["okCount"], 1);
+    assert_eq!(diag["failCount"], 0);
+    assert_eq!(diag["affectedHosts"], json!([]));
+    assert_eq!(diag["samples"], json!([]));
+
+    server.abort();
+}

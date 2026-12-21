@@ -374,7 +374,7 @@ pub(super) fn rewrite(
             .refresh_input
             .as_ref()
             .is_some_and(|input| input.method == "media.resolvePlayback");
-    rewrite_hls(text, |raw, kind| {
+    let rewritten = rewrite_hls(text, |raw, kind| {
         let url = final_url
             .join(raw)
             .map_err(|_| PluginError::invalid("HLS 子资源 URL 无效"))?;
@@ -387,6 +387,55 @@ pub(super) fn rewrite(
             ..resource.clone()
         })?;
         Ok(format!("{base}/hpp/{id}/{index}?v={}", session.version))
-    })
-    .map(String::into_bytes)
+    })?;
+    if is_ended(text) && !byterange && session.is_vod() {
+        let entries = collect_hls_entries(&rewritten);
+        if !entries.is_empty() {
+            session.hls_prefetch.register_playlist(entries);
+        }
+    }
+    Ok(rewritten.into_bytes())
+}
+
+fn collect_hls_entries(rewritten: &str) -> Vec<super::hls_prefetch::HlsSegmentEntry> {
+    let parse_idx = |raw: &str| {
+        raw.trim()
+            .split('?')
+            .next()?
+            .rsplit('/')
+            .next()?
+            .parse::<usize>()
+            .ok()
+    };
+    let uri = regex::Regex::new(r#"URI="([^"]*)""#).unwrap();
+    let attr = |line: &str| uri.captures(line).and_then(|c| parse_idx(&c[1]));
+    let mut entries = Vec::new();
+    let (mut key_idx, mut map_idx) = (None, None);
+    let mut next_playlist = false;
+    for line in rewritten.lines().map(str::trim) {
+        if line.starts_with("#EXT-X-KEY:") {
+            key_idx = if line.contains("METHOD=NONE") {
+                None
+            } else {
+                attr(line)
+            };
+        } else if line.starts_with("#EXT-X-MAP:") {
+            map_idx = attr(line);
+        } else if line.starts_with("#EXT-X-STREAM-INF:") {
+            next_playlist = true;
+        } else if !line.starts_with('#') && !line.is_empty() {
+            if next_playlist {
+                next_playlist = false;
+                continue;
+            }
+            if let Some(resource_idx) = parse_idx(line) {
+                entries.push(super::hls_prefetch::HlsSegmentEntry {
+                    resource_idx,
+                    key_idx,
+                    map_idx,
+                });
+            }
+        }
+    }
+    entries
 }

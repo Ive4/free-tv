@@ -890,3 +890,218 @@ async fn remove_streaming_download_releases_session_and_deletes_dir() {
     source.release.notify_waiters();
     server.abort();
 }
+
+#[tokio::test]
+async fn progressive_download_uses_parallel_range_workers() {
+    use std::collections::HashSet;
+    const FILE_SIZE: usize = 6 * 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let bytes: Vec<u8> = (0..FILE_SIZE).map(|i| ((i * 37 + 11) % 251) as u8).collect();
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let offsets = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/parallel.mp4", listener.local_addr().unwrap());
+    let router = {
+        let bytes = bytes.clone();
+        let active = active.clone();
+        let peak = peak.clone();
+        let offsets = offsets.clone();
+        Router::new().route(
+            "/parallel.mp4",
+            get(move |request: Request| {
+                let bytes = bytes.clone();
+                let active = active.clone();
+                let peak = peak.clone();
+                let offsets = offsets.clone();
+                async move {
+                    let (start, end) = if let Some(range) = request
+                        .headers()
+                        .get(header::RANGE)
+                        .and_then(|v| v.to_str().ok())
+                    {
+                        let (s, e) = range
+                            .strip_prefix("bytes=")
+                            .unwrap()
+                            .split_once('-')
+                            .unwrap();
+                        let s: usize = s.parse().unwrap();
+                        let e: usize = e.parse().unwrap_or(FILE_SIZE - 1).min(FILE_SIZE - 1);
+                        (s, e)
+                    } else {
+                        (0, FILE_SIZE - 1)
+                    };
+                    offsets.lock().unwrap().push(start);
+                    let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(cur, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    (
+                        StatusCode::PARTIAL_CONTENT,
+                        [
+                            (header::CONTENT_TYPE, "video/mp4".to_owned()),
+                            (header::ETAG, "\"parallel-v1\"".to_owned()),
+                            (header::CONTENT_RANGE, format!("bytes {start}-{end}/{FILE_SIZE}")),
+                        ],
+                        bytes[start..=end].to_vec(),
+                    )
+                }
+            }),
+        )
+    };
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let host = host(dir.path()).await;
+    let media = prepare(&host, &url, "ep-parallel").await;
+    let task = dispatch(
+        &host,
+        "download.add",
+        json!({"sessionId":media["sessionId"],"version":media["version"],"title":"并发范围测试"}),
+    )
+    .await
+    .unwrap();
+    wait_item(&host, |item| item["id"] == task["id"] && item["state"] == "complete").await;
+    server.abort();
+
+    assert!(
+        peak.load(Ordering::SeqCst) >= 3,
+        "expected peak concurrent Range requests >= 3, got {}",
+        peak.load(Ordering::SeqCst)
+    );
+    let recorded = offsets.lock().unwrap().clone();
+    let unique: HashSet<usize> = recorded.iter().copied().collect();
+    assert_eq!(recorded.len(), unique.len(), "duplicate byte offsets requested: {recorded:?}");
+
+    let offline = dispatch(&host, "download.open", json!({"id":task["id"]}))
+        .await
+        .unwrap();
+    let downloaded = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(offline["url"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(downloaded.as_ref(), bytes.as_slice());
+}
+
+#[tokio::test]
+async fn progressive_download_rescues_stalled_chunk() {
+    const FILE_SIZE: usize = 4 * 1024 * 1024;
+    const STALL_START: usize = 256 * 1024 + 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let bytes: Vec<u8> = (0..FILE_SIZE).map(|i| ((i * 29 + 7) % 251) as u8).collect();
+    let stall_attempts = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/stall.mp4", listener.local_addr().unwrap());
+    let router = {
+        let bytes = bytes.clone();
+        let stall_attempts = stall_attempts.clone();
+        Router::new().route(
+            "/stall.mp4",
+            get(move |request: Request| {
+                let bytes = bytes.clone();
+                let stall_attempts = stall_attempts.clone();
+                async move {
+                    let (start, end) = if let Some(range) = request
+                        .headers()
+                        .get(header::RANGE)
+                        .and_then(|v| v.to_str().ok())
+                    {
+                        let (s, e) = range
+                            .strip_prefix("bytes=")
+                            .unwrap()
+                            .split_once('-')
+                            .unwrap();
+                        let s: usize = s.parse().unwrap();
+                        let e: usize = e.parse().unwrap_or(FILE_SIZE - 1).min(FILE_SIZE - 1);
+                        (s, e)
+                    } else {
+                        (0, FILE_SIZE - 1)
+                    };
+                    if start == STALL_START && stall_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let body = axum::body::Body::from_stream(
+                            futures_util::stream::pending::<std::result::Result<axum::body::Bytes, std::io::Error>>(),
+                        );
+                        return (
+                            StatusCode::PARTIAL_CONTENT,
+                            [
+                                (header::CONTENT_TYPE, "video/mp4".to_owned()),
+                                (header::ETAG, "\"stall-v1\"".to_owned()),
+                                (header::CONTENT_RANGE, format!("bytes {start}-{end}/{FILE_SIZE}")),
+                                (header::CONTENT_LENGTH, (end - start + 1).to_string()),
+                            ],
+                            body,
+                        )
+                            .into_response();
+                    }
+                    (
+                        StatusCode::PARTIAL_CONTENT,
+                        [
+                            (header::CONTENT_TYPE, "video/mp4".to_owned()),
+                            (header::ETAG, "\"stall-v1\"".to_owned()),
+                            (header::CONTENT_RANGE, format!("bytes {start}-{end}/{FILE_SIZE}")),
+                        ],
+                        bytes[start..=end].to_vec(),
+                    )
+                        .into_response()
+                }
+            }),
+        )
+    };
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let host = host(dir.path()).await;
+    let media = prepare(&host, &url, "ep-stall").await;
+    let task = dispatch(
+        &host,
+        "download.add",
+        json!({"sessionId":media["sessionId"],"version":media["version"],"title":"卡顿救援测试"}),
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            let jobs = dispatch(&host, "download.list", json!({})).await.unwrap();
+            if jobs
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == task["id"] && item["state"] == "complete")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("stalled chunk was not rescued in time");
+    server.abort();
+
+    assert!(
+        stall_attempts.load(Ordering::SeqCst) >= 2,
+        "expected rescue attempt on stalled chunk, got {} attempt(s)",
+        stall_attempts.load(Ordering::SeqCst)
+    );
+    let offline = dispatch(&host, "download.open", json!({"id":task["id"]}))
+        .await
+        .unwrap();
+    let downloaded = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(offline["url"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(downloaded.as_ref(), bytes.as_slice());
+}

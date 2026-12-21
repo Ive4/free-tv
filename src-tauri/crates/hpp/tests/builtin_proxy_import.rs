@@ -493,3 +493,224 @@ trojan://pw@192.0.2.4:443?sni=edge.test#DIRECT\n";
     assert_eq!(group["name"], "GLOBAL");
     assert_eq!(group["nodes"], json!(["DupNode", "DupNode #2", "DIRECT #2"]));
 }
+
+#[tokio::test]
+async fn manages_multiple_builtin_profiles_switches_routing_and_isolates_caches() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpStream;
+
+    async fn spawn_connect_proxy(
+        origin_addr: std::net::SocketAddr,
+    ) -> (u16, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            while let Ok((incoming, _)) = listener.accept().await {
+                let hits = Arc::clone(&hits_srv);
+                tokio::spawn(async move {
+                    let mut buffered = BufReader::new(incoming);
+                    let mut line = String::new();
+                    if buffered.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    loop {
+                        line.clear();
+                        if buffered.read_line(&mut line).await.unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                    }
+                    let mut incoming = buffered.into_inner();
+                    let Ok(mut upstream) = TcpStream::connect(origin_addr).await else {
+                        return;
+                    };
+                    if incoming
+                        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    hits.fetch_add(1, Ordering::Relaxed);
+                    let _ = tokio::io::copy_bidirectional(&mut incoming, &mut upstream).await;
+                });
+            }
+        });
+        (port, hits, task)
+    }
+
+    let _serial = PROXY_TEST_SERIAL.lock().await;
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let origin_task = tokio::spawn(async move {
+        axum::serve(origin, axum::Router::new().fallback(|| async { "ok" }))
+            .await
+            .unwrap();
+    });
+    let (port1, hits1, proxy1_task) = spawn_connect_proxy(origin_addr).await;
+    let (port2, hits2, proxy2_task) = spawn_connect_proxy(origin_addr).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+
+    let yaml1 = format!(
+        "mode: rule\nproxies:\n  - {{ name: NodeOne, type: http, server: 127.0.0.1, port: {port1} }}\nproxy-groups:\n  - {{ name: Proxy, type: select, proxies: [NodeOne] }}\nrules:\n  - 'MATCH,Proxy'\n"
+    );
+    let yaml2 = format!(
+        "mode: rule\nproxies:\n  - {{ name: NodeTwo, type: http, server: 127.0.0.1, port: {port2} }}\nproxy-groups:\n  - {{ name: Proxy, type: select, proxies: [NodeTwo] }}\nrules:\n  - 'MATCH,Proxy'\n"
+    );
+    let sub1 = "https://one.example/sub?token=secret-one";
+    let sub2 = "https://two.example/sub?token=secret-two";
+    let p1 = proxy::prepare(yaml1, "ProfileOne".into(), Some(sub1.into()))
+        .await
+        .unwrap();
+    let p2 = proxy::prepare(yaml2, "ProfileTwo".into(), Some(sub2.into()))
+        .await
+        .unwrap();
+    let id1 = p1["draftId"].as_str().unwrap().to_owned();
+    let id2 = p2["draftId"].as_str().unwrap().to_owned();
+
+    let saved = dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({
+            "source": "builtin",
+            "policy": "proxy",
+            "activeProfileId": id1,
+            "profiles": [
+                { "id": id1, "draftId": id1, "name": "ProfileOne", "nodes": {} },
+                { "id": id2, "draftId": id2, "name": "ProfileTwo", "nodes": {} }
+            ]
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved["activeProfileId"], id1);
+    assert_eq!(saved["profile"]["id"], id1);
+    assert_eq!(saved["profiles"].as_array().unwrap().len(), 2);
+    assert!(!saved.to_string().contains("secret-one"));
+    assert!(!saved.to_string().contains("secret-two"));
+
+    // Restart and confirm persistence of both profiles and active selection.
+    proxy::bind(dir.path());
+    let reloaded = proxy::get();
+    assert_eq!(reloaded["activeProfileId"], id1);
+    assert_eq!(reloaded["profiles"].as_array().unwrap().len(), 2);
+
+    let target = format!("http://{origin_addr}/");
+    let test1 = dispatch(
+        &manager,
+        "proxy.test".into(),
+        json!({ "source": "builtin", "policy": "proxy", "target": target }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(test1["ok"], true, "{test1}");
+    assert_eq!(hits1.load(Ordering::Relaxed), 1);
+    assert_eq!(hits2.load(Ordering::Relaxed), 0);
+
+    // Switch active profile via quick profileId switch.
+    let switched = dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({ "source": "builtin", "policy": "proxy", "profileId": id2 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(switched["activeProfileId"], id2);
+    let test2 = dispatch(
+        &manager,
+        "proxy.test".into(),
+        json!({ "source": "builtin", "policy": "proxy", "target": target }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(test2["ok"], true, "{test2}");
+    assert_eq!(hits1.load(Ordering::Relaxed), 1);
+    assert_eq!(hits2.load(Ordering::Relaxed), 1);
+
+    // Rename inactive Profile 1 without changing active Profile 2.
+    let renamed = dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({
+            "source": "builtin",
+            "policy": "proxy",
+            "activeProfileId": id2,
+            "profiles": [
+                { "id": id1, "name": "RenamedOne", "nodes": {} },
+                { "id": id2, "name": "ProfileTwo", "nodes": {} }
+            ]
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(renamed["activeProfileId"], id2);
+    assert_eq!(renamed["profiles"][0]["name"], "RenamedOne");
+
+    // Read subscription URL and probe nodes of inactive Profile 1.
+    assert_eq!(
+        dispatch(
+            &manager,
+            "proxy.subscription.get".into(),
+            json!({ "profileId": id1 })
+        )
+        .await
+        .unwrap(),
+        sub1
+    );
+    let node_report = dispatch(
+        &manager,
+        "proxy.nodes.test".into(),
+        json!({ "profileId": id1, "target": target }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(node_report["available"], 1, "{node_report}");
+    assert_eq!(proxy::get()["activeProfileId"], id2);
+
+    // Create an orphaned UUID provider cache directory and confirm deletion prunes it.
+    let orphan_dir = dir
+        .path()
+        .join("proxy-providers")
+        .join(uuid::Uuid::new_v4().to_string());
+    let p1_cache_dir = dir.path().join("proxy-providers").join(&id1);
+    let p2_cache_dir = dir.path().join("proxy-providers").join(&id2);
+    std::fs::create_dir_all(&orphan_dir).unwrap();
+    std::fs::create_dir_all(&p1_cache_dir).unwrap();
+    std::fs::create_dir_all(&p2_cache_dir).unwrap();
+
+    let after_first_delete = dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({ "source": "builtin", "policy": "proxy", "removeProfile": true, "profileId": id1 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(after_first_delete["source"], "builtin");
+    assert_eq!(after_first_delete["activeProfileId"], id2);
+    assert_eq!(after_first_delete["profiles"].as_array().unwrap().len(), 1);
+    assert!(!orphan_dir.exists());
+    assert!(!p1_cache_dir.exists());
+    assert!(p2_cache_dir.exists());
+
+    // Deleting the last profile falls back to system and clears provider cache dir.
+    let after_last_delete = dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({ "source": "builtin", "policy": "proxy", "removeProfile": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(after_last_delete["source"], "system");
+    assert!(after_last_delete["profile"].is_null());
+    assert_eq!(after_last_delete["profiles"], json!([]));
+    assert!(!p2_cache_dir.exists());
+
+    origin_task.abort();
+    proxy1_task.abort();
+    proxy2_task.abort();
+}

@@ -26,6 +26,7 @@ export type ProxySource = "system" | "custom" | "builtin";
 export type ProxyPolicy = "direct" | "proxy" | "auto";
 export type PluginProxyMode = "default" | ProxyPolicy;
 export type ProxyProfile = {
+  id: string;
   name: string;
   subscription: boolean;
   updatedAt: number | null;
@@ -36,6 +37,8 @@ export type ProxyDraft = { draftId: string; profile: ProxyProfile };
 export type ProxyConfig = {
   source: ProxySource; policy: ProxyPolicy; url: string;
   builtinAvailable: boolean; profile: ProxyProfile | null;
+  activeProfileId: string | null; profiles: ProxyProfile[];
+  multiNodeMedia?: boolean;
 };
 export interface ProxyNodeTestResult {
   name: string;
@@ -87,8 +90,8 @@ export interface ImageDiagnosticsSummary {
   recentFailure: boolean;
   dominantKind?: ImageIssueKind;
   summary?: string;
-  affectedHosts: string[];
-  samples: ImageFailureSample[];
+  affectedHosts?: string[];
+  samples?: ImageFailureSample[];
   updatedAt: number;
 }
 export interface ImageAesOverride {

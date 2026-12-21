@@ -149,14 +149,26 @@ pub async fn pick_proxy_yaml(app: tauri::AppHandle) -> Result<Option<Value>> {
         let Some(file) = app.dialog().file().add_filter("代理配置或节点列表", &["yml", "yaml", "txt"]).blocking_pick_file() else {
             return Ok::<_, PluginError>(None);
         };
+        let name = match &file {
+            tauri_plugin_fs::FilePath::Path(path) => path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::trim)
+                .filter(|stem| !stem.is_empty() && !stem.chars().any(char::is_control))
+                .map(str::to_owned)
+                .unwrap_or_else(|| "本地代理文件".into()),
+            _ => "本地代理文件".into(),
+        };
         let bytes = PickedDocuments(app).read(&file.to_string(), proxy::MAX_PROFILE_BYTES)?;
         if bytes.len() > proxy::MAX_PROFILE_BYTES {
-            return Err(PluginError::invalid("代理配置超过 2 MiB"));
+            return Err(PluginError::invalid("代理配置超过 8 MiB"));
         }
-        String::from_utf8(bytes).map(Some).map_err(|_| PluginError::invalid("代理文件不是 UTF-8 文本"))
+        String::from_utf8(bytes)
+            .map(|contents| Some((contents, name)))
+            .map_err(|_| PluginError::invalid("代理文件不是 UTF-8 文本"))
     }).await.map_err(|_| PluginError::internal("无法打开文件选择器"))??;
     match selected {
-        Some(contents) => proxy::prepare(contents, "本地代理文件".into(), None).await.map(Some).map_err(PluginError::invalid),
+        Some((contents, name)) => proxy::prepare(contents, name, None).await.map(Some).map_err(PluginError::invalid),
         None => Ok(None),
     }
 }

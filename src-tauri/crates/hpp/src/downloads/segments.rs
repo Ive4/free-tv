@@ -18,13 +18,14 @@ use tokio_util::sync::CancellationToken;
 
 const LIMIT: usize = 20_000;
 const MANIFEST_BYTES: usize = 8 * 1024 * 1024;
-const SEGMENT_CONCURRENCY: usize = 3;
+const SEGMENT_CONCURRENCY: usize = 6;
 
 #[derive(Clone)]
 struct PlannedResource {
     origin_url: String,
     session_url: Option<String>,
     kind: &'static str,
+    allow_stripe: bool,
 }
 
 struct Plan {
@@ -38,11 +39,13 @@ impl Plan {
         media: &DownloadMedia,
         session_url: &str,
         kind: &'static str,
+        allow_stripe: bool,
     ) -> Result<String> {
         let origin_url = media
             .source_resource_url(Some(session_url))
             .unwrap_or_else(|| session_url.to_owned());
-        if let Some(slot) = self.slots.get(&origin_url) {
+        if let Some(&slot) = self.slots.get(&origin_url) {
+            self.resources[slot].allow_stripe &= allow_stripe;
             return Ok(slot.to_string());
         }
         let slot = self.resources.len();
@@ -53,6 +56,7 @@ impl Plan {
             origin_url: origin_url.clone(),
             session_url: Some(session_url.into()),
             kind,
+            allow_stripe,
         });
         self.slots.insert(origin_url, slot);
         Ok(slot.to_string())
@@ -179,6 +183,7 @@ pub(super) async fn transfer(
             origin_url: root_origin,
             session_url: None,
             kind: format,
+            allow_stripe: false,
         }],
         slots: HashMap::new(),
     };
@@ -206,18 +211,25 @@ pub(super) async fn transfer(
         };
         let (rewritten, mime) = if resource.kind == "hls" {
             let text = hls_variant(parse_hls(&bytes)?, media, &preferred_variants)?;
+            let map_uris: HashSet<&str> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("#EXT-X-MAP:"))
+                .filter_map(|line| hls_attribute(line, "URI"))
+                .collect();
             let rewritten = rewrite_hls(&text, |address, kind| {
                 plan.add(
                     media,
                     address,
                     if kind == "playlist" { "hls" } else { "bytes" },
+                    kind == "segment" && !map_uris.contains(address),
                 )
             })?;
             (rewritten.into_bytes(), "application/vnd.apple.mpegurl")
         } else {
             (
                 offline_mpd(&bytes, |address| {
-                    Ok(format!("./{}", plan.add(media, address, "bytes")?))
+                    Ok(format!("./{}", plan.add(media, address, "bytes", false)?))
                 })?,
                 "application/dash+xml",
             )
@@ -232,7 +244,7 @@ pub(super) async fn transfer(
                             "bytes"
                         };
                         let raw_url = track["url"].as_str().unwrap();
-                        let slot = plan.add(media, raw_url, kind)?;
+                        let slot = plan.add(media, raw_url, kind, false)?;
                         track["url"] = json!(slot);
                     }
                 }
@@ -292,6 +304,7 @@ pub(super) async fn transfer(
             origin_url: resource.origin_url.clone(),
             session_url: resource.session_url.clone(),
             kind: resource.kind.to_owned(),
+            allow_stripe: resource.allow_stripe,
             file: existing,
         });
     }
@@ -337,7 +350,9 @@ pub(super) async fn transfer(
                     return Ok(());
                 };
                 if let Err(err) = handle.ensure_slot(&host, slot, &cancel).await {
-                    cancel.cancel();
+                    if err.code != "CANCELLED" {
+                        cancel.cancel();
+                    }
                     return Err(err);
                 }
             }
@@ -349,8 +364,13 @@ pub(super) async fn transfer(
         match worker.await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
-                if first_error.is_none() && err.code != "CANCELLED" {
-                    first_error = Some(err);
+                if err.code != "CANCELLED" {
+                    if first_error
+                        .as_ref()
+                        .is_none_or(|prev: &PluginError| prev.code == "CANCELLED")
+                    {
+                        first_error = Some(err);
+                    }
                 } else if first_error.is_none() {
                     first_error = Some(err);
                 }

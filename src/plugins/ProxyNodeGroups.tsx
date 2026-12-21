@@ -19,7 +19,7 @@ export function proxyProfileKey(profile: ProxyProfile | null): string {
   const groups = profile.groups
     .map(group => `${group.name}:${group.nodes.join("\0")}`)
     .join("\n");
-  return `${profile.name}\n${profile.updatedAt ?? ""}\n${groups}`;
+  return `${profile.id}\n${profile.name}\n${profile.updatedAt ?? ""}\n${groups}`;
 }
 
 function readCache(key: string): Record<string, ProxyNodeTestResult> {
@@ -70,9 +70,11 @@ function createRequestId(): string {
 export function useProxyNodeTest({
   profile,
   draftId,
+  profileId,
 }: {
   profile: ProxyProfile | null;
   draftId?: string;
+  profileId?: string;
 }) {
   const profileKey = useMemo(() => proxyProfileKey(profile), [profile]);
   const [testing, setTesting] = useState(false);
@@ -146,7 +148,7 @@ export function useProxyNodeTest({
         setProgress(null);
       }
     };
-  }, [profileKey, draftId, stopTimer]);
+  }, [profileKey, draftId, profileId, stopTimer]);
 
   const testNodes = useCallback(async (options?: { group?: string; nodes?: string[] }) => {
     if (!profile) return;
@@ -205,6 +207,7 @@ export function useProxyNodeTest({
     try {
       const report = await pluginCommand<ProxyNodeTestReport>("proxy.nodes.test", {
         draftId,
+        profileId: draftId ? undefined : profileId,
         group: options?.group,
         nodes: options?.nodes,
         requestId,
@@ -227,7 +230,7 @@ export function useProxyNodeTest({
         }
       }
     }
-  }, [profile, profileKey, draftId, stopTest, stopTimer]);
+  }, [profile, profileKey, draftId, profileId, stopTest, stopTimer]);
 
   return { testing, testingNodes, progress, results, error, testNodes, stopTest };
 }

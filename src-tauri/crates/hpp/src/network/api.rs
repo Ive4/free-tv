@@ -24,6 +24,7 @@ pub(super) struct Outgoing {
     cookies: bool,
     generation: Option<String>,
     explicit_credentialed: bool,
+    pub(super) stripe_slot: Option<u64>,
 }
 
 struct SendFailure {
@@ -197,6 +198,7 @@ impl Network {
             cookies,
             generation,
             explicit_credentialed,
+            stripe_slot: None,
         })
     }
 
@@ -333,75 +335,204 @@ impl Network {
             None
         };
         self.check_cooldown(host)?;
-        let (client, receipt) = self.client(&outgoing.route, &outgoing.target, connect_timeout, cancel).await.map_err(|error| {
-            // These values come from the host's DNS boundary before any HTTP request.
-            let connection = matches!(error.message.as_str(),
-                "DNS 解析超时" | "DNS 解析失败" | "目标没有可用的 DNS 地址" | "内置代理 DNS 查询失败" | "内置代理 DNS 没有返回地址");
-            SendFailure { error, connection }
-        })?;
         let credentialed = outgoing.credentialed();
         let explicit_credentialed = outgoing.explicit_credentialed;
-        let mut request = client
-            .request(outgoing.method, outgoing.target.clone())
-            .headers(outgoing.headers);
-        if let Some(body) = outgoing.body {
-            request = request.body(body);
-        }
-        let retry_template = receipt.as_ref().and_then(|_| request.try_clone());
-        let is_direct = matches!(outgoing.route, Route::Direct);
-        let mut response = loop {
-            let sent = if let Some(limit) = direct_header_timeout {
-                tokio::select! {
-                    _ = cancel.cancelled() => return Err(PluginError::cancelled().into()),
-                    value = tokio::time::timeout(limit, request.send()) => match value {
-                        Ok(result) => result,
-                        Err(_) => return Err(SendFailure {
-                            error: PluginError::new("NETWORK", "连接超时，请检查代理与网络"),
-                            connection: true,
-                        }),
-                    },
-                }
+        let is_builtin = matches!(outgoing.route, Route::Builtin(_));
+        let stripe_plan = if is_builtin
+            && matches!(queue, Queue::Media)
+            && crate::proxy::multi_node_media_enabled()
+        {
+            if let Some(slot) = outgoing.stripe_slot {
+                let nodes =
+                    crate::proxy::stripe_nodes(&outgoing.route, &outgoing.target, 6).await;
+                (nodes.len() >= 2).then_some((nodes, slot))
             } else {
-                tokio::select! {
-                    _ = cancel.cancelled() => return Err(PluginError::cancelled().into()),
-                    value = request.send() => value,
-                }
-            };
-            let error = match sent {
-                Ok(response) => break response,
-                Err(error) => error,
-            };
-            let connection = if let Some(receipt) = &receipt {
-                match receipt.connect_action(&error) {
-                    ConnectAction::RetryNode => {
-                        if let Some(next_request) = retry_template
-                            .as_ref()
-                            .and_then(reqwest::RequestBuilder::try_clone)
-                        {
-                            request = next_request;
-                            continue;
-                        }
-                        true
-                    }
-                    ConnectAction::SwitchRoute => true,
-                    ConnectAction::Stop => false,
-                }
-            } else {
-                crate::proxy::auto::connect_failed(&error, is_direct)
-            };
-            return Err(SendFailure {
-                error: PluginError::new("NETWORK", crate::proxy::connection_error(&error)),
-                connection,
-            });
+                None
+            }
+        } else {
+            None
         };
-        let egress = match receipt {
-            Some(receipt) => receipt.response_path(),
-            None => Some(outgoing.route.cache_key()),
+        let is_striped = stripe_plan.is_some();
+        let mut cold_preferred_node: Option<String> = None;
+        let (mut response, egress) = 'sent: {
+            if is_builtin {
+                let pooled_hit = if let Some((ref nodes, slot)) = stripe_plan {
+                    let idx = (slot as usize) % nodes.len();
+                    cold_preferred_node = Some(nodes[idx].0.clone());
+                    self.lookup_pooled_builtin_client(
+                        &outgoing.route,
+                        &outgoing.target,
+                        connect_timeout,
+                        &nodes[idx].1,
+                        cancel,
+                    )
+                    .await?
+                } else {
+                    self.get_pooled_builtin_client(
+                        &outgoing.route,
+                        &outgoing.target,
+                        connect_timeout,
+                        cancel,
+                    )
+                    .await?
+                };
+                if let Some((pooled_client, pooled_receipt, egress_path, pool_key)) = pooled_hit {
+                    let mut pooled_request = pooled_client
+                        .request(outgoing.method.clone(), outgoing.target.clone())
+                        .headers(outgoing.headers.clone());
+                    if let Some(ref body) = outgoing.body {
+                        pooled_request = pooled_request.body(body.clone());
+                    }
+                    let can_fallback = pooled_request.try_clone().is_some();
+                    let sent = tokio::select! {
+                        _ = cancel.cancelled() => return Err(PluginError::cancelled().into()),
+                        value = pooled_request.send() => value,
+                    };
+                    match sent {
+                        Ok(response) => break 'sent (response, Some(egress_path)),
+                        Err(error) => {
+                            let connection = crate::proxy::auto::connect_failed(&error, true);
+                            if connection {
+                                pooled_receipt.fail_pinned(&error);
+                                self.evict_pooled_builtin_client(&pool_key).await;
+                                if !can_fallback {
+                                    return Err(SendFailure {
+                                        error: PluginError::new(
+                                            "NETWORK",
+                                            crate::proxy::connection_error(&error),
+                                        ),
+                                        connection: true,
+                                    });
+                                }
+                                if let Some((ref nodes, slot)) = stripe_plan {
+                                    let next_idx = ((slot as usize) + 1) % nodes.len();
+                                    cold_preferred_node = Some(nodes[next_idx].0.clone());
+                                }
+                            } else {
+                                return Err(SendFailure {
+                                    error: PluginError::new(
+                                        "NETWORK",
+                                        crate::proxy::connection_error(&error),
+                                    ),
+                                    connection: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            let client_result = if let Some(preferred_node) = cold_preferred_node.as_deref() {
+                self.client_for_node(
+                    &outgoing.route,
+                    &outgoing.target,
+                    connect_timeout,
+                    preferred_node,
+                    cancel,
+                )
+                .await
+            } else {
+                self.client(&outgoing.route, &outgoing.target, connect_timeout, cancel)
+                    .await
+            };
+            let (client, receipt) = client_result.map_err(|error| {
+                    // These values come from the host's DNS boundary before any HTTP request.
+                    let connection = matches!(
+                        error.message.as_str(),
+                        "DNS 解析超时"
+                            | "DNS 解析失败"
+                            | "目标没有可用的 DNS 地址"
+                            | "内置代理 DNS 查询失败"
+                            | "内置代理 DNS 没有返回地址"
+                    );
+                    SendFailure { error, connection }
+                })?;
+            let mut request = client
+                .request(outgoing.method, outgoing.target.clone())
+                .headers(outgoing.headers);
+            if let Some(body) = outgoing.body {
+                request = request.body(body);
+            }
+            let retry_template = receipt.as_ref().and_then(|_| request.try_clone());
+            let is_direct = matches!(outgoing.route, Route::Direct);
+            let response = loop {
+                let sent = if let Some(limit) = direct_header_timeout {
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(PluginError::cancelled().into()),
+                        value = tokio::time::timeout(limit, request.send()) => match value {
+                            Ok(result) => result,
+                            Err(_) => return Err(SendFailure {
+                                error: PluginError::new("NETWORK", "连接超时，请检查代理与网络"),
+                                connection: true,
+                            }),
+                        },
+                    }
+                } else {
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(PluginError::cancelled().into()),
+                        value = request.send() => value,
+                    }
+                };
+                let error = match sent {
+                    Ok(response) => break response,
+                    Err(error) => error,
+                };
+                let connection = if let Some(receipt) = &receipt {
+                    match receipt.connect_action(&error) {
+                        ConnectAction::RetryNode => {
+                            if let Some(next_request) = retry_template
+                                .as_ref()
+                                .and_then(reqwest::RequestBuilder::try_clone)
+                            {
+                                request = next_request;
+                                continue;
+                            }
+                            true
+                        }
+                        ConnectAction::SwitchRoute => true,
+                        ConnectAction::Stop => false,
+                    }
+                } else {
+                    crate::proxy::auto::connect_failed(&error, is_direct)
+                };
+                return Err(SendFailure {
+                    error: PluginError::new("NETWORK", crate::proxy::connection_error(&error)),
+                    connection,
+                });
+            };
+            let egress = match receipt.as_ref() {
+                Some(receipt) => receipt.response_path(),
+                None => Some(outgoing.route.cache_key()),
+            };
+            if is_builtin {
+                if let (Some(receipt), Some(egress_path)) = (receipt, egress.as_ref()) {
+                    if receipt.promote_pinned() {
+                        let pool_key = Self::builtin_pool_key(
+                            &outgoing.route,
+                            self.strict(),
+                            &outgoing.target,
+                            connect_timeout,
+                            egress_path,
+                        );
+                        self.store_pooled_builtin_client(
+                            pool_key,
+                            outgoing.route.builtin_revision(),
+                            egress_path.clone(),
+                            client.clone(),
+                            Arc::new(receipt),
+                        )
+                        .await;
+                    }
+                }
+            }
+            (response, egress)
         };
         response.extensions_mut().insert(super::Egress {
             path: egress,
             via_proxy: !matches!(outgoing.route, Route::Direct),
         });
+        if is_striped {
+            response.extensions_mut().insert(super::StripedEgress);
+        }
         if credentialed {
             response.extensions_mut().insert(super::CredentialedResponse);
         }

@@ -194,6 +194,7 @@ pub struct PluginManager {
     pub(crate) diagnostics: crate::diagnostics::Diagnostics,
     pub(crate) image_diagnostics: crate::repair::ImageTracker,
     pub(crate) torrent_transfers: crate::media::torrent::TorrentTransfers,
+    pub(crate) stream_buffer_dir: PathBuf,
     pub(crate) disk_cache: Arc<crate::disk_cache::DiskCache>,
     pub(crate) downloads: crate::downloads::Downloads,
     pub library: crate::library::Library,
@@ -268,6 +269,8 @@ impl PluginManager {
             root.join("resolver-preferences.json"),
         )?;
         let torrent_transfers = crate::media::torrent::TorrentTransfers::new(cache_dir.join("torrent"));
+        let stream_buffer_dir = cache_dir.join("stream-buffer");
+        crate::media::cleanup_stream_buffers(&stream_buffer_dir);
         let disk_cache = Arc::new(crate::disk_cache::DiskCache::open(&root, cache_dir)?);
         let distribution_network = Arc::new(Self::new_distribution_network(&root, strict, cooldown.clone())?);
         Ok(Self {
@@ -291,6 +294,7 @@ impl PluginManager {
             diagnostics: Default::default(),
             image_diagnostics: Default::default(),
             torrent_transfers,
+            stream_buffer_dir,
             disk_cache,
             library,
         })
@@ -1540,9 +1544,9 @@ impl PluginManager {
 
     pub(crate) async fn set_default_proxy(&self, options: &Value) -> Result<Value> {
         let _mutation = self.mutation.lock().await;
-        let before = crate::proxy::get();
+        let before = crate::proxy::routing_fingerprint();
         let next = crate::proxy::save_options(options).await.map_err(PluginError::invalid)?;
-        if next != before {
+        if crate::proxy::routing_fingerprint() != before {
             self.release_torrents();
             self.image_diagnostics.clear_all();
         }

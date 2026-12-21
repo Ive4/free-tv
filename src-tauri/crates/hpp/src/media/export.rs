@@ -73,6 +73,10 @@ fn detached(session: &Session, cancel: CancellationToken) -> Arc<Session> {
         attached_download: Mutex::new(None),
         expires_at: session.expires_at,
         cache: Default::default(),
+        progressive_buffer: Mutex::new(None),
+        hls_prefetch: Arc::new(hls_prefetch::HlsPrefetcher::default()),
+        multi_node_disabled: AtomicBool::new(false),
+        stripe_seq: AtomicU64::new(0),
         egress: Default::default(),
     })
 }
@@ -90,6 +94,18 @@ pub(crate) struct DownloadMedia {
 }
 
 impl DownloadMedia {
+    pub(crate) fn multi_node_allowed(&self) -> bool {
+        self.session.multi_node_allowed()
+    }
+
+    pub(crate) fn disable_multi_node(&self) {
+        self.session.disable_multi_node();
+    }
+
+    pub(crate) fn next_stripe_slot(&self) -> u64 {
+        self.session.next_stripe_slot()
+    }
+
     pub(crate) fn with_cancel(mut self, cancel: CancellationToken) -> Self {
         self.session = detached(&self.session, cancel);
         self
@@ -214,17 +230,18 @@ impl DownloadMedia {
         Ok(())
     }
 
-    pub(crate) async fn request_url(
+    pub(crate) async fn request_url_striped(
         &self,
         host: &Arc<PluginManager>,
         origin_url: &str,
         headers: HeaderMap,
+        stripe_slot: Option<u64>,
     ) -> Result<Response<Body>> {
         self.wait_for_playback(host).await?;
         let cancel = &self.session.cancel;
         let permit = tokio::select! {
             _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-            permit = MEDIA_TRANSFERS.clone().acquire_owned() => permit.map_err(|_| PluginError::cancelled())?,
+            permit = STREAM_PREFETCH_TRANSFERS.clone().acquire_owned() => permit.map_err(|_| PluginError::cancelled())?,
         };
         let (slot, mut resource) = {
             let resources = self.session.resources.lock().unwrap();
@@ -246,7 +263,7 @@ impl DownloadMedia {
             }
         };
         resource.disk_cache = None;
-        let response = proxy(
+        let response = proxy_striped(
             host,
             &self.session,
             &self.id,
@@ -254,6 +271,7 @@ impl DownloadMedia {
             resource,
             Method::GET,
             headers,
+            stripe_slot,
         )
         .await?;
         let (parts, body) = response.into_parts();
@@ -270,11 +288,22 @@ impl DownloadMedia {
         location: Option<&str>,
         headers: HeaderMap,
     ) -> Result<Response<Body>> {
+        self.request_resource_striped(host, location, headers, None)
+            .await
+    }
+
+    pub(crate) async fn request_resource_striped(
+        &self,
+        host: &Arc<PluginManager>,
+        location: Option<&str>,
+        headers: HeaderMap,
+        stripe_slot: Option<u64>,
+    ) -> Result<Response<Body>> {
         self.wait_for_playback(host).await?;
         let cancel = &self.session.cancel;
         let permit = tokio::select! {
             _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-            permit = MEDIA_TRANSFERS.clone().acquire_owned() => permit.map_err(|_| PluginError::cancelled())?,
+            permit = STREAM_PREFETCH_TRANSFERS.clone().acquire_owned() => permit.map_err(|_| PluginError::cancelled())?,
         };
         let mut query = HashMap::new();
         let slot = if let Some(location) = location {
@@ -304,7 +333,7 @@ impl DownloadMedia {
         if let Some(template) = resource.dash_template.take() {
             resource.url = template.resolve(&resource.url, &query)?;
         }
-        let response = proxy(
+        let response = proxy_striped(
             host,
             &self.session,
             &self.id,
@@ -312,6 +341,7 @@ impl DownloadMedia {
             resource,
             Method::GET,
             headers,
+            stripe_slot,
         )
         .await?;
         let (parts, body) = response.into_parts();

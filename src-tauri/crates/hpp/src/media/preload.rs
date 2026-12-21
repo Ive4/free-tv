@@ -2,7 +2,9 @@
 use super::*;
 use axum::body::{to_bytes, Bytes};
 
-const BUDGET: usize = 16 * 1024 * 1024;
+const BUDGET: usize = 32 * 1024 * 1024;
+const GLOBAL_RETAINED: usize = 128 * 1024 * 1024;
+const ENTRY_LIMIT: usize = 12 * 1024 * 1024;
 pub(super) const PREFIX: usize = 2 * 1024 * 1024;
 static ENTRY_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -79,9 +81,90 @@ fn validator(headers: &HeaderMap) -> Option<&axum::http::HeaderValue> {
         .or_else(|| headers.get("last-modified"))
 }
 
+#[derive(Clone)]
+pub(super) struct CachedEntry {
+    pub(super) headers: HeaderMap,
+    pub(super) data: Bytes,
+    pub(super) start: u64,
+    pub(super) total: u64,
+    pub(super) final_url: Option<String>,
+}
+
+pub(super) fn matching_media_entries(
+    session: &Session,
+    resource_index: usize,
+    route_key: &str,
+    strict: bool,
+) -> Vec<CachedEntry> {
+    let policy = (route_key.to_owned(), strict);
+    let mut entries = session.cache.entries.lock().unwrap();
+    entries.retain(|e| e.resource != resource_index || e.policy == policy);
+    entries
+        .iter()
+        .filter(|e| e.resource == resource_index)
+        .map(|e| CachedEntry {
+            headers: e.headers.clone(),
+            data: e.data.clone(),
+            start: e.start,
+            total: e.total,
+            final_url: e.final_url.clone(),
+        })
+        .collect()
+}
+
+pub(super) fn has_cached_resource(
+    session: &Session,
+    resource_index: usize,
+    policy: &(String, bool),
+) -> bool {
+    session
+        .cache
+        .entries
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e.resource == resource_index && &e.policy == policy && e.start == 0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_segment(
+    manager: &PluginManager,
+    session: &Session,
+    id: &str,
+    resource_index: usize,
+    resource: &Resource,
+    policy_route: &str,
+    headers: &HeaderMap,
+    data: Bytes,
+    final_url: String,
+) {
+    if !session.is_vod() || data.is_empty() || data.len() > ENTRY_LIMIT {
+        return;
+    }
+    let network = &session.providers[&resource.provider].0;
+    let total = data.len() as u64;
+    store(
+        manager,
+        session,
+        id,
+        Entry {
+            resource: resource_index,
+            headers: headers.clone(),
+            data,
+            start: 0,
+            total,
+            used: next_seq(),
+            policy: (policy_route.to_owned(), network.strict()),
+            request_range: None,
+            sticky: matches!(resource.kind.as_str(), "key" | "map"),
+            final_url: Some(final_url),
+        },
+    );
+}
+
 fn store(manager: &PluginManager, session: &Session, id: &str, entry: Entry) {
     let entry_len = entry.data.len();
-    if entry_len == 0 || entry_len > 4 * 1024 * 1024 {
+    if entry_len == 0 || entry_len > ENTRY_LIMIT {
         return;
     }
     // Bound all retained warm data, including already adopted sessions.
@@ -99,7 +182,7 @@ fn store(manager: &PluginManager, session: &Session, id: &str, entry: Entry) {
                     .sum::<usize>()
             })
             .sum();
-        if retained + entry_len > 64 * 1024 * 1024 {
+        if retained + entry_len > GLOBAL_RETAINED {
             let mut candidates: Vec<_> = all
                 .iter()
                 .filter(|(other_id, other)| {
@@ -116,7 +199,7 @@ fn store(manager: &PluginManager, session: &Session, id: &str, entry: Entry) {
                 .collect();
             candidates.sort_unstable_by_key(|(active, last_used, _)| (*active, *last_used));
             for (_, _, other) in candidates {
-                if retained + entry_len <= 64 * 1024 * 1024 {
+                if retained + entry_len <= GLOBAL_RETAINED {
                     break;
                 }
                 let mut old = other.cache.entries.lock().unwrap();
@@ -243,7 +326,7 @@ pub(super) fn capture_foreground(
         let limit = span.min(PREFIX as u64) as usize;
         (start, total, limit, start == 0, None)
     } else {
-        const CHUNK_LIMIT: usize = 4 * 1024 * 1024;
+        const CHUNK_LIMIT: usize = ENTRY_LIMIT;
         if status == StatusCode::PARTIAL_CONTENT {
             let Some((start, end, total)) = saved_headers
                 .get("content-range")
@@ -614,7 +697,7 @@ impl MediaSessions {
             return Vec::new();
         };
         let entries = session.cache.entries.lock().unwrap();
-        entries
+        let mut seeds: Vec<ProgressiveSeed> = entries
             .iter()
             .filter(|e| e.resource == 0 && e.total > 0 && !e.data.is_empty())
             .filter_map(|e| {
@@ -647,7 +730,19 @@ impl MediaSessions {
                     content_type,
                 })
             })
-            .collect()
+            .collect();
+        drop(entries);
+        if let Some(buf) = session.progressive_buffer.lock().unwrap().clone() {
+            for seed in buf.export_seeds() {
+                seeds.retain(|existing| {
+                    !(existing.start == seed.start
+                        && existing.total == seed.total
+                        && existing.data.len() <= seed.data.len())
+                });
+                seeds.insert(0, seed);
+            }
+        }
+        seeds
     }
 
     pub(crate) fn segment_seeds(
@@ -872,6 +967,10 @@ impl PluginManager {
             .get::<network::Egress>()
             .and_then(|egress| egress.path.as_deref())
             .map(str::to_owned);
+        let final_url = response
+            .extensions()
+            .get::<url::Url>()
+            .map(|u| u.as_str().to_owned());
         let headers = response.headers().clone();
         if headers
             .get("content-length")
@@ -919,7 +1018,7 @@ impl PluginManager {
                     policy,
                     request_range: range,
                     sticky: index == 0 || matches!(r.kind.as_str(), "key" | "map"),
-                    final_url: None,
+                    final_url,
                 },
             );
         }

@@ -1,19 +1,31 @@
 use super::{
-    stream::{ProgressiveHandle, WriteOutcome, FIRST_CHUNK},
+    stream::{
+        InFlightGuard, ProgressiveHandle, WriteOutcome, FIRST_CHUNK, LARGE_FILE_THRESHOLD,
+        LARGE_RANGE_CHUNK, RANGE_CHUNK, STREAM_WRITE_SLICE,
+    },
     Downloads, Job,
 };
-use crate::{media::{content_range, DownloadMedia}, PluginError, PluginManager, Result};
+use crate::{
+    media::{content_range, DownloadMedia},
+    PluginError, PluginManager, Result,
+};
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     http::{header, HeaderMap, Response, StatusCode},
 };
 use futures_util::StreamExt;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncSeekExt, AsyncWriteExt},
+    task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
+
+const DEFAULT_RANGE_CONCURRENCY: usize = 4;
+const STREAMING_RANGE_CONCURRENCY: usize = 6;
+const MAX_ACTIVE_RESCUES: usize = 2;
+const RESCUE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(super) fn strong_etag(headers: &HeaderMap) -> Option<&str> {
     headers
@@ -44,6 +56,17 @@ async fn reset(downloads: &Downloads, job: &Job, file: &mut File) -> Result<Job>
         job.checkpoint_uri = None;
         job.ranges.clear();
     })
+}
+
+fn clear_job_checkpoint(downloads: &Downloads, job_id: &str) -> Result<()> {
+    downloads.update(job_id, |job| {
+        job.item.bytes = 0;
+        job.item.total_bytes = None;
+        job.etag = None;
+        job.checkpoint_uri = None;
+        job.ranges.clear();
+    })?;
+    Ok(())
 }
 
 async fn write_complete(
@@ -82,42 +105,220 @@ async fn write_complete(
         }
     }
     handle.notify.notify_waiters();
+    clear_job_checkpoint(&host.downloads, &handle.job_id)?;
     host.downloads.update(&handle.job_id, |job| {
-        job.item.bytes = 0;
         job.item.total_bytes = expected;
-        job.etag = None;
-        job.checkpoint_uri = None;
-        job.ranges.clear();
     })?;
     let mut body = response.into_body().into_data_stream();
     let mut offset = 0u64;
-    let mut published = 0u64;
+    let mut first_synced = false;
     loop {
         let chunk = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+            _ = cancel.cancelled() => {
+                let _ = handle.sync_checkpoint(host, true).await;
+                return Err(PluginError::cancelled());
+            }
             response = body.next() => response.transpose().map_err(|_| PluginError::new("NETWORK", "下载连接已中断"))?,
         };
         let Some(chunk) = chunk else { break };
-        let next = offset.saturating_add(chunk.len() as u64);
-        let sync = next >= published + FIRST_CHUNK;
-        let outcome = handle
-            .write_range(gen, offset, &chunk, expected, None, None, None, accepts_ranges, sync)
-            .await?;
-        offset = next;
-        if sync {
-            handle.persist_checkpoint(host, &outcome).await?;
-            published = offset;
+        for slice in chunk.chunks(STREAM_WRITE_SLICE) {
+            let outcome = handle
+                .write_range(gen, offset, slice, expected, None, None, None, accepts_ranges, false)
+                .await?;
+            if matches!(outcome, WriteOutcome::EntityMismatch) {
+                return Err(PluginError::new("UPSTREAM_CHANGED", "下载期间媒体内容已变化"));
+            }
+            offset = offset.saturating_add(slice.len() as u64);
+        }
+        if !first_synced && offset >= FIRST_CHUNK {
+            handle.sync_checkpoint(host, true).await?;
+            first_synced = true;
+        } else {
+            handle.sync_checkpoint(host, false).await?;
         }
     }
     if offset == 0 || expected.is_some_and(|total| total != offset) {
+        let _ = handle.sync_checkpoint(host, true).await;
         return Err(PluginError::new("NETWORK", "下载长度与响应不一致"));
     }
     let outcome = handle
-        .write_range(gen, offset, &[], Some(offset), None, None, None, accepts_ranges, true)
+        .write_range(gen, offset, &[], Some(offset), None, None, None, accepts_ranges, false)
         .await?;
-    handle.persist_checkpoint(host, &outcome).await?;
+    if matches!(outcome, WriteOutcome::EntityMismatch) {
+        return Err(PluginError::new("UPSTREAM_CHANGED", "下载期间媒体内容已变化"));
+    }
+    handle.sync_checkpoint(host, true).await?;
     Ok(())
+}
+
+enum WorkerOutcome {
+    Done,
+    Cancelled,
+    FullResponse(Response<Body>),
+    NeedsFullFallback,
+    RangeNotSatisfiable,
+    EntityMismatch,
+    Error(PluginError),
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_chunk_worker(
+    host: Arc<PluginManager>,
+    media: DownloadMedia,
+    handle: Arc<ProgressiveHandle>,
+    start: u64,
+    end_exclusive: u64,
+    flight: InFlightGuard,
+    flight_cancel: CancellationToken,
+    gen: u64,
+    saved_etag: Option<String>,
+    saved_total: Option<u64>,
+    saved_uri: Option<String>,
+    victim_id: Option<u64>,
+    allow_stripe: bool,
+) -> WorkerOutcome {
+    let _flight = flight;
+    if flight_cancel.is_cancelled() {
+        return WorkerOutcome::Cancelled;
+    }
+    let end = end_exclusive.saturating_sub(1);
+    let mut request = HeaderMap::new();
+    request.insert(
+        header::RANGE,
+        format!("bytes={start}-{end}").parse().unwrap(),
+    );
+    if let Some(etag) = &saved_etag {
+        request.insert(header::IF_RANGE, etag.parse().unwrap());
+    }
+    let mut use_stripe = allow_stripe && media.multi_node_allowed();
+    let mut retried_single = false;
+    loop {
+        let stripe_slot = (use_stripe && media.multi_node_allowed()).then(|| media.next_stripe_slot());
+        let response = match media
+            .clone()
+            .with_cancel(flight_cancel.clone())
+            .request_resource_striped(&host, None, request.clone(), stripe_slot)
+            .await
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                return if flight_cancel.is_cancelled() || err.code == "CANCELLED" {
+                    WorkerOutcome::Cancelled
+                } else {
+                    WorkerOutcome::Error(err)
+                };
+            }
+        };
+        let was_striped = response
+            .extensions()
+            .get::<crate::network::StripedEgress>()
+            .is_some();
+        let status = response.status();
+        if was_striped
+            && !retried_single
+            && matches!(
+                status,
+                StatusCode::UNAUTHORIZED
+                    | StatusCode::FORBIDDEN
+                    | StatusCode::GONE
+                    | StatusCode::PRECONDITION_FAILED
+                    | StatusCode::RANGE_NOT_SATISFIABLE
+            )
+        {
+            media.disable_multi_node();
+            use_stripe = false;
+            retried_single = true;
+            continue;
+        }
+        if status == StatusCode::OK {
+            return WorkerOutcome::FullResponse(response);
+        }
+        if status == StatusCode::RANGE_NOT_SATISFIABLE && start > 0 {
+            return WorkerOutcome::RangeNotSatisfiable;
+        }
+        if status != StatusCode::PARTIAL_CONTENT {
+            return WorkerOutcome::Error(status_error(status));
+        }
+        let Some((offset, last, total)) = response
+            .headers()
+            .get(header::CONTENT_RANGE)
+            .and_then(|value| content_range(value.to_str().ok()?))
+            .filter(|(offset, last, _)| *offset == start && *last <= end)
+        else {
+            return WorkerOutcome::Error(PluginError::new("NETWORK", "下载服务器返回了无效的字节范围"));
+        };
+        let etag = strong_etag(response.headers()).map(str::to_owned);
+        let Some(checkpoint_uri) = response
+            .extensions()
+            .get::<url::Url>()
+            .map(|uri| crate::disk_cache::digest(uri.as_str()))
+        else {
+            return WorkerOutcome::Error(PluginError::internal("媒体响应缺少资源地址"));
+        };
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if saved_total.is_some()
+            && (etag != saved_etag
+                || Some(total) != saved_total
+                || saved_uri.as_deref() != Some(checkpoint_uri.as_str()))
+        {
+            if was_striped && !retried_single {
+                media.disable_multi_node();
+                use_stripe = false;
+                retried_single = true;
+                continue;
+            }
+            return WorkerOutcome::EntityMismatch;
+        }
+        if etag.is_none() && last + 1 < total {
+            return WorkerOutcome::NeedsFullFallback;
+        }
+        let expected_len = last - offset + 1;
+        match handle
+            .stream_partial_body(
+                &host,
+                gen,
+                offset,
+                expected_len,
+                total,
+                etag,
+                Some(checkpoint_uri),
+                content_type,
+                response.into_body(),
+                &_flight,
+                &flight_cancel,
+                victim_id,
+            )
+            .await
+        {
+            Ok(true) => return WorkerOutcome::Done,
+            Ok(false) => {
+                if was_striped && !retried_single {
+                    media.disable_multi_node();
+                    use_stripe = false;
+                    retried_single = true;
+                    continue;
+                }
+                return WorkerOutcome::EntityMismatch;
+            }
+            Err(err) if flight_cancel.is_cancelled() || err.code == "CANCELLED" => {
+                return WorkerOutcome::Cancelled;
+            }
+            Err(err) => return WorkerOutcome::Error(err),
+        }
+    }
+}
+
+async fn drain_workers(
+    join_set: &mut JoinSet<(bool, WorkerOutcome)>,
+    round_cancel: &CancellationToken,
+) {
+    round_cancel.cancel();
+    while join_set.join_next().await.is_some() {}
 }
 
 pub(super) async fn transfer(
@@ -140,13 +341,7 @@ pub(super) async fn transfer(
     };
     if invalid_checkpoint {
         handle.reset_file().await?;
-        downloads.update(&job.item.id, |job| {
-            job.item.bytes = 0;
-            job.item.total_bytes = None;
-            job.etag = None;
-            job.checkpoint_uri = None;
-            job.ranges.clear();
-        })?;
+        clear_job_checkpoint(downloads, &job.item.id)?;
     }
     handle.set_media(Some(media.clone()));
     handle.mark_running();
@@ -154,199 +349,297 @@ pub(super) async fn transfer(
     let mut restarted = false;
     loop {
         if cancel.is_cancelled() {
+            let _ = handle.sync_checkpoint(host, true).await;
             return Err(PluginError::cancelled());
         }
-        let next = handle.next_download_range();
-        let Some((start, end_exclusive)) = next else {
-            let (done, in_flight) = {
-                let state = handle.state.lock().unwrap();
-                let complete = state
-                    .total
-                    .is_some_and(|total| state.ranges.is_complete(total));
-                (complete, !state.ranges.is_empty())
-            };
-            if done {
-                return Ok(());
-            }
-            if !in_flight {
-                // Another task (e.g. player on-demand fetch) currently owns the only gap.
+        let (total, has_etag, sequential_only, complete) = {
+            let state = handle.state.lock().unwrap();
+            let complete = state
+                .total
+                .is_some_and(|total| state.ranges.is_complete(total));
+            (
+                state.total,
+                state.etag.is_some(),
+                state.sequential_only,
+                complete,
+            )
+        };
+        if complete {
+            handle.sync_checkpoint(host, true).await?;
+            return Ok(());
+        }
+        if sequential_only || (total.is_some() && !has_etag) {
+            let whole = media
+                .clone()
+                .with_cancel(cancel.clone())
+                .request(host, HeaderMap::new())
+                .await?;
+            return write_complete(host, &handle, whole, cancel).await;
+        }
+
+        // Phase 1 bootstrap: probe 0..(FIRST_CHUNK - 1) with a single request while total is unknown.
+        let Some(total) = total else {
+            let round_cancel = cancel.child_token();
+            let Some((start, end_exclusive, flight, flight_cancel)) =
+                handle.claim_next_download_range(FIRST_CHUNK, &round_cancel)
+            else {
                 let notified = handle.notify.notified();
                 tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                    _ = cancel.cancelled() => {
+                        let _ = handle.sync_checkpoint(host, true).await;
+                        return Err(PluginError::cancelled());
+                    }
+                    _ = notified => continue,
+                }
+            };
+            let (gen, saved_etag, saved_total, saved_uri) = {
+                let state = handle.state.lock().unwrap();
+                (
+                    state.generation,
+                    state.etag.clone(),
+                    state.total,
+                    state.checkpoint_uri.clone(),
+                )
+            };
+            match fetch_chunk_worker(
+                host.clone(),
+                media.clone(),
+                handle.clone(),
+                start,
+                end_exclusive,
+                flight,
+                flight_cancel,
+                gen,
+                saved_etag,
+                saved_total,
+                saved_uri,
+                None,
+                false,
+            )
+            .await
+            {
+                WorkerOutcome::Done => continue,
+                WorkerOutcome::Cancelled => {
+                    if cancel.is_cancelled() {
+                        let _ = handle.sync_checkpoint(host, true).await;
+                        return Err(PluginError::cancelled());
+                    }
+                    continue;
+                }
+                WorkerOutcome::FullResponse(response) => {
+                    return write_complete(host, &handle, response, cancel).await;
+                }
+                WorkerOutcome::NeedsFullFallback => {
+                    let whole = media
+                        .clone()
+                        .with_cancel(cancel.clone())
+                        .request(host, HeaderMap::new())
+                        .await?;
+                    return write_complete(host, &handle, whole, cancel).await;
+                }
+                WorkerOutcome::RangeNotSatisfiable | WorkerOutcome::EntityMismatch => {
+                    if restarted {
+                        return Err(PluginError::new("NETWORK", "下载期间媒体内容持续变化"));
+                    }
+                    handle.reset_file().await?;
+                    clear_job_checkpoint(downloads, &job.item.id)?;
+                    restarted = true;
+                    continue;
+                }
+                WorkerOutcome::Error(err) => {
+                    let _ = handle.sync_checkpoint(host, true).await;
+                    return Err(err);
+                }
+            }
+        };
+
+        // Phase 2: concurrent Range workers with atomic claiming and slow-chunk rescue.
+        let chunk_size = if total >= LARGE_FILE_THRESHOLD {
+            LARGE_RANGE_CHUNK
+        } else {
+            RANGE_CHUNK
+        };
+        let round_cancel = cancel.child_token();
+        let mut join_set: JoinSet<(bool, WorkerOutcome)> = JoinSet::new();
+        let mut active_rescues = 0usize;
+
+        loop {
+            if cancel.is_cancelled() {
+                drain_workers(&mut join_set, &round_cancel).await;
+                let _ = handle.sync_checkpoint(host, true).await;
+                return Err(PluginError::cancelled());
+            }
+            let (complete, switched_sequential) = {
+                let state = handle.state.lock().unwrap();
+                let complete = state
+                    .total
+                    .is_some_and(|t| state.ranges.is_complete(t));
+                (complete, state.sequential_only || state.etag.is_none())
+            };
+            if switched_sequential {
+                drain_workers(&mut join_set, &round_cancel).await;
+                break;
+            }
+            if complete && join_set.is_empty() {
+                handle.sync_checkpoint(host, true).await?;
+                return Ok(());
+            }
+
+            let target_concurrency = if handle.is_streaming() {
+                STREAMING_RANGE_CONCURRENCY
+            } else {
+                DEFAULT_RANGE_CONCURRENCY
+            };
+            while !complete && join_set.len().saturating_sub(active_rescues) < target_concurrency {
+                let Some((start, end_exclusive, flight, flight_cancel)) =
+                    handle.claim_next_download_range(chunk_size, &round_cancel)
+                else {
+                    break;
+                };
+                let (gen, saved_etag, saved_total, saved_uri) = {
+                    let state = handle.state.lock().unwrap();
+                    (
+                        state.generation,
+                        state.etag.clone(),
+                        state.total,
+                        state.checkpoint_uri.clone(),
+                    )
+                };
+                let host = host.clone();
+                let media = media.clone();
+                let handle = handle.clone();
+                join_set.spawn(async move {
+                    let outcome = fetch_chunk_worker(
+                        host,
+                        media,
+                        handle,
+                        start,
+                        end_exclusive,
+                        flight,
+                        flight_cancel,
+                        gen,
+                        saved_etag,
+                        saved_total,
+                        saved_uri,
+                        None,
+                        true,
+                    )
+                    .await;
+                    (false, outcome)
+                });
+            }
+
+            while !complete && active_rescues < MAX_ACTIVE_RESCUES {
+                let Some((victim_id, _victim_cancel, resume_start, end_exclusive, flight, rescue_cancel)) =
+                    handle.find_rescue_range(&round_cancel)
+                else {
+                    break;
+                };
+                let (gen, saved_etag, saved_total, saved_uri) = {
+                    let state = handle.state.lock().unwrap();
+                    (
+                        state.generation,
+                        state.etag.clone(),
+                        state.total,
+                        state.checkpoint_uri.clone(),
+                    )
+                };
+                active_rescues += 1;
+                let host = host.clone();
+                let media = media.clone();
+                let handle = handle.clone();
+                join_set.spawn(async move {
+                    let outcome = fetch_chunk_worker(
+                        host,
+                        media,
+                        handle,
+                        resume_start,
+                        end_exclusive,
+                        flight,
+                        rescue_cancel,
+                        gen,
+                        saved_etag,
+                        saved_total,
+                        saved_uri,
+                        Some(victim_id),
+                        true,
+                    )
+                    .await;
+                    (true, outcome)
+                });
+            }
+
+            if join_set.is_empty() {
+                if complete {
+                    handle.sync_checkpoint(host, true).await?;
+                    return Ok(());
+                }
+                let notified = handle.notify.notified();
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        let _ = handle.sync_checkpoint(host, true).await;
+                        return Err(PluginError::cancelled());
+                    }
                     _ = notified => continue,
                 }
             }
-            let notified = handle.notify.notified();
-            tokio::select! {
+
+            let joined = tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-                _ = notified => continue,
-            }
-        };
-        let end = end_exclusive.saturating_sub(1);
-        let _flight = handle.register_in_flight(start, end_exclusive);
-        let (gen, saved_etag, saved_total, saved_uri) = {
-            let state = handle.state.lock().unwrap();
-            (
-                state.generation,
-                state.etag.clone(),
-                state.total,
-                state.checkpoint_uri.clone(),
-            )
-        };
-        let mut request = HeaderMap::new();
-        request.insert(
-            header::RANGE,
-            format!("bytes={start}-{end}").parse().unwrap(),
-        );
-        if let Some(etag) = &saved_etag {
-            request.insert(header::IF_RANGE, etag.parse().unwrap());
-        }
-        let response = media.request(host, request).await?;
-        if response.status() == StatusCode::OK {
-            return write_complete(host, &handle, response, cancel).await;
-        }
-        if response.status() == StatusCode::RANGE_NOT_SATISFIABLE && start > 0 && !restarted {
-            drop(_flight);
-            handle.reset_file().await?;
-            downloads.update(&job.item.id, |job| {
-                job.item.bytes = 0;
-                job.item.total_bytes = None;
-                job.etag = None;
-                job.checkpoint_uri = None;
-                job.ranges.clear();
-            })?;
-            restarted = true;
-            continue;
-        }
-        if response.status() != StatusCode::PARTIAL_CONTENT {
-            return Err(status_error(response.status()));
-        }
-        let (offset, last, total) = response
-            .headers()
-            .get(header::CONTENT_RANGE)
-            .and_then(|value| content_range(value.to_str().ok()?))
-            .filter(|(offset, last, _)| *offset == start && *last <= end)
-            .ok_or_else(|| PluginError::new("NETWORK", "下载服务器返回了无效的字节范围"))?;
-        let etag = strong_etag(response.headers()).map(str::to_owned);
-        let checkpoint_uri = response
-            .extensions()
-            .get::<url::Url>()
-            .map(|uri| crate::disk_cache::digest(uri.as_str()))
-            .ok_or_else(|| PluginError::internal("媒体响应缺少资源地址"))?;
-        let content_type = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let has_existing = saved_total.is_some();
-        if has_existing
-            && (etag != saved_etag
-                || Some(total) != saved_total
-                || saved_uri.as_deref() != Some(checkpoint_uri.as_str()))
-        {
-            if restarted {
-                return Err(PluginError::new("NETWORK", "下载期间媒体内容持续变化"));
-            }
-            drop(_flight);
-            handle.reset_file().await?;
-            downloads.update(&job.item.id, |job| {
-                job.item.bytes = 0;
-                job.item.total_bytes = None;
-                job.etag = None;
-                job.checkpoint_uri = None;
-                job.ranges.clear();
-            })?;
-            restarted = true;
-            continue;
-        }
-        if etag.is_none() && last + 1 < total {
-            drop(response);
-            let whole = media.request(host, HeaderMap::new()).await?;
-            return write_complete(host, &handle, whole, cancel).await;
-        }
-        let expected_len = (last - offset + 1) as usize;
-        if expected_len as u64 <= FIRST_CHUNK {
-            let chunk = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-                body = to_bytes(response.into_body(), expected_len) => body.map_err(|_| PluginError::new("NETWORK", "下载字节范围读取失败"))?,
-            };
-            if chunk.len() != expected_len {
-                return Err(PluginError::new("NETWORK", "下载长度与字节范围不一致"));
-            }
-            let outcome = handle
-                .write_range(
-                    gen,
-                    offset,
-                    &chunk,
-                    Some(total),
-                    etag,
-                    Some(checkpoint_uri),
-                    content_type,
-                    Some(true),
-                    true,
-                )
-                .await?;
-            if matches!(outcome, WriteOutcome::EntityMismatch) {
-                if restarted {
-                    return Err(PluginError::new("NETWORK", "下载期间媒体内容持续变化"));
+                _ = cancel.cancelled() => {
+                    drain_workers(&mut join_set, &round_cancel).await;
+                    let _ = handle.sync_checkpoint(host, true).await;
+                    return Err(PluginError::cancelled());
                 }
-                drop(_flight);
-                handle.reset_file().await?;
-                restarted = true;
+                next = join_set.join_next() => next,
+                _ = tokio::time::sleep(RESCUE_POLL_INTERVAL) => continue,
+            };
+            let Some(joined) = joined else {
                 continue;
+            };
+            let (is_rescue, outcome) = match joined {
+                Ok(pair) => pair,
+                Err(_) => {
+                    drain_workers(&mut join_set, &round_cancel).await;
+                    let _ = handle.sync_checkpoint(host, true).await;
+                    return Err(PluginError::internal("下载任务意外中断"));
+                }
+            };
+            if is_rescue {
+                active_rescues = active_rescues.saturating_sub(1);
             }
-            handle.persist_checkpoint(host, &outcome).await?;
-        } else {
-            let mut body = response.into_body().into_data_stream();
-            let mut cursor = offset;
-            let mut written = 0u64;
-            let mut published = 0u64;
-            let mut mismatch = false;
-            while let Some(chunk) = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-                item = body.next() => item.transpose().map_err(|_| PluginError::new("NETWORK", "下载字节范围读取失败"))?,
-            } {
-                let next_written = written.saturating_add(chunk.len() as u64);
-                let sync = next_written >= published + FIRST_CHUNK || next_written == expected_len as u64;
-                let outcome = handle
-                    .write_range(
-                        gen,
-                        cursor,
-                        &chunk,
-                        Some(total),
-                        etag.clone(),
-                        Some(checkpoint_uri.clone()),
-                        content_type.clone(),
-                        Some(true),
-                        sync,
-                    )
-                    .await?;
-                if matches!(outcome, WriteOutcome::EntityMismatch) {
-                    mismatch = true;
+            match outcome {
+                WorkerOutcome::Done | WorkerOutcome::Cancelled => continue,
+                WorkerOutcome::FullResponse(response) => {
+                    drain_workers(&mut join_set, &round_cancel).await;
+                    return write_complete(host, &handle, response, cancel).await;
+                }
+                WorkerOutcome::NeedsFullFallback => {
+                    drain_workers(&mut join_set, &round_cancel).await;
+                    let whole = media
+                        .clone()
+                        .with_cancel(cancel.clone())
+                        .request(host, HeaderMap::new())
+                        .await?;
+                    return write_complete(host, &handle, whole, cancel).await;
+                }
+                WorkerOutcome::RangeNotSatisfiable | WorkerOutcome::EntityMismatch => {
+                    drain_workers(&mut join_set, &round_cancel).await;
+                    if restarted {
+                        return Err(PluginError::new("NETWORK", "下载期间媒体内容持续变化"));
+                    }
+                    handle.reset_file().await?;
+                    clear_job_checkpoint(downloads, &job.item.id)?;
+                    restarted = true;
                     break;
                 }
-                cursor = cursor.saturating_add(chunk.len() as u64);
-                written = next_written;
-                if sync {
-                    handle.persist_checkpoint(host, &outcome).await?;
-                    published = written;
+                WorkerOutcome::Error(err) => {
+                    drain_workers(&mut join_set, &round_cancel).await;
+                    let _ = handle.sync_checkpoint(host, true).await;
+                    return Err(err);
                 }
-            }
-            if mismatch {
-                if restarted {
-                    return Err(PluginError::new("NETWORK", "下载期间媒体内容持续变化"));
-                }
-                drop(_flight);
-                handle.reset_file().await?;
-                restarted = true;
-                continue;
-            }
-            if written != expected_len as u64 {
-                return Err(PluginError::new("NETWORK", "下载长度与字节范围不一致"));
             }
         }
     }

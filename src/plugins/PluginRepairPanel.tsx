@@ -61,7 +61,7 @@ export default function PluginRepairPanel({
 
   const diagnostics = plugin.imageDiagnostics;
   const rules = plugin.imageRules ?? [];
-  const defaultHost = diagnostics?.affectedHosts[0] || "*";
+  const defaultHost = diagnostics?.affectedHosts?.[0] || "*";
   const siteOrigin = plugin.siteOverride?.url || plugin.endpoint?.url || plugin.siteBaseUrl || "";
   const hasIssues = Boolean(
     plugin.error
@@ -231,7 +231,7 @@ export default function PluginRepairPanel({
     }
   };
 
-  const latestSample = diagnostics?.samples[0];
+  const latestSample = diagnostics?.samples?.[0];
 
   return (
     <section className="plugin-repair-section" aria-label="问题定位与修复">

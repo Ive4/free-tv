@@ -123,6 +123,7 @@ impl Updater {
         Ok(self.root.join(".updates").join(format!("{id}.json")))
     }
     // Reserve before I/O, including failed/cancelled attempts. Manual checks never consult this gate.
+    #[cfg(test)]
     pub(super) fn reserve(
         &self,
         id: &str,
@@ -148,6 +149,42 @@ impl Updater {
         )?;
         *data = next;
         Ok(true)
+    }
+    pub(super) fn reserve_batch(
+        &self,
+        entries: &[(&str, &str)],
+        now: u64,
+        automatic: bool,
+    ) -> Result<Vec<bool>> {
+        let mut data = self.data.lock().unwrap();
+        let mut allowed = Vec::with_capacity(entries.len());
+        let mut pending = Vec::new();
+        for &(id, address) in entries {
+            let key = serde_json::to_string(&(id, address)).unwrap();
+            let blocked = automatic
+                && data
+                    .checked
+                    .get(&key)
+                    .is_some_and(|last| now.saturating_sub(*last) < DAY_MS);
+            if blocked {
+                allowed.push(false);
+            } else {
+                allowed.push(true);
+                pending.push(key);
+            }
+        }
+        if !pending.is_empty() {
+            let mut next = data.clone();
+            for key in pending {
+                next.checked.insert(key, now);
+            }
+            atomic_write(
+                &self.root.join("updates.json"),
+                &serde_json::to_vec(&next).unwrap(),
+            )?;
+            *data = next;
+        }
+        Ok(allowed)
     }
     pub(super) fn policy_set(&self, policy: UpdatePolicy) -> Result<()> {
         self.change(|s| s.policy = policy)
@@ -383,7 +420,7 @@ impl PluginManager {
             let (items, _) = self.collect_updates(ids, request_id, true).await?;
             self.capture_updates(&items).await?;
         }
-        let changed = self.apply_pending_inner(None, request_id, true).await?;
+        let changed = self.apply_pending_inner(None, request_id, true, false).await?;
         drop(_work);
         let mut state = self.refresh_update_state().await?;
         state.changed = changed;
@@ -396,10 +433,22 @@ impl PluginManager {
         request_id: &str,
         automatic: bool,
     ) -> Result<UpdateState> {
+        self.apply_pending_updates_with_options(ids, request_id, automatic, false)
+            .await
+    }
+    pub async fn apply_pending_updates_with_options(
+        &self,
+        ids: Option<Vec<String>>,
+        request_id: &str,
+        automatic: bool,
+        defer_playing: bool,
+    ) -> Result<UpdateState> {
         let Ok(_work) = self.updater.work.try_lock() else {
             return Ok(self.update_state());
         };
-        let changed = self.apply_pending_inner(ids, request_id, automatic).await?;
+        let changed = self
+            .apply_pending_inner(ids, request_id, automatic, defer_playing)
+            .await?;
         drop(_work);
         let mut state = self.refresh_update_state().await?;
         state.changed = changed;
@@ -410,10 +459,14 @@ impl PluginManager {
         ids: Option<Vec<String>>,
         request_id: &str,
         automatic: bool,
+        defer_playing: bool,
     ) -> Result<bool> {
         if automatic && !self.updater.policy().auto_install {
             return Ok(false);
         }
+        let id_filter = ids
+            .as_ref()
+            .map(|list| list.iter().map(String::as_str).collect::<std::collections::HashSet<_>>());
         let items = self
             .updater
             .state()
@@ -421,31 +474,57 @@ impl PluginManager {
             .into_iter()
             .filter(|v| {
                 matches!(v.status.as_str(), "available" | "deferred")
-                    && ids.as_ref().is_none_or(|ids| ids.contains(&v.id))
+                    && id_filter
+                        .as_ref()
+                        .is_none_or(|filter| filter.contains(v.id.as_str()))
             })
             .collect::<Vec<_>>();
         if items.is_empty() {
             return Ok(false);
         }
         let op = self.distribution.begin(request_id)?;
-        // Covers in-flight source/resolver preparation as well as registered playback. Images do not block.
-        let gate = automatic.then(|| self.playback_gate.try_write());
-        if automatic && (gate.as_ref().is_some_and(|g| g.is_err()) || self.sessions.has_playback())
-        {
-            for item in items {
-                self.updater.notice(&item.id, "deferred", None)?;
-            }
-            return Ok(false);
-        }
-        let _gate = gate.map(|g| g.unwrap());
+        let mut progress = super::distribution::UpdateProgress {
+            phase: "installing".into(),
+            total: items.len(),
+            ..Default::default()
+        };
+        op.report_update(&progress);
         let mut changed = false;
-        for item in items {
+        let mut cancelled = false;
+        for (index, item) in items.iter().enumerate() {
             if op.cancel.is_cancelled() {
-                return Err(PluginError::cancelled());
+                cancelled = true;
+                break;
             }
             if automatic && !self.updater.policy().auto_install {
                 break;
             }
+            progress.current_name.clone_from(&item.name);
+            op.report_update(&progress);
+            // Covers in-flight source/resolver preparation as well as registered playback. Images do not block.
+            let _gate = if automatic {
+                let gate = self.playback_gate.try_write();
+                if gate.is_err() || self.sessions.has_playback() {
+                    for rest in &items[index..] {
+                        self.updater.notice(&rest.id, "deferred", None)?;
+                    }
+                    let remaining = items.len() - index;
+                    progress.deferred += remaining;
+                    progress.completed += remaining;
+                    op.report_update(&progress);
+                    break;
+                }
+                gate.ok()
+            } else {
+                if defer_playing && self.sessions.has_plugin_playback(&item.id) {
+                    self.updater.notice(&item.id, "deferred", None)?;
+                    progress.deferred += 1;
+                    progress.completed += 1;
+                    op.report_update(&progress);
+                    continue;
+                }
+                None
+            };
             let result = async {
                 let bytes = std::fs::read(self.updater.queue_path(&item.id)?)?;
                 let mut queued: Queued = serde_json::from_slice(&bytes)
@@ -477,35 +556,53 @@ impl PluginManager {
                     return Err(PluginError::invalid("暂存更新身份不一致"));
                 }
                 let origin = candidate.origin;
-                self.install_code(
+                self.install_staged_for_batch(
                     code,
+                    meta,
                     Some(origin.manifest.as_ref().unwrap_or(&origin.location).clone()),
                     Some(origin),
                     false,
                     None,
                     candidate.revision.as_deref(),
-                    false,
-                    Some(&op.cancel),
+                    None,
+                    &op.cancel,
                 )
                 .await
-                .map(Some)
+                .map(|(info, _)| Some(info))
             }
             .await;
             let (status, error) = match result {
                 Ok(Some(plugin)) => {
                     changed = true;
                     if let Some(error) = plugin.error {
+                        progress.failed += 1;
                         ("failed", Some(error))
                     } else {
+                        progress.installed += 1;
                         ("installed", None)
                     }
                 }
                 Ok(None) => ("current", None),
-                Err(error) if error.code == "CANCELLED" => return Err(error),
-                Err(error) => ("failed", Some(error)),
+                Err(error) if error.code == "CANCELLED" => {
+                    cancelled = true;
+                    break;
+                }
+                Err(error) => {
+                    progress.failed += 1;
+                    ("failed", Some(error))
+                }
             };
             self.updater.notice(&item.id, status, error)?;
             let _ = std::fs::remove_file(self.updater.queue_path(&item.id)?);
+            progress.completed += 1;
+            op.report_update(&progress);
+        }
+        if changed {
+            let _mutation = self.mutation.lock().await;
+            self.save().await?;
+        }
+        if cancelled {
+            return Err(PluginError::cancelled());
         }
         Ok(changed)
     }

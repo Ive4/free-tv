@@ -34,14 +34,18 @@ const SLOW_MEDIA_QUEUE_DELAY: Duration = Duration::from_secs(5);
 const SLOW_MEDIA_PROXY_DELAY: Duration = Duration::from_secs(8);
 pub(crate) static MEDIA_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
     once_cell::sync::Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(6)));
+pub(super) static STREAM_PREFETCH_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
+    once_cell::sync::Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(12)));
 static IMAGE_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
     once_cell::sync::Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
 mod preload;
 mod disk;
 mod export;
+mod hls_prefetch;
 mod playlists;
 mod probe;
 mod refresh;
+mod stream_buffer;
 mod subtitles;
 pub mod torrent;
 mod torrent_open;
@@ -54,6 +58,7 @@ pub(crate) use refresh::Input as RefreshInput;
 pub(crate) use preload::content_range;
 pub(crate) use dash::offline_mpd;
 pub(crate) use playlists::parse as parse_hls;
+pub(crate) use stream_buffer::cleanup_orphan_files as cleanup_stream_buffers;
 #[derive(Default)]
 pub struct MediaSessions {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
@@ -91,6 +96,10 @@ struct Session {
     attached_download: Mutex<Option<crate::downloads::AttachedDownload>>,
     expires_at: Option<u64>,
     cache: preload::Cache,
+    progressive_buffer: Mutex<Option<Arc<stream_buffer::ProgressiveBuffer>>>,
+    hls_prefetch: Arc<hls_prefetch::HlsPrefetcher>,
+    multi_node_disabled: AtomicBool,
+    stripe_seq: AtomicU64,
     egress: Mutex<BTreeMap<(String, String), network::Egress>>,
 }
 #[derive(Clone, PartialEq)]
@@ -191,7 +200,7 @@ impl MediaSessions {
                 .map(|(id, _)| id.clone());
             let Some(victim_id) = victim else { break };
             if let Some(evicted) = sessions.remove(&victim_id) {
-                evicted.cancel.cancel();
+                evicted.close_buffers();
             }
         }
     }
@@ -214,6 +223,14 @@ impl MediaSessions {
             .any(|s| !s.cancel.is_cancelled() &&
                 (s.playback.load(Ordering::Acquire) || s.background.load(Ordering::Acquire) & 1 == 1))
     }
+    pub fn has_plugin_playback(&self, id: &str) -> bool {
+        self.sessions.lock().unwrap().values().any(|s| {
+            !s.cancel.is_cancelled()
+                && s.providers.contains_key(id)
+                && (s.playback.load(Ordering::Acquire)
+                    || s.background.load(Ordering::Acquire) & 1 == 1)
+        })
+    }
     pub fn prepared_session(&self, id: &str, version: u64) -> Result<PreparedMedia> {
         let all = self.sessions.lock().unwrap();
         let session = all.get(id).filter(|session| {
@@ -230,24 +247,45 @@ impl MediaSessions {
         }
     }
     pub fn activity(&self, id: &str, playing: bool, version: Option<u64>) -> Result<()> {
-        let all = self.sessions.lock().unwrap();
-        let session = all
-            .get(id)
-            .ok_or_else(|| PluginError::new("NOT_FOUND", "媒体会话已释放"))?;
-        if playing {
-            if session.cancel.is_cancelled() {
-                return Err(PluginError::cancelled());
+        let (progressive, hls) = {
+            let all = self.sessions.lock().unwrap();
+            let session = all
+                .get(id)
+                .ok_or_else(|| PluginError::new("NOT_FOUND", "媒体会话已释放"))?;
+            if playing {
+                if session.cancel.is_cancelled() {
+                    return Err(PluginError::cancelled());
+                }
+                if version.is_some_and(|v| v != session.version) {
+                    return Err(PluginError::cancelled());
+                }
+                if session.expires_at.is_some_and(|t| t <= now() + 5000) {
+                    return Err(PluginError::new("AUTH_EXPIRED", "播放地址已过期，请刷新播放"));
+                }
             }
-            if version.is_some_and(|v| v != session.version) {
-                return Err(PluginError::cancelled());
+            if version.is_none_or(|v| v == session.version) {
+                session.playback.store(playing, Ordering::Release);
+                session.last_used.store(self.touch(), Ordering::Release);
+                (
+                    session.progressive_buffer.lock().unwrap().clone(),
+                    Some(session.hls_prefetch.clone()),
+                )
+            } else {
+                (None, None)
             }
-            if session.expires_at.is_some_and(|t| t <= now() + 5000) {
-                return Err(PluginError::new("AUTH_EXPIRED", "播放地址已过期，请刷新播放"));
+        };
+        if let Some(hls) = hls {
+            if playing {
+                if let Some(buf) = progressive {
+                    buf.resume();
+                }
+                hls.resume();
+            } else {
+                if let Some(buf) = progressive {
+                    buf.pause();
+                }
+                hls.pause();
             }
-        }
-        if version.is_none_or(|v| v == session.version) {
-            session.playback.store(playing, Ordering::Release);
-            session.last_used.store(self.touch(), Ordering::Release);
         }
         Ok(())
     }
@@ -274,7 +312,7 @@ impl MediaSessions {
     pub fn release_plugin(&self, id: &str) {
         self.sessions.lock().unwrap().retain(|_, s| {
             if s.providers.contains_key(id) {
-                s.cancel.cancel();
+                s.close_buffers();
                 false
             } else {
                 true
@@ -283,7 +321,7 @@ impl MediaSessions {
     }
     pub fn release(&self, id: &str) {
         if let Some(s) = self.sessions.lock().unwrap().remove(id) {
-            s.cancel.cancel();
+            s.close_buffers();
         }
     }
     pub(crate) fn attach_download(
@@ -325,7 +363,7 @@ impl MediaSessions {
         let mut sessions = self.sessions.lock().unwrap();
         sessions.retain(|_, session| {
             if session.download_id.as_deref() == Some(job_id) {
-                session.cancel.cancel();
+                session.close_buffers();
                 false
             } else {
                 let mut attached = session.attached_download.lock().unwrap();
@@ -373,17 +411,38 @@ impl Drop for MediaSessions {
     fn drop(&mut self) {
         self.shutdown.cancel();
         for s in self.sessions.lock().unwrap().values() {
-            s.cancel.cancel();
+            s.close_buffers();
         }
     }
 }
 impl Session {
+    fn close_buffers(&self) {
+        self.cancel.cancel();
+        if let Some(buf) = self.progressive_buffer.lock().unwrap().take() {
+            buf.close();
+        }
+        self.hls_prefetch.pause();
+    }
+
     pub(super) fn is_vod(&self) -> bool {
         !self.live
             && self
                 .refresh_input
                 .as_ref()
                 .is_some_and(|input| input.method == "media.resolvePlayback")
+    }
+
+    pub(super) fn multi_node_allowed(&self) -> bool {
+        crate::proxy::multi_node_media_enabled()
+            && !self.multi_node_disabled.load(Ordering::Acquire)
+    }
+
+    pub(super) fn disable_multi_node(&self) {
+        self.multi_node_disabled.store(true, Ordering::Release);
+    }
+
+    pub(super) fn next_stripe_slot(&self) -> u64 {
+        self.stripe_seq.fetch_add(1, Ordering::AcqRel)
     }
 
     fn register(&self, resource: Resource) -> Result<usize> {
@@ -646,6 +705,10 @@ impl PluginManager {
             attached_download: Mutex::new(None),
             expires_at,
             cache: preload::Cache::default(),
+            progressive_buffer: Mutex::new(None),
+            hls_prefetch: Arc::new(hls_prefetch::HlsPrefetcher::default()),
+            multi_node_disabled: AtomicBool::new(false),
+            stripe_seq: AtomicU64::new(0),
             egress: Mutex::new(BTreeMap::new()),
         };
         if matches!(
@@ -799,6 +862,10 @@ impl PluginManager {
                 expires_at: None,
                 egress: Default::default(),
                 cache: Default::default(),
+                progressive_buffer: Mutex::new(None),
+                hls_prefetch: Arc::new(hls_prefetch::HlsPrefetcher::default()),
+                multi_node_disabled: AtomicBool::new(false),
+                stripe_seq: AtomicU64::new(0),
             });
             let id = uuid::Uuid::new_v4().to_string();
             let mut urls = vec![];
@@ -1258,6 +1325,10 @@ impl PluginManager {
             expires_at: playback["expiresAt"].as_u64(),
             egress: Default::default(),
             cache: Default::default(),
+            progressive_buffer: Mutex::new(None),
+            hls_prefetch: Arc::new(hls_prefetch::HlsPrefetcher::default()),
+            multi_node_disabled: AtomicBool::new(false),
+            stripe_seq: AtomicU64::new(0),
         });
         let mut primary = resource(
             &provider,
@@ -1310,7 +1381,7 @@ impl PluginManager {
         *session.prepared.lock().unwrap() = Some(prepared.clone());
         all.insert(id, session);
         if let Some((_, old)) = replacement {
-            old.cancel.cancel();
+            old.close_buffers();
             old.cache.cancel();
         }
         Ok(prepared)
@@ -1598,17 +1669,151 @@ async fn proxy(
     session: &Arc<Session>,
     id: &str,
     resource_index: usize,
-    mut r: Resource,
+    r: Resource,
     method: Method,
     incoming: HeaderMap,
 ) -> Result<Response<Body>> {
+    proxy_striped(manager, session, id, resource_index, r, method, incoming, None).await
+}
+
+async fn proxy_striped(
+    manager: &Arc<PluginManager>,
+    session: &Arc<Session>,
+    id: &str,
+    resource_index: usize,
+    mut r: Resource,
+    method: Method,
+    incoming: HeaderMap,
+    stripe_slot: Option<u64>,
+) -> Result<Response<Body>> {
     let route = session.providers[&r.provider].0.proxy_route();
     route.prefer_proxy(r.proxy_hint);
+    if stripe_slot.is_some() {
+        return proxy_upstream_striped(
+            manager,
+            session,
+            id,
+            Some(resource_index),
+            r,
+            &route,
+            method,
+            incoming,
+            MAX_RESOURCE,
+            stripe_slot,
+        )
+        .await;
+    }
     if r.kind == "image" && !r.fallbacks.is_empty() {
         return proxy_image_with_fallbacks(manager, session, r, &route, method, incoming).await;
     }
+    let accelerate = stream_buffer::can_accelerate(session, &r, &method, &incoming);
+    let active_buf = if r.kind == "media" && (accelerate || method == Method::HEAD) {
+        session.progressive_buffer.lock().unwrap().clone()
+    } else {
+        None
+    };
+    if let Some(buf) = active_buf {
+        let network = &session.providers[&r.provider].0;
+        if let Ok(target) = network
+            .target(&r.url)
+            .and_then(|url| network.rewrite_url(url))
+        {
+            if let Some(route_key) = network.cache_route_key(&route, &target).await {
+                if let Some(resp) = buf
+                    .serve_active(&method, &incoming, &route_key, network.strict())
+                    .await
+                {
+                    return Ok(resp);
+                }
+            }
+        }
+    }
+    if accelerate {
+        let network = &session.providers[&r.provider].0;
+        if let Ok(target) = network
+            .target(&r.url)
+            .and_then(|url| network.rewrite_url(url))
+        {
+            if let Some(route_key) = network.cache_route_key(&route, &target).await {
+                if let Some(resp) = stream_buffer::try_seed_from_cache(
+                    manager,
+                    session,
+                    id,
+                    resource_index,
+                    &r,
+                    &route_key,
+                    network.strict(),
+                    &incoming,
+                ) {
+                    return Ok(resp);
+                }
+            }
+        }
+    }
+    let hls_managed = hls_prefetch::can_manage(session, &r, &method, &incoming, resource_index);
+    let hls_route_key = if hls_managed {
+        let network = &session.providers[&r.provider].0;
+        match network
+            .target(&r.url)
+            .and_then(|url| network.rewrite_url(url))
+        {
+            Ok(target) => network.cache_route_key(&route, &target).await,
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     if let Some(response) = preload::cached(manager, session, id, resource_index, &r, &route, &method, &incoming).await? {
+        if hls_managed {
+            let strict = session.providers[&r.provider].0.strict();
+            session.hls_prefetch.schedule_lookahead(
+                manager,
+                session,
+                id,
+                resource_index,
+                hls_route_key,
+                strict,
+            );
+        }
         return Ok(response);
+    }
+    if hls_managed {
+        if let Some(response) = hls_prefetch::try_disk_cache_hit(manager, session, &r, &route).await? {
+            let strict = session.providers[&r.provider].0.strict();
+            session.hls_prefetch.schedule_lookahead(
+                manager,
+                session,
+                id,
+                resource_index,
+                hls_route_key,
+                strict,
+            );
+            return Ok(preload::capture_foreground(
+                manager,
+                session,
+                id,
+                resource_index,
+                &r,
+                &incoming,
+                response,
+            ));
+        }
+        let strict = session.providers[&r.provider].0.strict();
+        if let Some(response) = session
+            .hls_prefetch
+            .fetch_or_join(
+                manager,
+                session,
+                id,
+                resource_index,
+                &r,
+                hls_route_key,
+                strict,
+            )
+            .await?
+        {
+            return Ok(response);
+        }
     }
     if method == Method::GET && r.kind == "playlist" && session.expires_at.is_none()
         && r.public_lineage && r.transforms.as_object().is_none_or(|transforms| transforms.is_empty())
@@ -1624,6 +1829,35 @@ async fn proxy(
             disk::proxy(manager, session, &r, &route, kind).await?
         } else { None };
         if let Some(response) = response {
+            if accelerate && response.status() == StatusCode::PARTIAL_CONTENT {
+                let network = &session.providers[&r.provider].0;
+                let route_key = match network
+                    .target(&r.url)
+                    .and_then(|url| network.rewrite_url(url))
+                {
+                    Ok(target) => network.cache_route_key(&route, &target).await,
+                    Err(_) => None,
+                };
+                if response
+                    .headers()
+                    .get("content-range")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(preload::content_range)
+                    .is_some_and(|(_, _, total)| total >= stream_buffer::MIN_ACCELERATE_TOTAL)
+                    && response.extensions().get::<url::Url>().is_some()
+                {
+                    return Ok(stream_buffer::maybe_start_from_response(
+                        manager,
+                        session,
+                        id,
+                        resource_index,
+                        &r,
+                        route_key,
+                        network.strict(),
+                        response,
+                    ));
+                }
+            }
             return Ok(preload::capture_foreground(
                 manager,
                 session,
@@ -1647,6 +1881,35 @@ async fn proxy(
         MAX_RESOURCE,
     )
     .await?;
+    if accelerate && response.status() == StatusCode::PARTIAL_CONTENT {
+        let network = &session.providers[&r.provider].0;
+        let route_key = match network
+            .target(&r.url)
+            .and_then(|url| network.rewrite_url(url))
+        {
+            Ok(target) => network.cache_route_key(&route, &target).await,
+            Err(_) => None,
+        };
+        if response
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(preload::content_range)
+            .is_some_and(|(_, _, total)| total >= stream_buffer::MIN_ACCELERATE_TOTAL)
+            && response.extensions().get::<url::Url>().is_some()
+        {
+            return Ok(stream_buffer::maybe_start_from_response(
+                manager,
+                session,
+                id,
+                resource_index,
+                &r,
+                route_key,
+                network.strict(),
+                response,
+            ));
+        }
+    }
     Ok(if method == Method::GET {
         preload::capture_foreground(
             manager,
@@ -2074,11 +2337,39 @@ async fn proxy_upstream(
     session: &Arc<Session>,
     id: &str,
     resource_index: Option<usize>,
+    r: Resource,
+    route: &crate::proxy::Route,
+    method: Method,
+    incoming: HeaderMap,
+    buffer_limit: usize,
+) -> Result<Response<Body>> {
+    proxy_upstream_striped(
+        manager,
+        session,
+        id,
+        resource_index,
+        r,
+        route,
+        method,
+        incoming,
+        buffer_limit,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proxy_upstream_striped(
+    manager: &Arc<PluginManager>,
+    session: &Arc<Session>,
+    id: &str,
+    resource_index: Option<usize>,
     mut r: Resource,
     route: &crate::proxy::Route,
     method: Method,
     incoming: HeaderMap,
     buffer_limit: usize,
+    stripe_slot: Option<u64>,
 ) -> Result<Response<Body>> {
     let network = &session.providers[&r.provider].0;
     let transform = r.transforms.get(&r.kind).filter(|v| !v.is_null());
@@ -2099,7 +2390,7 @@ async fn proxy_upstream(
     route.prefer_proxy(r.proxy_hint);
     let upstream_res = tokio::time::timeout(
         Duration::from_secs(20),
-        network.request_with_validator(
+        network.request_with_validator_and_stripe(
             route,
             &r.url,
             if buffered {
@@ -2114,6 +2405,7 @@ async fn proxy_upstream(
             network::Queue::Media,
             &session.cancel,
             None,
+            stripe_slot,
         ),
     )
     .await;
@@ -2154,7 +2446,10 @@ async fn proxy_upstream(
     let upstream_headers = upstream.headers().clone();
     let final_url = upstream.url().clone();
     let egress = upstream.extensions().get::<network::Egress>().cloned();
-    check_session_egress(session, &r, route, &final_url, status, egress.as_ref())?;
+    let striped = upstream.extensions().get::<network::StripedEgress>().copied();
+    if !(striped.is_some() && session.multi_node_allowed()) {
+        check_session_egress(session, &r, route, &final_url, status, egress.as_ref())?;
+    }
     if matches!(r.kind.as_str(), "playlist" | "dash") && status.is_success() {
         r.proxy_hint = egress.as_ref().map(|egress| egress.via_proxy).or(r.proxy_hint);
     }
@@ -2223,6 +2518,9 @@ async fn proxy_upstream(
         let mut response = Response::builder().status(status).extension(final_url);
         if let Some(egress) = egress {
             response = response.extension(egress);
+        }
+        if let Some(striped) = striped {
+            response = response.extension(striped);
         }
         for k in [
             "content-type",
@@ -2392,6 +2690,9 @@ async fn proxy_upstream(
     let mut out = bounded_response(data, &content_type, method, &incoming)?;
     if let Some(egress) = egress {
         out.extensions_mut().insert(egress);
+    }
+    if let Some(striped) = striped {
+        out.extensions_mut().insert(striped);
     }
     Ok(out)
 }

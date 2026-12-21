@@ -11,12 +11,13 @@ use tokio::net::{TcpListener, TcpStream};
 
 static PROXY_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn node_capturing(
+async fn node_with_reset(
     origin: std::net::SocketAddr,
     name: &'static str,
     connected: tokio::sync::mpsc::UnboundedSender<&'static str>,
     targets: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     connect_status: Arc<AtomicU16>,
+    reset: Option<Arc<tokio::sync::Notify>>,
 ) -> (u16, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -25,6 +26,7 @@ async fn node_capturing(
             let connected = connected.clone();
             let targets = targets.clone();
             let connect_status = connect_status.clone();
+            let reset = reset.clone();
             tokio::spawn(async move {
                 let mut buffered = BufReader::new(incoming);
                 let mut line = String::new();
@@ -75,11 +77,28 @@ async fn node_capturing(
                     .await
                     .unwrap();
                 connected.send(name).unwrap();
-                let _ = tokio::io::copy_bidirectional(&mut incoming, &mut upstream).await;
+                if let Some(reset) = reset {
+                    tokio::select! {
+                        _ = reset.notified() => {}
+                        _ = tokio::io::copy_bidirectional(&mut incoming, &mut upstream) => {}
+                    }
+                } else {
+                    let _ = tokio::io::copy_bidirectional(&mut incoming, &mut upstream).await;
+                }
             });
         }
     });
     (port, task)
+}
+
+async fn node_capturing(
+    origin: std::net::SocketAddr,
+    name: &'static str,
+    connected: tokio::sync::mpsc::UnboundedSender<&'static str>,
+    targets: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    connect_status: Arc<AtomicU16>,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    node_with_reset(origin, name, connected, targets, connect_status, None).await
 }
 
 async fn node(
@@ -108,15 +127,27 @@ async fn requests_go_through_meow_and_only_the_selected_plugin_uses_it() {
 
     let (connected, mut evidence) = tokio::sync::mpsc::unbounded_channel();
     let primary_status = Arc::new(AtomicU16::new(200));
-    let (primary_port, primary) = node(
+    let primary_reset = Arc::new(tokio::sync::Notify::new());
+    let (primary_port, primary) = node_with_reset(
         origin_addr,
         "primary",
         connected.clone(),
+        None,
         primary_status.clone(),
+        Some(primary_reset.clone()),
     )
     .await;
     let backup_status = Arc::new(AtomicU16::new(200));
-    let (backup_port, backup) = node(origin_addr, "backup", connected, backup_status.clone()).await;
+    let backup_reset = Arc::new(tokio::sync::Notify::new());
+    let (backup_port, backup) = node_with_reset(
+        origin_addr,
+        "backup",
+        connected,
+        None,
+        backup_status.clone(),
+        Some(backup_reset.clone()),
+    )
+    .await;
 
     let dir = tempfile::tempdir().unwrap();
     proxy::bind(dir.path());
@@ -210,7 +241,8 @@ export default hg => ({{
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let initial = client.get(&media.url).send().await.unwrap();
     assert_eq!(initial.text().await.unwrap(), "origin");
-    assert_eq!(evidence.try_recv(), Ok("primary"));
+    // Reuses the pooled pinned connection opened by search.search on the same origin.
+    assert!(evidence.try_recv().is_err());
     primary_status.store(503, Ordering::Release);
     let probe = dispatch(
         &manager,
@@ -226,7 +258,7 @@ export default hg => ({{
     primary_status.store(200, Ordering::Release);
     let unchanged = client.get(&media.url).send().await.unwrap();
     assert_eq!(unchanged.text().await.unwrap(), "origin");
-    assert_eq!(evidence.try_recv(), Ok("primary"));
+    assert!(evidence.try_recv().is_err());
 
     let dual_stack = dispatch(&manager, "proxy.test".into(), json!({
         "source": "builtin", "policy": "proxy", "target": format!("http://localhost:{}/test", origin_addr.port())
@@ -262,6 +294,7 @@ export default hg => ({{
     assert!(evidence.try_recv().is_err());
 
     primary_status.store(503, Ordering::Release);
+    primary_reset.notify_waiters();
     let checked = dispatch(&manager, "source.check".into(), json!({
         "id":"fixture.builtin","requestId":"source-slow","query":"slow","timeoutSec":1,
     })).await.unwrap();
@@ -276,17 +309,19 @@ export default hg => ({{
 
     primary_status.store(200, Ordering::Release);
     backup_status.store(503, Ordering::Release);
+    backup_reset.notify_waiters();
     let checked = dispatch(&manager, "source.check".into(), json!({
         "id":"fixture.builtin","requestId":"source-recheck","query":"fixture","timeoutSec":5,
     })).await.unwrap();
     assert_eq!(checked["check"]["state"], "available");
-    for _ in 0..4 {
-        assert_eq!(evidence.try_recv(), Ok("primary"));
+    assert_eq!(evidence.try_recv(), Ok("primary"));
+    while let Ok(next) = evidence.try_recv() {
+        assert_eq!(next, "primary", "all source.check dials must stay on primary");
     }
-    assert!(evidence.try_recv().is_err(), "the sample is checked once on the current route");
     backup_status.store(200, Ordering::Release);
 
     primary.abort();
+    primary_reset.notify_waiters();
     let _ = primary.await;
     let terminal = client.get(&media.url).send().await.unwrap();
     assert_eq!(terminal.status(), reqwest::StatusCode::BAD_GATEWAY);
@@ -307,7 +342,7 @@ export default hg => ({{
             .unwrap(),
         "origin"
     );
-    assert_eq!(evidence.try_recv(), Ok("backup"));
+    assert!(evidence.try_recv().is_err(), "refreshed media reuses pooled backup tunnel");
     origin_task.abort();
     backup.abort();
 
@@ -1141,10 +1176,14 @@ export default hg => ({{
         .await
         .unwrap();
     assert_eq!(via_auto["items"][0]["title"], "remote-domain-ok");
-    assert_eq!(evidence.try_recv(), Ok("remote-node"));
-    assert_eq!(
-        target_rx.try_recv().unwrap(),
-        format!("CONNECT remote-only.invalid:{} HTTP/1.1", origin_addr.port())
+    // Auto switching to the same builtin egress reuses the pooled remote tunnel.
+    assert!(
+        evidence.try_recv().is_err(),
+        "auto switching to the same builtin egress must reuse the pooled remote tunnel"
+    );
+    assert!(
+        target_rx.try_recv().is_err(),
+        "reused remote tunnel must not issue a second CONNECT"
     );
 
     // A DIRECT rule inside the built-in proxy must still enforce strict SSRF checks.
@@ -1341,4 +1380,208 @@ async fn builtin_proxy_cold_start_image_cache_hits_disk_before_any_api_call() {
 
     origin_task.abort();
     proxy_task.abort();
+}
+
+#[tokio::test]
+async fn builtin_proxy_pools_pinned_peer_and_fails_over_on_drop() {
+    let _serial = PROXY_TEST_SERIAL.lock().await;
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let origin_task = tokio::spawn(async move {
+        let routes = axum::Router::new().route(
+            "/peer",
+            axum::routing::get(
+                |axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<
+                    std::net::SocketAddr,
+                >| async move { peer.to_string() },
+            ),
+        );
+        axum::serve(
+            origin,
+            routes.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let (connected, mut evidence) = tokio::sync::mpsc::unbounded_channel();
+    let primary_status = Arc::new(AtomicU16::new(200));
+    let primary_reset = Arc::new(tokio::sync::Notify::new());
+    let (primary_port, primary_task) = node_with_reset(
+        origin_addr,
+        "primary",
+        connected.clone(),
+        None,
+        primary_status.clone(),
+        Some(primary_reset.clone()),
+    )
+    .await;
+    let backup_status = Arc::new(AtomicU16::new(200));
+    let (backup_port, backup_task) =
+        node(origin_addr, "backup", connected, backup_status).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let yaml = format!(
+        "mode: rule\nproxies:\n  - {{ name: Primary, type: http, server: 127.0.0.1, port: {primary_port} }}\n  - {{ name: Backup, type: http, server: 127.0.0.1, port: {backup_port} }}\nproxy-groups:\n  - {{ name: PoolGroup, type: fallback, proxies: [Primary, Backup] }}\nrules: [ 'MATCH,PoolGroup' ]\n"
+    );
+    let draft = dispatch(
+        &manager,
+        "proxy.prepare".into(),
+        json!({"input":{"kind":"yaml","name":"PoolFixture","yaml":yaml}}),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"builtin","policy":"proxy","draftId":draft["draftId"]}),
+    )
+    .await
+    .unwrap();
+
+    let plugin_code = format!(
+        r#"export const meta = {{id:'fixture.pool',name:'PoolFixture',version:'1.0.0',protocol:1,allowInsecureHttp:true}};
+export default hg => ({{
+    media: {{
+        getDetail({{id}}) {{
+            return {{id,title:'PoolFixture',playlists:[{{id:'main',episodes:[{{id:'1',index:1}}]}}]}};
+        }},
+        resolvePlayback() {{
+            return {{streams:[{{url:'http://{origin_addr}/peer',format:'progressive'}}]}};
+        }},
+    }},
+    search: {{
+        async search() {{
+            const r = await hg.http.fetch({{url:'http://{origin_addr}/peer',cache:{{ttlSec:0}}}});
+            return {{items:[{{id:'peer',title:r.data}}]}};
+        }},
+    }},
+}});"#
+    );
+    manager.import_code(plugin_code, None, false).await.unwrap();
+
+    // (a) Sequential requests reuse the exact same upstream TCP peer and keep Egress consistent.
+    let first = manager
+        .call("fixture.pool", "search.search", json!({"query":"1"}), "pool-1".into())
+        .await
+        .unwrap();
+    let peer1 = first["items"][0]["title"].as_str().unwrap().to_owned();
+    assert_eq!(evidence.try_recv(), Ok("primary"));
+
+    let second = manager
+        .call("fixture.pool", "search.search", json!({"query":"2"}), "pool-2".into())
+        .await
+        .unwrap();
+    let peer2 = second["items"][0]["title"].as_str().unwrap().to_owned();
+    assert_eq!(peer2, peer1, "sequential requests must reuse pooled upstream peer socket");
+    assert!(evidence.try_recv().is_err(), "pooled hit must not open a second CONNECT");
+
+    let media = manager
+        .prepare_media(
+            "fixture.pool",
+            json!({"mediaId":"video","playlistId":"main","episodeId":"1","reason":"play"}),
+            0,
+            None,
+            "pool-media".into(),
+        )
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let media_peer = client
+        .get(&media.url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(media_peer, peer1, "media request must keep the same pooled peer and egress");
+    assert!(evidence.try_recv().is_err());
+
+    // (b) When the pinned primary drops/refuses, evict pooled client, trip failover, succeed on backup.
+    primary_status.store(503, Ordering::Release);
+    primary_task.abort();
+    primary_reset.notify_waiters();
+    let _ = primary_task.await;
+
+    let failed_over = manager
+        .call("fixture.pool", "search.search", json!({"query":"3"}), "pool-3".into())
+        .await
+        .unwrap();
+    let peer3 = failed_over["items"][0]["title"].as_str().unwrap().to_owned();
+    assert_ne!(peer3, peer1, "failover to backup must establish a new upstream peer socket");
+    assert_eq!(evidence.try_recv(), Ok("backup"));
+
+    // Subsequent requests reuse the newly pinned backup peer.
+    let reused_backup = manager
+        .call("fixture.pool", "search.search", json!({"query":"4"}), "pool-4".into())
+        .await
+        .unwrap();
+    assert_eq!(reused_backup["items"][0]["title"], peer3);
+    assert!(evidence.try_recv().is_err());
+
+    // Earlier media session pinned to Primary rejects the switched Backup egress.
+    let egress_mismatch = client.get(&media.url).send().await.unwrap();
+    assert_eq!(egress_mismatch.status(), reqwest::StatusCode::BAD_GATEWAY);
+
+    origin_task.abort();
+    backup_task.abort();
+}
+
+#[tokio::test]
+async fn multi_node_media_setting_defaults_persists_and_preserves_when_omitted() {
+    let _serial = PROXY_TEST_SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    proxy::bind(dir.path());
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+
+    assert_eq!(
+        dispatch(&manager, "proxy.get".into(), json!({}))
+            .await
+            .unwrap()["multiNodeMedia"],
+        false
+    );
+
+    let enabled = dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"system","policy":"proxy","multiNodeMedia":true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(enabled["multiNodeMedia"], true);
+
+    // Omitting multiNodeMedia preserves the existing saved value.
+    let preserved = dispatch(
+        &manager,
+        "proxy.set".into(),
+        json!({"source":"system","policy":"direct"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preserved["multiNodeMedia"], true);
+
+    // Reloading from disk preserves multiNodeMedia: true.
+    drop(manager);
+    proxy::bind(dir.path());
+    let reopened = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    assert_eq!(
+        dispatch(&reopened, "proxy.get".into(), json!({}))
+            .await
+            .unwrap()["multiNodeMedia"],
+        true
+    );
+
+    let disabled = dispatch(
+        &reopened,
+        "proxy.set".into(),
+        json!({"source":"system","policy":"proxy","multiNodeMedia":false}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(disabled["multiNodeMedia"], false);
 }

@@ -62,6 +62,14 @@ impl CookieJars {
     }
 }
 
+struct BuiltinPoolEntry {
+    created: Instant,
+    builtin_revision: u64,
+    egress_path: String,
+    client: reqwest::Client,
+    receipt: Arc<proxy::DialReceipt>,
+}
+
 pub struct Network {
     pub meta: Meta,
     pub strict_override: Option<bool>,
@@ -75,6 +83,7 @@ pub struct Network {
     cache: Mutex<ResponseCache>,
     private_requests: AtomicU64,
     clients: tokio::sync::Mutex<HashMap<String, (Instant, reqwest::Client)>>,
+    builtin_clients: tokio::sync::Mutex<HashMap<String, BuiltinPoolEntry>>,
     auto_routes: Mutex<proxy::auto::Routes>,
     site_rewrite: Mutex<Option<(String, Url)>>,
     active_site_origin: Mutex<Option<String>>,
@@ -96,6 +105,8 @@ pub(crate) struct Egress {
     pub(crate) path: Option<String>,
     pub(crate) via_proxy: bool,
 }
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StripedEgress;
 
 #[derive(Clone)]
 struct CachedResponse {
@@ -157,6 +168,7 @@ impl Network {
             cache: Default::default(),
             private_requests: AtomicU64::new(0),
             clients: Default::default(),
+            builtin_clients: Default::default(),
             auto_routes: Mutex::new(proxy::auto::Routes::open(dir.join("auto-routes.json"))),
             site_rewrite: Default::default(),
             active_site_origin: Default::default(),
@@ -586,6 +598,169 @@ impl Network {
         })
     }
 
+    fn builtin_pool_key(
+        route: &Route,
+        strict: bool,
+        target: &Url,
+        connect_timeout: Duration,
+        egress_path: &str,
+    ) -> String {
+        format!(
+            "{}:{}:{}:{}:{}",
+            route.cache_key(),
+            strict,
+            target.origin().ascii_serialization(),
+            connect_timeout.as_secs(),
+            egress_path
+        )
+    }
+
+    async fn lookup_pooled_builtin_client(
+        &self,
+        route: &Route,
+        target: &Url,
+        connect_timeout: Duration,
+        expected_egress: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(reqwest::Client, Arc<proxy::DialReceipt>, String, String)>> {
+        let key = Self::builtin_pool_key(
+            route,
+            self.strict(),
+            target,
+            connect_timeout,
+            expected_egress,
+        );
+        let revision = route.builtin_revision();
+        let mut pools = tokio::select! {
+            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+            guard = self.builtin_clients.lock() => guard,
+        };
+        pools.retain(|_, entry| entry.created.elapsed() < Duration::from_secs(60));
+        if let Some(entry) = pools.get(&key) {
+            if entry.builtin_revision == revision && !entry.receipt.is_failed() {
+                return Ok(Some((
+                    entry.client.clone(),
+                    entry.receipt.clone(),
+                    entry.egress_path.clone(),
+                    key,
+                )));
+            }
+            pools.remove(&key);
+        }
+        Ok(None)
+    }
+
+    async fn get_pooled_builtin_client(
+        &self,
+        route: &Route,
+        target: &Url,
+        connect_timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(reqwest::Client, Arc<proxy::DialReceipt>, String, String)>> {
+        if !matches!(route, Route::Builtin(_)) {
+            return Ok(None);
+        }
+        let expected_egress = tokio::select! {
+            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+            value = self.cache_route_key(route, target) => match value {
+                Some(egress) => egress,
+                None => return Ok(None),
+            },
+        };
+        self.lookup_pooled_builtin_client(route, target, connect_timeout, &expected_egress, cancel)
+            .await
+    }
+
+    async fn store_pooled_builtin_client(
+        &self,
+        key: String,
+        builtin_revision: u64,
+        egress_path: String,
+        client: reqwest::Client,
+        receipt: Arc<proxy::DialReceipt>,
+    ) {
+        let mut pools = self.builtin_clients.lock().await;
+        pools.retain(|_, entry| entry.created.elapsed() < Duration::from_secs(60));
+        if pools.len() >= 48 && !pools.contains_key(&key) {
+            if let Some(oldest) = pools
+                .iter()
+                .min_by_key(|(_, entry)| entry.created)
+                .map(|(k, _)| k.clone())
+            {
+                pools.remove(&oldest);
+            }
+        }
+        pools.insert(
+            key,
+            BuiltinPoolEntry {
+                created: Instant::now(),
+                builtin_revision,
+                egress_path,
+                client,
+                receipt,
+            },
+        );
+    }
+
+    async fn evict_pooled_builtin_client(&self, key: &str) {
+        self.builtin_clients.lock().await.remove(key);
+    }
+
+    async fn build_client(
+        &self,
+        route: &Route,
+        target: &Url,
+        connect_timeout: Duration,
+        strict: bool,
+        preferred_node: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<(reqwest::Client, Option<proxy::DialReceipt>)> {
+        let addrs = tokio::select! {
+            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+            value = proxy::resolve(route, target, strict, connect_timeout) => value.map_err(|e| PluginError::new("NETWORK", e))?,
+        };
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            .connect_timeout(connect_timeout)
+            .pool_idle_timeout(Duration::from_secs(45))
+            .pool_max_idle_per_host(12)
+            .user_agent("HGhub/HPP-dev");
+        if !addrs.is_empty() {
+            builder = builder.resolve_to_addrs(target.host_str().unwrap(), &addrs);
+        }
+        let (builder, receipt) = match preferred_node {
+            Some(node) => {
+                proxy::configure_target_node(builder, route, target, &addrs, strict, node).await
+            }
+            None => proxy::configure_target(builder, route, target, &addrs, strict).await,
+        }
+        .map_err(|e| PluginError::new("NETWORK", e))?;
+        let client = builder
+            .build()
+            .map_err(|_| PluginError::new("NETWORK", "无法创建 HTTP 客户端"))?;
+        Ok((client, receipt))
+    }
+
+    async fn client_for_node(
+        &self,
+        route: &Route,
+        target: &Url,
+        connect_timeout: Duration,
+        preferred_node: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(reqwest::Client, Option<proxy::DialReceipt>)> {
+        self.build_client(
+            route,
+            target,
+            connect_timeout,
+            self.strict(),
+            Some(preferred_node),
+            cancel,
+        )
+        .await
+    }
+
     // A pool is bound to validated DNS answers and the effective network policy.
     // Revalidate periodically; never reuse a pool across proxy/security changes.
     async fn client(
@@ -611,24 +786,9 @@ impl Network {
         if let Some((_, client)) = pools.get(&key).filter(|_| route.stable()) {
             return Ok((client.clone(), None));
         }
-        let addrs = tokio::select! {
-            _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-            value = proxy::resolve(route, target, strict, connect_timeout) => value.map_err(|e| PluginError::new("NETWORK", e))?,
-        };
-        let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .referer(false)
-            .connect_timeout(connect_timeout)
-            .pool_idle_timeout(Duration::from_secs(45))
-            .pool_max_idle_per_host(6)
-            .user_agent("HGhub/HPP-dev");
-        if !addrs.is_empty() {
-            builder = builder.resolve_to_addrs(target.host_str().unwrap(), &addrs);
-        }
-        let (builder, receipt) = proxy::configure_target(builder, route, target, &addrs, strict).await
-            .map_err(|e| PluginError::new("NETWORK", e))?;
-        let client = builder.build()
-            .map_err(|_| PluginError::new("NETWORK", "无法创建 HTTP 客户端"))?;
+        let (client, receipt) = self
+            .build_client(route, target, connect_timeout, strict, None, cancel)
+            .await?;
         if !route.stable() {
             return Ok((client, receipt));
         }
@@ -782,6 +942,27 @@ impl Network {
         cancel: &CancellationToken,
         validator: Option<(&str, reqwest::header::HeaderValue)>,
     ) -> Result<Response> {
+        self.request_with_validator_and_stripe(
+            route, raw, method, headers, body, cookies, follow, queue, cancel, validator, None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn request_with_validator_and_stripe(
+        &self,
+        route: &Route,
+        raw: &str,
+        method: Method,
+        headers: HeaderMap,
+        body: Option<Vec<u8>>,
+        cookies: bool,
+        follow: bool,
+        queue: Queue,
+        cancel: &CancellationToken,
+        validator: Option<(&str, reqwest::header::HeaderValue)>,
+        stripe_slot: Option<u64>,
+    ) -> Result<Response> {
         let mut target = self.rewrite_url(self.target(raw)?)?;
         let initial = target.origin();
         let mut explicit = headers;
@@ -801,6 +982,7 @@ impl Network {
                 body.clone(),
                 cookies,
             )?;
+            outgoing.stripe_slot = stripe_slot;
             if hop == 0 {
                 if let Some((name, value)) = validator.as_ref() {
                     outgoing.add_cache_validator(name, value.clone());
@@ -1289,3 +1471,199 @@ pub fn headers(v: &Value) -> Result<HeaderMap> {
 mod scheduling_tests;
 #[cfg(test)]
 mod web_login_tests;
+
+#[cfg(all(test, feature = "builtin-proxy"))]
+mod stripe_tests {
+    use super::*;
+    use std::net::SocketAddr;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn http_connect_node(
+        origin: SocketAddr,
+        name: &'static str,
+        connected: tokio::sync::mpsc::UnboundedSender<&'static str>,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            while let Ok((incoming, _)) = listener.accept().await {
+                let connected = connected.clone();
+                tokio::spawn(async move {
+                    let mut buffered = BufReader::new(incoming);
+                    let mut line = String::new();
+                    if buffered.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    loop {
+                        line.clear();
+                        if buffered.read_line(&mut line).await.unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                    }
+                    let mut incoming = buffered.into_inner();
+                    let Ok(mut upstream) = TcpStream::connect(origin).await else {
+                        return;
+                    };
+                    if incoming
+                        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let _ = connected.send(name);
+                    let _ = tokio::io::copy_bidirectional(&mut incoming, &mut upstream).await;
+                });
+            }
+        });
+        (port, task)
+    }
+
+    #[tokio::test]
+    async fn stripe_slot_distributes_reuses_and_gates_by_queue_and_setting() {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin.local_addr().unwrap();
+        let origin_task = tokio::spawn(async move {
+            let routes = axum::Router::new().route(
+                "/chunk",
+                axum::routing::get(
+                    |axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>| async move {
+                        peer.to_string()
+                    },
+                ),
+            );
+            axum::serve(
+                origin,
+                routes.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+
+        let (connected, mut evidence) = tokio::sync::mpsc::unbounded_channel();
+        let (node_a_port, node_a) = http_connect_node(origin_addr, "node-a", connected.clone()).await;
+        let (node_b_port, node_b) = http_connect_node(origin_addr, "node-b", connected).await;
+
+        let dir = tempfile::tempdir().unwrap();
+        proxy::bind(dir.path());
+        let yaml = format!(
+            "mode: rule\nproxies:\n  - {{ name: NodeA, type: http, server: 127.0.0.1, port: {node_a_port} }}\n  - {{ name: NodeB, type: http, server: 127.0.0.1, port: {node_b_port} }}\nproxy-groups:\n  - {{ name: StripeGroup, type: fallback, proxies: [NodeA, NodeB] }}\nrules: [ 'MATCH,StripeGroup' ]\n"
+        );
+        let draft = proxy::prepare(yaml, "StripeFixture".into(), None).await.unwrap();
+        let draft_id = draft["draftId"].as_str().unwrap().to_owned();
+        proxy::save_options(&json!({
+            "source": "builtin",
+            "policy": "proxy",
+            "draftId": draft_id,
+            "multiNodeMedia": true,
+        }))
+        .await
+        .unwrap();
+
+        let meta: Meta = serde_json::from_value(json!({
+            "id": "fixture.stripe",
+            "name": "Stripe",
+            "version": "1.0.0",
+            "protocol": 1,
+            "allowInsecureHttp": true,
+        }))
+        .unwrap();
+        let network = Network::new(meta, dir.path().to_path_buf(), Some(false), Default::default()).unwrap();
+        let route = proxy::route(PluginMode::Proxy);
+        let target = format!("http://{origin_addr}/chunk");
+        let cancel = CancellationToken::new();
+
+        let send = |queue: Queue, slot: Option<u64>| {
+            let network = &network;
+            let route = &route;
+            let target = &target;
+            let cancel = &cancel;
+            async move {
+                let resp = network
+                    .request_with_validator_and_stripe(
+                        route,
+                        target,
+                        Method::GET,
+                        HeaderMap::new(),
+                        None,
+                        false,
+                        false,
+                        queue,
+                        cancel,
+                        None,
+                        slot,
+                    )
+                    .await
+                    .unwrap();
+                let striped = resp.extensions().get::<StripedEgress>().is_some();
+                let egress = resp
+                    .extensions()
+                    .get::<Egress>()
+                    .and_then(|e| e.path.clone())
+                    .unwrap();
+                let peer = resp.text().await.unwrap();
+                (striped, egress, peer)
+            }
+        };
+
+        // Queue::Media with slots 0/1/2/3 distributes across NodeA and NodeB and reuses each socket.
+        let (s0, e0, peer_a1) = send(Queue::Media, Some(0)).await;
+        assert!(s0);
+        assert!(e0.ends_with(":NodeA"), "unexpected egress: {e0}");
+        assert_eq!(evidence.try_recv(), Ok("node-a"));
+
+        let (s1, e1, peer_b1) = send(Queue::Media, Some(1)).await;
+        assert!(s1);
+        assert!(e1.ends_with(":NodeB"), "unexpected egress: {e1}");
+        assert_eq!(evidence.try_recv(), Ok("node-b"));
+        assert_ne!(peer_a1, peer_b1);
+
+        let (s2, e2, peer_a2) = send(Queue::Media, Some(2)).await;
+        assert!(s2);
+        assert_eq!(e2, e0);
+        assert_eq!(peer_a2, peer_a1);
+        assert!(evidence.try_recv().is_err(), "slot 2 must reuse NodeA socket");
+
+        let (s3, e3, peer_b2) = send(Queue::Media, Some(3)).await;
+        assert!(s3);
+        assert_eq!(e3, e1);
+        assert_eq!(peer_b2, peer_b1);
+        assert!(evidence.try_recv().is_err(), "slot 3 must reuse NodeB socket");
+
+        // Queue::Api and stripe_slot = None stay single-node on NodeA without StripedEgress.
+        let (sa, ea, peer_api) = send(Queue::Api, Some(1)).await;
+        assert!(!sa);
+        assert_eq!(ea, e0);
+        assert_eq!(peer_api, peer_a1);
+        assert!(evidence.try_recv().is_err());
+
+        let (sn, en, peer_none) = send(Queue::Media, None).await;
+        assert!(!sn);
+        assert_eq!(en, e0);
+        assert_eq!(peer_none, peer_a1);
+        assert!(evidence.try_recv().is_err());
+
+        // With multiNodeMedia: false, stripe_slot = Some(0/1) stays single-node.
+        proxy::save_options(&json!({
+            "source": "builtin",
+            "policy": "proxy",
+            "multiNodeMedia": false,
+        }))
+        .await
+        .unwrap();
+        let (d0, de0, dpeer0) = send(Queue::Media, Some(0)).await;
+        let (d1, de1, dpeer1) = send(Queue::Media, Some(1)).await;
+        assert!(!d0 && !d1);
+        assert_eq!(de0, e0);
+        assert_eq!(de1, e0);
+        assert_eq!(dpeer0, peer_a1);
+        assert_eq!(dpeer1, peer_a1);
+        assert!(evidence.try_recv().is_err());
+
+        origin_task.abort();
+        node_a.abort();
+        node_b.abort();
+    }
+}

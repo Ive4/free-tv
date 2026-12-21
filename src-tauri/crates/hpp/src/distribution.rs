@@ -7,6 +7,7 @@ use reqwest::{header::HeaderMap, Method, StatusCode};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::LazyLock;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -360,6 +361,18 @@ pub(crate) struct ImportProgressSnapshot {
     replaced_ids: Vec<String>,
     replaced_total: usize,
 }
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    pub phase: String,
+    pub total: usize,
+    pub completed: usize,
+    pub available: usize,
+    pub installed: usize,
+    pub deferred: usize,
+    pub failed: usize,
+    pub current_name: String,
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct UpdateStatus {
     pub id: String,
@@ -393,6 +406,7 @@ pub(super) struct Pending {
 struct ActiveOperation {
     cancel: CancellationToken,
     progress: Option<ImportProgress>,
+    update_progress: Option<UpdateProgress>,
     preview_revision: u64,
     preview: Option<ImportPreview>,
 }
@@ -433,6 +447,11 @@ impl Operation<'_> {
             .unwrap()
             .progress = Some(progress.clone());
     }
+    pub(super) fn report_update(&self, progress: &UpdateProgress) {
+        if let Some(operation) = self.state.active.lock().unwrap().get_mut(&self.id) {
+            operation.update_progress = Some(progress.clone());
+        }
+    }
     fn report_preview(&self, preview: ImportPreview) {
         if let Some(operation) = self.state.active.lock().unwrap().get_mut(&self.id) {
             operation.preview_revision += 1;
@@ -455,6 +474,7 @@ impl Distribution {
             ActiveOperation {
                 cancel: cancel.clone(),
                 progress: None,
+                update_progress: None,
                 preview_revision: 0,
                 preview: None,
             },
@@ -505,6 +525,13 @@ impl Distribution {
                     replaced_total,
                 }
             })
+    }
+    fn update_progress(&self, id: &str) -> Option<UpdateProgress> {
+        self.active
+            .lock()
+            .unwrap()
+            .get(id)
+            .and_then(|operation| operation.update_progress.clone())
     }
     fn preview_progress(&self, id: &str, since_revision: Option<u64>) -> Option<PreviewProgress> {
         let active = self.active.lock().unwrap();
@@ -1855,6 +1882,115 @@ impl PluginManager {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn tvbox_site_candidate(
+        &self,
+        location: &str,
+        base: &str,
+        flags: &Value,
+        manifest_name: &str,
+        entry: &Value,
+        counts: &HashMap<&str, usize>,
+        installed: &BTreeMap<String, Arc<tokio::sync::Mutex<Installed>>>,
+    ) -> Candidate {
+        let key = entry["key"].as_str().unwrap_or_default();
+        let id = tvbox::source_id(location, key);
+        let label: String = entry["name"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(60)
+            .collect();
+        let mut candidate = Candidate {
+            info: ImportItem {
+                key: uuid::Uuid::new_v4().to_string(),
+                id: id.clone(),
+                name: if label.is_empty() {
+                    "TVBox 来源".into()
+                } else {
+                    label.clone()
+                },
+                description: String::new(),
+                version: String::new(),
+                source: String::new(),
+                installed_version: None,
+                error: None,
+                kind: Some(ImportKind::TvBox),
+                group_id: None,
+                matches_installed_origin: None,
+                version_relation: None,
+                installed_summary: None,
+                replaces_id: None,
+            },
+            origin: PluginOrigin {
+                kind: tvbox::Origin::Feed.kind().into(),
+                location: String::new(),
+                manifest: Some(location.into()),
+                manifest_name: Some(manifest_name.into()),
+                collection: None,
+                collection_name: None,
+            },
+            code: None,
+            expected: None,
+            revision: None,
+            replaces_id: None,
+        };
+        let result: Result<()> = async {
+            if key.trim().is_empty() || key.chars().any(char::is_control) || label.is_empty() {
+                return Err(PluginError::invalid("TVBox 来源需要有效的 key 和 name"));
+            }
+            if counts.get(key).copied().unwrap_or(0) > 1 {
+                return Err(PluginError::invalid("TVBox 配置包含重复的来源 key"));
+            }
+            let site = tvbox::Site::parse(entry, base, flags)?;
+            candidate.info.description = site.description().into();
+            candidate.info.source = site.api.clone();
+            candidate.origin.kind = site.origin().kind().into();
+            candidate.origin.location = site.api.clone();
+            let mut version = "1.0.0".to_string();
+            let mut code = site.code(&id, &label, &version);
+            let mut dup_id = None;
+            let existing = if let Some(existing) = installed.get(&id) {
+                Some((id.as_str(), existing))
+            } else {
+                dup_id = self.find_duplicate_tvbox(installed, &id, &site, &label).await;
+                dup_id.as_deref().and_then(|old_id| installed.get(old_id).map(|p| (old_id, p)))
+            };
+            if let Some((existing_id, existing)) = existing {
+                let existing = existing.lock().await;
+                version.clone_from(&existing.entry.meta.version);
+                candidate.info.installed_version = Some(version.clone());
+                candidate.revision = Some(existing.revision.clone());
+                code = site.code(&id, &label, &version);
+                let current = std::fs::read_to_string(self.root.join(existing_id).join("plugin.js"))?;
+                // Only the saved metadata and site config affect subscription versions.
+                let same_body = if existing_id == id {
+                    current.lines().take(2).eq(code.lines().take(2))
+                } else {
+                    current.lines().nth(1) == code.lines().nth(1) && existing.entry.meta.name == label
+                };
+                candidate.replaces_id = dup_id.clone();
+                candidate.info.replaces_id = dup_id;
+                if !same_body {
+                    let [major, minor, patch] = model::version(&version)?;
+                    version = format!("{major}.{minor}.{}", patch + 1);
+                    code = site.code(&id, &label, &version);
+                }
+            }
+            if code.len() > JS_LIMIT {
+                return Err(PluginError::invalid("该 TVBox 站点的配置超过 2 MiB"));
+            }
+            candidate.info.version = version.clone();
+            candidate.expected = Some((id, version));
+            candidate.code = Some(code);
+            Ok(())
+        }
+        .await;
+        candidate.info.error = result.err();
+        candidate
+    }
+
     async fn tvbox_candidates(
         &self,
         location: &str,
@@ -1865,7 +2001,7 @@ impl PluginManager {
     ) -> Result<(String, String, Vec<Candidate>)> {
         let name = list["name"].as_str().unwrap_or("TVBox 配置");
         let sites = list["sites"].as_array().unwrap();
-        let mut counts = HashMap::new();
+        let mut counts: HashMap<&str, usize> = HashMap::new();
         for entry in sites {
             if let Some(key) = entry["key"].as_str() {
                 *counts.entry(key).or_insert(0) += 1;
@@ -1878,110 +2014,130 @@ impl PluginManager {
                 return Err(PluginError::cancelled());
             }
             let key = entry["key"].as_str().unwrap_or_default();
-            let id = tvbox::source_id(location, key);
-            if only_id.is_some_and(|requested| requested != id) {
+            if only_id.is_some_and(|requested| requested != tvbox::source_id(location, key)) {
                 continue;
             }
-            let label: String = entry["name"]
-                .as_str()
-                .unwrap_or_default()
-                .trim()
-                .chars()
-                .take(60)
-                .collect();
-            let mut candidate = Candidate {
-                info: ImportItem {
-                    key: uuid::Uuid::new_v4().to_string(),
-                    id: id.clone(),
-                    name: if label.is_empty() {
-                        "TVBox 来源".into()
-                    } else {
-                        label.clone()
-                    },
-                    description: String::new(),
-                    version: String::new(),
-                    source: String::new(),
-                    installed_version: None,
-                    error: None,
-                    kind: Some(ImportKind::TvBox),
-                    group_id: None,
-                    matches_installed_origin: None,
-                    version_relation: None,
-                    installed_summary: None,
-                    replaces_id: None,
-                },
-                origin: PluginOrigin {
-                    kind: tvbox::Origin::Feed.kind().into(),
-                    location: String::new(),
-                    manifest: Some(location.into()),
-                    manifest_name: Some(name.into()),
-                    collection: None,
-                    collection_name: None,
-                },
-                code: None,
-                expected: None,
-                revision: None,
-                replaces_id: None,
-            };
-            let result: Result<()> = async {
-                if key.trim().is_empty() || key.chars().any(char::is_control) || label.is_empty() {
-                    return Err(PluginError::invalid("TVBox 来源需要有效的 key 和 name"));
-                }
-                if counts[key] > 1 {
-                    return Err(PluginError::invalid("TVBox 配置包含重复的来源 key"));
-                }
-                let site = tvbox::Site::parse(entry, base, &list["flags"])?;
-                candidate.info.description = site.description().into();
-                candidate.info.source = site.api.clone();
-                candidate.origin.kind = site.origin().kind().into();
-                candidate.origin.location = site.api.clone();
-                let mut version = "1.0.0".to_string();
-                let mut code = site.code(&id, &label, &version);
-                let mut dup_id = None;
-                let existing = if let Some(existing) = installed.get(&id) {
-                    Some((id.as_str(), existing))
-                } else {
-                    dup_id = self.find_duplicate_tvbox(&installed, &id, &site, &label).await;
-                    dup_id.as_deref().and_then(|old_id| installed.get(old_id).map(|p| (old_id, p)))
-                };
-                if let Some((existing_id, existing)) = existing {
-                    let existing = existing.lock().await;
-                    version.clone_from(&existing.entry.meta.version);
-                    candidate.info.installed_version = Some(version.clone());
-                    candidate.revision = Some(existing.revision.clone());
-                    code = site.code(&id, &label, &version);
-                    let current = std::fs::read_to_string(self.root.join(existing_id).join("plugin.js"))?;
-                    // Only the saved metadata and site config affect subscription versions.
-                    let same_body = if existing_id == id {
-                        current.lines().take(2).eq(code.lines().take(2))
-                    } else {
-                        current.lines().nth(1) == code.lines().nth(1) && existing.entry.meta.name == label
-                    };
-                    candidate.replaces_id = dup_id.clone();
-                    candidate.info.replaces_id = dup_id;
-                    if !same_body {
-                        let [major, minor, patch] = model::version(&version)?;
-                        version = format!("{major}.{minor}.{}", patch + 1);
-                        code = site.code(&id, &label, &version);
-                    }
-                }
-                if code.len() > JS_LIMIT {
-                    return Err(PluginError::invalid("该 TVBox 站点的配置超过 2 MiB"));
-                }
-                candidate.info.version = version.clone();
-                candidate.expected = Some((id, version));
-                candidate.code = Some(code);
-                Ok(())
-            }
-            .await;
-            candidate.info.error = result.err();
-            items.push(candidate);
+            items.push(
+                self.tvbox_site_candidate(
+                    location,
+                    base,
+                    &list["flags"],
+                    name,
+                    entry,
+                    &counts,
+                    &installed,
+                )
+                .await,
+            );
         }
         Ok((
             name.into(),
             list["description"].as_str().unwrap_or_default().into(),
             items,
         ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn kazumi_entry_candidate(
+        &self,
+        location: &str,
+        base: &str,
+        index: usize,
+        mut entry: Value,
+        grouped: bool,
+        counts: &HashMap<String, usize>,
+        installed: &BTreeMap<String, Arc<tokio::sync::Mutex<Installed>>>,
+        cancel: &CancellationToken,
+    ) -> Result<Candidate> {
+        let name = entry["name"].as_str().unwrap_or_default().trim().to_owned();
+        let id = kazumi::source_id(location, &name);
+        let indexed = entry.get("baseURL").is_none() && entry.get("lastUpdate").is_some();
+        let mut candidate = Candidate {
+            info: ImportItem {
+                key: uuid::Uuid::new_v4().to_string(),
+                id: id.clone(),
+                name: if name.is_empty() {
+                    format!("Kazumi 规则 {}", index + 1)
+                } else {
+                    name.chars().take(60).collect()
+                },
+                description: kazumi::LABEL.into(),
+                version: String::new(),
+                source: location.into(),
+                installed_version: None,
+                error: None,
+                kind: Some(ImportKind::Kazumi),
+                group_id: None,
+                matches_installed_origin: None,
+                version_relation: None,
+                installed_summary: None,
+                replaces_id: None,
+            },
+            origin: PluginOrigin {
+                kind: kazumi::KIND.into(),
+                location: location.into(),
+                manifest: grouped.then(|| location.into()),
+                manifest_name: grouped.then(|| kazumi::LABEL.into()),
+                collection: None,
+                collection_name: None,
+            },
+            code: None,
+            expected: None,
+            revision: None,
+            replaces_id: None,
+        };
+        let result = async {
+            let (_, version) = kazumi::identity(&entry)?;
+            if counts.get(&name.to_lowercase()).copied().unwrap_or(0) > 1 {
+                return Err(PluginError::invalid("Kazumi 列表包含重复的规则名称"));
+            }
+            let mut base_url = None;
+            if indexed {
+                let reference = kazumi::index_file(&name)?;
+                let reader = self.document_reader.clone();
+                let base = base.to_owned();
+                let resolve = tokio::task::spawn_blocking(move || {
+                    resolve_entry(&base, &reference, reader.as_deref())
+                });
+                let resolved = tokio::select! {
+                    _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                    result = resolve => result.map_err(|_| PluginError::internal("解析 Kazumi 索引条目失败"))??,
+                };
+                candidate.info.source = resolved.clone();
+                candidate.origin.location = resolved;
+            } else {
+                kazumi::validate(&mut entry)?;
+                base_url = entry["baseURL"].as_str().map(str::to_owned);
+                let code = kazumi::code(&entry, &id, &name, &version);
+                if code.len() > JS_LIMIT {
+                    return Err(PluginError::invalid("该 Kazumi 规则超过 2 MiB"));
+                }
+                candidate.code = Some(code);
+            }
+            let mut dup_id = None;
+            let existing = if let Some(existing) = installed.get(&id) {
+                Some(existing)
+            } else {
+                dup_id = self.find_duplicate_kazumi(installed, &id, &name, base_url.as_deref()).await;
+                dup_id.as_deref().and_then(|old_id| installed.get(old_id))
+            };
+            if let Some(existing) = existing {
+                let existing = existing.lock().await;
+                candidate.info.installed_version = Some(existing.entry.meta.version.clone());
+                candidate.revision = Some(existing.revision.clone());
+                candidate.replaces_id = dup_id.clone();
+                candidate.info.replaces_id = dup_id;
+            }
+            candidate.info.version = version.clone();
+            candidate.expected = Some((id, version));
+            Ok(())
+        }
+        .await;
+        if matches!(&result, Err(e) if e.code == "CANCELLED") {
+            return Err(PluginError::cancelled());
+        }
+        candidate.info.error = result.err();
+        Ok(candidate)
     }
 
     async fn kazumi_candidates(
@@ -2001,103 +2157,28 @@ impl PluginManager {
             }
         }
         let mut items = Vec::new();
-        for (index, mut entry) in entries.into_iter().enumerate() {
+        for (index, entry) in entries.into_iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err(PluginError::cancelled());
             }
             let name = entry["name"].as_str().unwrap_or_default().trim().to_owned();
-            let id = kazumi::source_id(location, &name);
-            if only_id.is_some_and(|requested| requested != id) {
+            if only_id.is_some_and(|requested| requested != kazumi::source_id(location, &name)) {
                 continue;
             }
             let indexed = entry.get("baseURL").is_none() && entry.get("lastUpdate").is_some();
-            let grouped = list || indexed;
-            let mut candidate = Candidate {
-                info: ImportItem {
-                    key: uuid::Uuid::new_v4().to_string(),
-                    id: id.clone(),
-                    name: if name.is_empty() {
-                        format!("Kazumi 规则 {}", index + 1)
-                    } else {
-                        name.chars().take(60).collect()
-                    },
-                    description: kazumi::LABEL.into(),
-                    version: String::new(),
-                    source: location.into(),
-                    installed_version: None,
-                    error: None,
-                    kind: Some(ImportKind::Kazumi),
-                    group_id: None,
-                    matches_installed_origin: None,
-                    version_relation: None,
-                    installed_summary: None,
-                    replaces_id: None,
-                },
-                origin: PluginOrigin {
-                    kind: kazumi::KIND.into(),
-                    location: location.into(),
-                    manifest: grouped.then(|| location.into()),
-                    manifest_name: grouped.then(|| kazumi::LABEL.into()),
-                    collection: None,
-                    collection_name: None,
-                },
-                code: None,
-                expected: None,
-                revision: None,
-                replaces_id: None,
-            };
-            let result = async {
-                let (_, version) = kazumi::identity(&entry)?;
-                if counts[&name.to_lowercase()] > 1 {
-                    return Err(PluginError::invalid("Kazumi 列表包含重复的规则名称"));
-                }
-                let mut base_url = None;
-                if indexed {
-                    let reference = kazumi::index_file(&name)?;
-                    let reader = self.document_reader.clone();
-                    let base = base.to_owned();
-                    let resolve = tokio::task::spawn_blocking(move || {
-                        resolve_entry(&base, &reference, reader.as_deref())
-                    });
-                    let resolved = tokio::select! {
-                        _ = cancel.cancelled() => return Err(PluginError::cancelled()),
-                        result = resolve => result.map_err(|_| PluginError::internal("解析 Kazumi 索引条目失败"))??,
-                    };
-                    candidate.info.source = resolved.clone();
-                    candidate.origin.location = resolved;
-                } else {
-                    kazumi::validate(&mut entry)?;
-                    base_url = entry["baseURL"].as_str().map(str::to_owned);
-                    let code = kazumi::code(&entry, &id, &name, &version);
-                    if code.len() > JS_LIMIT {
-                        return Err(PluginError::invalid("该 Kazumi 规则超过 2 MiB"));
-                    }
-                    candidate.code = Some(code);
-                }
-                let mut dup_id = None;
-                let existing = if let Some(existing) = installed.get(&id) {
-                    Some(existing)
-                } else {
-                    dup_id = self.find_duplicate_kazumi(&installed, &id, &name, base_url.as_deref()).await;
-                    dup_id.as_deref().and_then(|old_id| installed.get(old_id))
-                };
-                if let Some(existing) = existing {
-                    let existing = existing.lock().await;
-                    candidate.info.installed_version = Some(existing.entry.meta.version.clone());
-                    candidate.revision = Some(existing.revision.clone());
-                    candidate.replaces_id = dup_id.clone();
-                    candidate.info.replaces_id = dup_id;
-                }
-                candidate.info.version = version.clone();
-                candidate.expected = Some((id, version));
-                Ok(())
-            }
-            .await;
-            if matches!(&result, Err(e) if e.code == "CANCELLED") {
-                return Err(PluginError::cancelled());
-            }
-            candidate.info.error = result.err();
-            items.push(candidate);
+            items.push(
+                self.kazumi_entry_candidate(
+                    location,
+                    base,
+                    index,
+                    entry,
+                    list || indexed,
+                    &counts,
+                    &installed,
+                    cancel,
+                )
+                .await?,
+            );
         }
         Ok(items)
     }
@@ -2923,6 +3004,9 @@ impl PluginManager {
     pub fn discard_import(&self, token: &str) {
         self.distribution.pending.lock().unwrap().remove(token);
     }
+    pub(crate) fn update_progress(&self, request_id: &str) -> Option<UpdateProgress> {
+        self.distribution.update_progress(request_id)
+    }
     pub(crate) fn import_progress(
         &self,
         request_id: &str,
@@ -3349,147 +3433,14 @@ impl PluginManager {
             }
         }
     }
-    async fn update_candidate(
-        &self,
+    fn build_script_update_candidate(
         id: &str,
-        cancel: &CancellationToken,
-    ) -> Result<Option<Candidate>> {
-        let plugin = self.get(id).await?;
-        let (entry, revision) = {
-            let p = plugin.lock().await;
-            (p.entry.clone(), p.revision.clone())
-        };
-        let origin = Self::update_origin(&entry);
-        let Some(origin) = origin else {
-            return Err(PluginError::new("UNSUPPORTED", "没有更新地址"));
-        };
-        if tvbox::Origin::from_kind(&origin.kind).is_some() {
-            let location = origin
-                .manifest
-                .as_deref()
-                .ok_or_else(|| PluginError::invalid("缺少原始 TVBox 配置地址"))?;
-            let document = self
-                .load_document(location, Some(ImportKind::TvBox), cancel)
-                .await?;
-            let Some(ImportList::TvBox(list)) = import_list(&document.text, ImportKind::TvBox)?
-            else {
-                return Err(PluginError::invalid("来源地址已不再提供 TVBox 配置"));
-            };
-            let (_, _, mut candidates) = self
-                .tvbox_candidates(location, &document.final_location, list, Some(id), cancel)
-                .await?;
-            if candidates.len() > 1 {
-                return Err(PluginError::invalid("TVBox 配置包含重复的来源 key"));
-            }
-            let mut candidate = candidates
-                .pop()
-                .ok_or_else(|| PluginError::new("NOT_FOUND", "TVBox 配置已不包含该片源"))?;
-            if let Some(error) = candidate.info.error.take() {
-                return Err(error);
-            }
-            if model::version(&candidate.info.version)? <= model::version(&entry.meta.version)? {
-                return Ok(None);
-            }
-            candidate.revision = Some(revision);
-            Self::preserve_collection(&mut candidate, &entry);
-            return Ok(Some(candidate));
-        }
-        if origin.kind == kazumi::KIND {
-            let location = origin.manifest.as_deref().unwrap_or(&origin.location);
-            let document = self
-                .load_document(location, Some(ImportKind::Kazumi), cancel)
-                .await?;
-            let entries = kazumi::entries(&document.text)?;
-            if entries.len() > ImportKind::Kazumi.entry_limit() {
-                return Err(PluginError::invalid("Kazumi 规则超过 500 个条目"));
-            }
-            let mut candidates = self
-                .kazumi_candidates(
-                    location,
-                    &document.final_location,
-                    entries,
-                    Some(id),
-                    cancel,
-                )
-                .await?
-                .into_iter();
-            let mut candidate = candidates
-                .next()
-                .ok_or_else(|| PluginError::new("NOT_FOUND", "列表已不包含该 Kazumi 规则"))?;
-            if let Some(error) = candidate.info.error.take() {
-                return Err(error);
-            }
-            if model::version(&candidate.info.version)? <= model::version(&entry.meta.version)? {
-                return Ok(None);
-            }
-            candidate.code = Some(self.candidate_code(&candidate, cancel).await?);
-            candidate.revision = Some(revision);
-            Self::preserve_collection(&mut candidate, &entry);
-            return Ok(Some(candidate));
-        }
-        if origin.kind == m3u::KIND {
-            let document = self.load_document(&origin.location, Some(ImportKind::M3u), cancel).await?;
-            let mut candidate = self.m3u_candidate(&origin.location, &document, cancel).await?;
-            if candidate.info.id != id {
-                return Err(PluginError::invalid("M3U 来源标识已变化"));
-            }
-            if model::version(&candidate.info.version)? <= model::version(&entry.meta.version)? {
-                return Ok(None);
-            }
-            candidate.revision = Some(revision);
-            Self::preserve_collection(&mut candidate, &entry);
-            return Ok(Some(candidate));
-        }
-        let mut next_origin = origin.clone();
-        let code = if let Some(kind) = match origin.kind.as_str() {
-            "manifest" => Some(ImportKind::Hpp),
-            miru::KIND if origin.manifest.is_some() => Some(ImportKind::Miru),
-            _ => None,
-        } {
-            let location = origin
-                .manifest
-                .as_ref()
-                .ok_or_else(|| PluginError::invalid("缺少来源列表"))?;
-            let document = self
-                .load_import_document(location, Some(kind), cancel)
-                .await?;
-            let list @ Some(ImportList::Scripts { .. }) = import_list(&document.text, kind)?
-            else {
-                return Err(PluginError::invalid("来源列表已不再是 JSON 插件列表"));
-            };
-            let (_, _, candidates) = self.candidates(location, document, list, cancel).await?;
-            let mut matching = candidates.into_iter().filter(|c| c.info.id == id);
-            let candidate = matching
-                .next()
-                .ok_or_else(|| PluginError::new("NOT_FOUND", "来源列表已不包含该插件"))?;
-            if matching.next().is_some() {
-                return Err(PluginError::invalid("来源列表包含重复插件 ID"));
-            }
-            if let Some(error) = candidate.info.error {
-                return Err(error);
-            }
-            if model::version(&candidate.info.version)? <= model::version(&entry.meta.version)? {
-                return Ok(None);
-            }
-            next_origin = candidate.origin;
-            let code = self.load_script(&next_origin, cancel).await?;
-            let meta = Self::inspect_document(&code).await?;
-            if meta.id != id || meta.version != candidate.info.version {
-                return Err(PluginError::invalid(
-                    "更新文件的 id 或 version 与来源列表不一致",
-                ));
-            }
-            code
-        } else {
-            self.load_script(&origin, cancel).await?
-        };
-        let meta = Self::inspect_document(&code).await?;
-        if meta.id != id {
-            return Err(PluginError::invalid("更新文件的插件 ID 不一致"));
-        }
-        if model::version(&meta.version)? <= model::version(&entry.meta.version)? {
-            return Ok(None);
-        }
+        entry: &IndexEntry,
+        revision: String,
+        meta: Meta,
+        code: String,
+        next_origin: PluginOrigin,
+    ) -> Candidate {
         // updateUrl selects bytes; it does not replace the original installation provenance.
         let mut candidate = Candidate {
             info: ImportItem {
@@ -3508,7 +3459,9 @@ impl PluginManager {
                 installed_summary: None,
                 replaces_id: None,
             },
-            origin: if entry.meta.update_url.is_some() && entry.origin.as_ref().is_none_or(|o| o.collection.is_none()) {
+            origin: if entry.meta.update_url.is_some()
+                && entry.origin.as_ref().is_none_or(|o| o.collection.is_none())
+            {
                 entry.origin.clone().unwrap_or(next_origin)
             } else {
                 next_origin
@@ -3518,8 +3471,60 @@ impl PluginManager {
             revision: Some(revision),
             replaces_id: None,
         };
-        Self::preserve_collection(&mut candidate, &entry);
-        Ok(Some(candidate))
+        Self::preserve_collection(&mut candidate, entry);
+        candidate
+    }
+    async fn update_single_candidate(
+        &self,
+        id: &str,
+        entry: &IndexEntry,
+        revision: &str,
+        origin: &PluginOrigin,
+        downloaded_bytes: &AtomicUsize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Candidate>> {
+        if tvbox::Origin::from_kind(&origin.kind).is_some() {
+            return Err(PluginError::invalid("缺少原始 TVBox 配置地址"));
+        }
+        if origin.kind == m3u::KIND {
+            let document = self
+                .load_document(&origin.location, Some(ImportKind::M3u), cancel)
+                .await?;
+            let mut candidate = self
+                .m3u_candidate(&origin.location, &document, cancel)
+                .await?;
+            if candidate.info.id != id {
+                return Err(PluginError::invalid("M3U 来源标识已变化"));
+            }
+            if model::version(&candidate.info.version)? <= model::version(&entry.meta.version)? {
+                return Ok(None);
+            }
+            candidate.revision = Some(revision.into());
+            Self::preserve_collection(&mut candidate, entry);
+            return Ok(Some(candidate));
+        }
+        if downloaded_bytes.load(Ordering::Relaxed) >= 32 * JS_LIMIT {
+            return Err(PluginError::invalid(
+                "暂存更新已满，请安装本批更新后再次检查",
+            ));
+        }
+        let code = self.load_script(origin, cancel).await?;
+        let meta = Self::inspect_document(&code).await?;
+        if meta.id != id {
+            return Err(PluginError::invalid("更新文件的插件 ID 不一致"));
+        }
+        if model::version(&meta.version)? <= model::version(&entry.meta.version)? {
+            return Ok(None);
+        }
+        downloaded_bytes.fetch_add(code.len(), Ordering::Relaxed);
+        Ok(Some(Self::build_script_update_candidate(
+            id,
+            entry,
+            revision.into(),
+            meta,
+            code,
+            origin.clone(),
+        )))
     }
     pub async fn check_updates(&self, ids: Vec<String>, request_id: &str) -> Result<UpdateCheck> {
         let _work = self
@@ -3548,76 +3553,735 @@ impl PluginManager {
         request_id: &str,
         automatic: bool,
     ) -> Result<(Vec<Candidate>, Vec<UpdateStatus>)> {
-        if ids.len() > 500 {
-            return Err(PluginError::invalid("更新检查超过 500 个插件"));
+        const UPDATE_CONCURRENCY: usize = 4;
+        const STAGING_FULL_MSG: &str = "暂存更新已满，请安装本批更新后再次检查";
+
+        struct UpdateTarget {
+            index: usize,
+            id: String,
+            name: String,
+            entry: IndexEntry,
+            revision: String,
+            origin: PluginOrigin,
         }
+        enum UpdateGroup {
+            TvBox(String, Vec<UpdateTarget>),
+            Kazumi(String, Vec<UpdateTarget>),
+            ScriptList(ImportKind, String, Vec<UpdateTarget>),
+            Single(UpdateTarget),
+        }
+
+        let mut seen_ids = HashSet::new();
+        let ids: Vec<String> = ids
+            .into_iter()
+            .filter(|id| seen_ids.insert(id.clone()))
+            .collect();
         let op = self.distribution.begin(request_id)?;
-        let mut items = vec![];
-        let mut statuses = vec![];
-        let mut staged_bytes = 0;
-        for id in ids {
-            if automatic && !self.updater.policy().check_on_startup {
-                break;
+        let progress = Mutex::new(UpdateProgress {
+            phase: "checking".into(),
+            total: ids.len(),
+            ..Default::default()
+        });
+        op.report_update(&progress.lock().unwrap());
+
+        let record_progress = |name: &str, status: &str| {
+            let mut guard = progress.lock().unwrap();
+            guard.completed += 1;
+            if !name.is_empty() {
+                guard.current_name = name.into();
             }
-            let result = async {
-                let plugin = self.get(&id).await?;
-                let origin = Self::update_origin(&plugin.lock().await.entry)
-                    .ok_or_else(|| PluginError::new("UNSUPPORTED", "没有更新地址"))?;
-                let address = origin.manifest.as_ref().unwrap_or(&origin.location);
-                if automatic
-                    && !self
-                        .updater
-                        .reserve(&id, address, crate::store::now(), true)?
-                {
-                    return Ok(None);
-                }
-                self.update_candidate(&id, &op.cancel).await.map(Some)
+            match status {
+                "available" => guard.available += 1,
+                "failed" => guard.failed += 1,
+                _ => {}
             }
-            .await;
-            if matches!(result, Ok(None)) {
-                statuses.push(UpdateStatus {
-                    id,
-                    status: "skipped".into(),
-                    error: None,
-                });
-                continue;
-            }
-            let (status, error) = match result {
-                Ok(Some(Some(candidate))) => {
-                    let size = candidate.code.as_ref().map_or(0, String::len);
-                    if staged_bytes + size > 32 * JS_LIMIT {
-                        (
-                            "failed",
-                            Some(PluginError::invalid(
-                                "暂存更新已满，请安装本批更新后再次检查",
-                            )),
-                        )
-                    } else {
-                        staged_bytes += size;
-                        items.push(candidate);
-                        ("available", None)
-                    }
-                }
-                Ok(Some(None)) => ("current", None),
-                Ok(None) => unreachable!(),
-                Err(e) if e.code == "CANCELLED" => return Err(e),
-                Err(e) => (
-                    if e.code == "UNSUPPORTED" {
-                        "noSource"
-                    } else {
-                        "failed"
-                    },
-                    Some(e),
-                ),
+            op.report_update(&guard);
+        };
+        let status_for_err = |e: PluginError| {
+            let status = if e.code == "UNSUPPORTED" {
+                "noSource"
+            } else {
+                "failed"
             };
-            statuses.push(UpdateStatus {
-                id,
-                status: status.into(),
-                error,
-            });
+            (status, Some(e))
+        };
+
+        let mut slots: Vec<Option<(Option<Candidate>, UpdateStatus)>> =
+            (0..ids.len()).map(|_| None).collect();
+        let mut tvbox_groups: BTreeMap<String, Vec<UpdateTarget>> = BTreeMap::new();
+        let mut kazumi_groups: BTreeMap<String, Vec<UpdateTarget>> = BTreeMap::new();
+        let mut script_groups: BTreeMap<(ImportKind, String), Vec<UpdateTarget>> = BTreeMap::new();
+        let mut singles: Vec<UpdateTarget> = Vec::new();
+
+        for (index, id) in ids.iter().enumerate() {
+            if op.cancel.is_cancelled() {
+                return Err(PluginError::cancelled());
+            }
+            let plugin = match self.get(id).await {
+                Ok(plugin) => plugin,
+                Err(e) => {
+                    let (status, error) = status_for_err(e);
+                    record_progress(id, status);
+                    slots[index] = Some((
+                        None,
+                        UpdateStatus {
+                            id: id.clone(),
+                            status: status.into(),
+                            error,
+                        },
+                    ));
+                    continue;
+                }
+            };
+            let (entry, revision) = {
+                let p = plugin.lock().await;
+                (p.entry.clone(), p.revision.clone())
+            };
+            let name = entry.meta.name.clone();
+            let Some(origin) = Self::update_origin(&entry) else {
+                let (status, error) = status_for_err(PluginError::new("UNSUPPORTED", "没有更新地址"));
+                record_progress(&name, status);
+                slots[index] = Some((
+                    None,
+                    UpdateStatus {
+                        id: id.clone(),
+                        status: status.into(),
+                        error,
+                    },
+                ));
+                continue;
+            };
+            let target = UpdateTarget {
+                index,
+                id: id.clone(),
+                name,
+                entry,
+                revision,
+                origin,
+            };
+            if tvbox::Origin::from_kind(&target.origin.kind).is_some() {
+                if let Some(manifest) = target.origin.manifest.clone() {
+                    tvbox_groups.entry(manifest).or_default().push(target);
+                } else {
+                    singles.push(target);
+                }
+            } else if target.origin.kind == kazumi::KIND {
+                let manifest = target
+                    .origin
+                    .manifest
+                    .clone()
+                    .unwrap_or_else(|| target.origin.location.clone());
+                kazumi_groups.entry(manifest).or_default().push(target);
+            } else if target.origin.kind == "manifest" {
+                if let Some(manifest) = target.origin.manifest.clone() {
+                    script_groups
+                        .entry((ImportKind::Hpp, manifest))
+                        .or_default()
+                        .push(target);
+                } else {
+                    singles.push(target);
+                }
+            } else if target.origin.kind == miru::KIND && target.origin.manifest.is_some() {
+                let manifest = target.origin.manifest.clone().unwrap();
+                script_groups
+                    .entry((ImportKind::Miru, manifest))
+                    .or_default()
+                    .push(target);
+            } else {
+                singles.push(target);
+            }
+        }
+
+        let mut groups = Vec::with_capacity(
+            tvbox_groups.len() + kazumi_groups.len() + script_groups.len() + singles.len(),
+        );
+        for (manifest, targets) in tvbox_groups {
+            groups.push(UpdateGroup::TvBox(manifest, targets));
+        }
+        for (manifest, targets) in kazumi_groups {
+            groups.push(UpdateGroup::Kazumi(manifest, targets));
+        }
+        for ((kind, manifest), targets) in script_groups {
+            groups.push(UpdateGroup::ScriptList(kind, manifest, targets));
+        }
+        for target in singles {
+            groups.push(UpdateGroup::Single(target));
+        }
+
+        let installed = self.plugins.read().await.clone();
+        let downloaded_bytes = AtomicUsize::new(0);
+        let reserve_targets = |targets: Vec<UpdateTarget>| -> Result<(
+            Vec<UpdateTarget>,
+            Vec<(usize, Option<Candidate>, UpdateStatus)>,
+        )> {
+            if !automatic {
+                return Ok((targets, Vec::new()));
+            }
+            let pairs: Vec<(&str, &str)> = targets
+                .iter()
+                .map(|t| {
+                    (
+                        t.id.as_str(),
+                        t.origin.manifest.as_deref().unwrap_or(&t.origin.location),
+                    )
+                })
+                .collect();
+            let allowed = self
+                .updater
+                .reserve_batch(&pairs, crate::store::now(), true)?;
+            let mut active = Vec::new();
+            let mut skipped = Vec::new();
+            for (target, ok) in targets.into_iter().zip(allowed) {
+                if ok {
+                    active.push(target);
+                } else {
+                    record_progress(&target.name, "skipped");
+                    skipped.push((
+                        target.index,
+                        None,
+                        UpdateStatus {
+                            id: target.id,
+                            status: "skipped".into(),
+                            error: None,
+                        },
+                    ));
+                }
+            }
+            Ok((active, skipped))
+        };
+        let fail_all = |targets: Vec<UpdateTarget>, err: PluginError| {
+            targets
+                .into_iter()
+                .map(|t| {
+                    let (status, error) = status_for_err(err.clone());
+                    record_progress(&t.name, status);
+                    (
+                        t.index,
+                        None,
+                        UpdateStatus {
+                            id: t.id,
+                            status: status.into(),
+                            error,
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let mut work = stream::iter(groups)
+            .map(|group| {
+                let op = &op;
+                let installed = &installed;
+                let downloaded_bytes = &downloaded_bytes;
+                let record_progress = &record_progress;
+                async move {
+                    if op.cancel.is_cancelled() {
+                        return Err(PluginError::cancelled());
+                    }
+                    if automatic && !self.updater.policy().check_on_startup {
+                        return Ok(Vec::new());
+                    }
+                    let (targets, mut results) = match group {
+                        UpdateGroup::TvBox(manifest, targets) => {
+                            let (active, skipped) = reserve_targets(targets)?;
+                            if active.is_empty() {
+                                return Ok(skipped);
+                            }
+                            let doc = match self
+                                .load_document(&manifest, Some(ImportKind::TvBox), &op.cancel)
+                                .await
+                            {
+                                Ok(doc) => doc,
+                                Err(e) if e.code == "CANCELLED" => return Err(e),
+                                Err(e) => {
+                                    let mut out = skipped;
+                                    out.extend(fail_all(active, e));
+                                    return Ok(out);
+                                }
+                            };
+                            let list = match import_list(&doc.text, ImportKind::TvBox) {
+                                Ok(Some(ImportList::TvBox(list))) => list,
+                                Ok(_) => {
+                                    let mut out = skipped;
+                                    out.extend(fail_all(
+                                        active,
+                                        PluginError::invalid("来源地址已不再提供 TVBox 配置"),
+                                    ));
+                                    return Ok(out);
+                                }
+                                Err(e) => {
+                                    let mut out = skipped;
+                                    out.extend(fail_all(active, e));
+                                    return Ok(out);
+                                }
+                            };
+                            let manifest_name = list["name"].as_str().unwrap_or("TVBox 配置");
+                            let sites = list["sites"].as_array().unwrap();
+                            let mut counts: HashMap<&str, usize> = HashMap::new();
+                            let mut by_id: HashMap<String, Vec<usize>> = HashMap::new();
+                            for (site_idx, site) in sites.iter().enumerate() {
+                                let key = site["key"].as_str().unwrap_or_default();
+                                if let Some(k) = site["key"].as_str() {
+                                    *counts.entry(k).or_insert(0) += 1;
+                                }
+                                by_id
+                                    .entry(tvbox::source_id(&manifest, key))
+                                    .or_default()
+                                    .push(site_idx);
+                            }
+                            let mut out = skipped;
+                            for target in active {
+                                if op.cancel.is_cancelled() {
+                                    return Err(PluginError::cancelled());
+                                }
+                                let res: Result<Option<Candidate>> = async {
+                                    let Some(site_indices) = by_id.get(&target.id) else {
+                                        return Err(PluginError::new(
+                                            "NOT_FOUND",
+                                            "TVBox 配置已不包含该片源",
+                                        ));
+                                    };
+                                    if site_indices.len() > 1 {
+                                        return Err(PluginError::invalid(
+                                            "TVBox 配置包含重复的来源 key",
+                                        ));
+                                    }
+                                    let mut candidate = self
+                                        .tvbox_site_candidate(
+                                            &manifest,
+                                            &doc.final_location,
+                                            &list["flags"],
+                                            manifest_name,
+                                            &sites[site_indices[0]],
+                                            &counts,
+                                            installed,
+                                        )
+                                        .await;
+                                    if let Some(error) = candidate.info.error.take() {
+                                        return Err(error);
+                                    }
+                                    if model::version(&candidate.info.version)?
+                                        <= model::version(&target.entry.meta.version)?
+                                    {
+                                        return Ok(None);
+                                    }
+                                    candidate.revision = Some(target.revision);
+                                    Self::preserve_collection(&mut candidate, &target.entry);
+                                    Ok(Some(candidate))
+                                }
+                                .await;
+                                match res {
+                                    Ok(Some(candidate)) => {
+                                        record_progress(&target.name, "available");
+                                        out.push((
+                                            target.index,
+                                            Some(candidate),
+                                            UpdateStatus {
+                                                id: target.id,
+                                                status: "available".into(),
+                                                error: None,
+                                            },
+                                        ));
+                                    }
+                                    Ok(None) => {
+                                        record_progress(&target.name, "current");
+                                        out.push((
+                                            target.index,
+                                            None,
+                                            UpdateStatus {
+                                                id: target.id,
+                                                status: "current".into(),
+                                                error: None,
+                                            },
+                                        ));
+                                    }
+                                    Err(e) if e.code == "CANCELLED" => return Err(e),
+                                    Err(e) => {
+                                        let (status, error) = status_for_err(e);
+                                        record_progress(&target.name, status);
+                                        out.push((
+                                            target.index,
+                                            None,
+                                            UpdateStatus {
+                                                id: target.id,
+                                                status: status.into(),
+                                                error,
+                                            },
+                                        ));
+                                    }
+                                }
+                            }
+                            return Ok(out);
+                        }
+                        UpdateGroup::Kazumi(manifest, targets) => {
+                            let (active, skipped) = reserve_targets(targets)?;
+                            if active.is_empty() {
+                                return Ok(skipped);
+                            }
+                            let doc = match self
+                                .load_document(&manifest, Some(ImportKind::Kazumi), &op.cancel)
+                                .await
+                            {
+                                Ok(doc) => doc,
+                                Err(e) if e.code == "CANCELLED" => return Err(e),
+                                Err(e) => {
+                                    let mut out = skipped;
+                                    out.extend(fail_all(active, e));
+                                    return Ok(out);
+                                }
+                            };
+                            let entries = match kazumi::entries(&doc.text) {
+                                Ok(entries) if entries.len() > ImportKind::Kazumi.entry_limit() => {
+                                    let mut out = skipped;
+                                    out.extend(fail_all(
+                                        active,
+                                        PluginError::invalid("Kazumi 规则超过 500 个条目"),
+                                    ));
+                                    return Ok(out);
+                                }
+                                Ok(entries) => entries,
+                                Err(e) => {
+                                    let mut out = skipped;
+                                    out.extend(fail_all(active, e));
+                                    return Ok(out);
+                                }
+                            };
+                            let grouped = entries.len() > 1;
+                            let mut counts: HashMap<String, usize> = HashMap::new();
+                            let mut by_id: HashMap<String, Vec<usize>> = HashMap::new();
+                            for (entry_idx, entry) in entries.iter().enumerate() {
+                                let name = entry["name"].as_str().unwrap_or_default().trim();
+                                if let Some(raw_name) = entry["name"].as_str() {
+                                    *counts.entry(raw_name.trim().to_lowercase()).or_insert(0) += 1;
+                                }
+                                by_id
+                                    .entry(kazumi::source_id(&manifest, name))
+                                    .or_default()
+                                    .push(entry_idx);
+                            }
+                            let mut out = skipped;
+                            for target in active {
+                                if op.cancel.is_cancelled() {
+                                    return Err(PluginError::cancelled());
+                                }
+                                let res: Result<Option<Candidate>> = async {
+                                    let Some(entry_idx) =
+                                        by_id.get(&target.id).and_then(|v| v.first().copied())
+                                    else {
+                                        return Err(PluginError::new(
+                                            "NOT_FOUND",
+                                            "列表已不包含该 Kazumi 规则",
+                                        ));
+                                    };
+                                    let entry = entries[entry_idx].clone();
+                                    let indexed = entry.get("baseURL").is_none()
+                                        && entry.get("lastUpdate").is_some();
+                                    let mut candidate = self
+                                        .kazumi_entry_candidate(
+                                            &manifest,
+                                            &doc.final_location,
+                                            entry_idx,
+                                            entry,
+                                            grouped || indexed,
+                                            &counts,
+                                            installed,
+                                            &op.cancel,
+                                        )
+                                        .await?;
+                                    if let Some(error) = candidate.info.error.take() {
+                                        return Err(error);
+                                    }
+                                    if model::version(&candidate.info.version)?
+                                        <= model::version(&target.entry.meta.version)?
+                                    {
+                                        return Ok(None);
+                                    }
+                                    if candidate.code.is_none()
+                                        && downloaded_bytes.load(Ordering::Relaxed) >= 32 * JS_LIMIT
+                                    {
+                                        return Err(PluginError::invalid(STAGING_FULL_MSG));
+                                    }
+                                    let was_none = candidate.code.is_none();
+                                    let code = self.candidate_code(&candidate, &op.cancel).await?;
+                                    if was_none {
+                                        downloaded_bytes.fetch_add(code.len(), Ordering::Relaxed);
+                                    }
+                                    candidate.code = Some(code);
+                                    candidate.revision = Some(target.revision);
+                                    Self::preserve_collection(&mut candidate, &target.entry);
+                                    Ok(Some(candidate))
+                                }
+                                .await;
+                                match res {
+                                    Ok(Some(candidate)) => {
+                                        record_progress(&target.name, "available");
+                                        out.push((
+                                            target.index,
+                                            Some(candidate),
+                                            UpdateStatus {
+                                                id: target.id,
+                                                status: "available".into(),
+                                                error: None,
+                                            },
+                                        ));
+                                    }
+                                    Ok(None) => {
+                                        record_progress(&target.name, "current");
+                                        out.push((
+                                            target.index,
+                                            None,
+                                            UpdateStatus {
+                                                id: target.id,
+                                                status: "current".into(),
+                                                error: None,
+                                            },
+                                        ));
+                                    }
+                                    Err(e) if e.code == "CANCELLED" => return Err(e),
+                                    Err(e) => {
+                                        let (status, error) = status_for_err(e);
+                                        record_progress(&target.name, status);
+                                        out.push((
+                                            target.index,
+                                            None,
+                                            UpdateStatus {
+                                                id: target.id,
+                                                status: status.into(),
+                                                error,
+                                            },
+                                        ));
+                                    }
+                                }
+                            }
+                            return Ok(out);
+                        }
+                        UpdateGroup::ScriptList(kind, manifest, targets) => {
+                            let (active, skipped) = reserve_targets(targets)?;
+                            if active.is_empty() {
+                                return Ok(skipped);
+                            }
+                            let doc = match self
+                                .load_import_document(&manifest, Some(kind), &op.cancel)
+                                .await
+                            {
+                                Ok(doc) => doc,
+                                Err(e) if e.code == "CANCELLED" => return Err(e),
+                                Err(e) => {
+                                    let mut out = skipped;
+                                    out.extend(fail_all(active, e));
+                                    return Ok(out);
+                                }
+                            };
+                            let list = match import_list(&doc.text, kind) {
+                                Ok(Some(list @ ImportList::Scripts { .. })) => Some(list),
+                                Ok(_) => {
+                                    let mut out = skipped;
+                                    out.extend(fail_all(
+                                        active,
+                                        PluginError::invalid("来源列表已不再是 JSON 插件列表"),
+                                    ));
+                                    return Ok(out);
+                                }
+                                Err(e) => {
+                                    let mut out = skipped;
+                                    out.extend(fail_all(active, e));
+                                    return Ok(out);
+                                }
+                            };
+                            let candidates = match self
+                                .candidates(&manifest, doc, list, &op.cancel)
+                                .await
+                            {
+                                Ok((_, _, candidates)) => candidates,
+                                Err(e) if e.code == "CANCELLED" => return Err(e),
+                                Err(e) => {
+                                    let mut out = skipped;
+                                    out.extend(fail_all(active, e));
+                                    return Ok(out);
+                                }
+                            };
+                            let mut by_id: HashMap<String, Vec<Candidate>> = HashMap::new();
+                            for candidate in candidates {
+                                by_id
+                                    .entry(candidate.info.id.clone())
+                                    .or_default()
+                                    .push(candidate);
+                            }
+                            let mut out = skipped;
+                            for target in active {
+                                if op.cancel.is_cancelled() {
+                                    return Err(PluginError::cancelled());
+                                }
+                                let res: Result<Option<Candidate>> = async {
+                                    let Some(mut matching) = by_id.remove(&target.id) else {
+                                        return Err(PluginError::new(
+                                            "NOT_FOUND",
+                                            "来源列表已不包含该插件",
+                                        ));
+                                    };
+                                    if matching.len() > 1 {
+                                        return Err(PluginError::invalid("来源列表包含重复插件 ID"));
+                                    }
+                                    let candidate = matching.pop().unwrap();
+                                    if let Some(error) = candidate.info.error {
+                                        return Err(error);
+                                    }
+                                    if model::version(&candidate.info.version)?
+                                        <= model::version(&target.entry.meta.version)?
+                                    {
+                                        return Ok(None);
+                                    }
+                                    if downloaded_bytes.load(Ordering::Relaxed) >= 32 * JS_LIMIT {
+                                        return Err(PluginError::invalid(STAGING_FULL_MSG));
+                                    }
+                                    let next_origin = candidate.origin;
+                                    let code = self.load_script(&next_origin, &op.cancel).await?;
+                                    let meta = Self::inspect_document(&code).await?;
+                                    if meta.id != target.id
+                                        || meta.version != candidate.info.version
+                                    {
+                                        return Err(PluginError::invalid(
+                                            "更新文件的 id 或 version 与来源列表不一致",
+                                        ));
+                                    }
+                                    downloaded_bytes.fetch_add(code.len(), Ordering::Relaxed);
+                                    Ok(Some(Self::build_script_update_candidate(
+                                        &target.id,
+                                        &target.entry,
+                                        target.revision,
+                                        meta,
+                                        code,
+                                        next_origin,
+                                    )))
+                                }
+                                .await;
+                                match res {
+                                    Ok(Some(candidate)) => {
+                                        record_progress(&target.name, "available");
+                                        out.push((
+                                            target.index,
+                                            Some(candidate),
+                                            UpdateStatus {
+                                                id: target.id,
+                                                status: "available".into(),
+                                                error: None,
+                                            },
+                                        ));
+                                    }
+                                    Ok(None) => {
+                                        record_progress(&target.name, "current");
+                                        out.push((
+                                            target.index,
+                                            None,
+                                            UpdateStatus {
+                                                id: target.id,
+                                                status: "current".into(),
+                                                error: None,
+                                            },
+                                        ));
+                                    }
+                                    Err(e) if e.code == "CANCELLED" => return Err(e),
+                                    Err(e) => {
+                                        let (status, error) = status_for_err(e);
+                                        record_progress(&target.name, status);
+                                        out.push((
+                                            target.index,
+                                            None,
+                                            UpdateStatus {
+                                                id: target.id,
+                                                status: status.into(),
+                                                error,
+                                            },
+                                        ));
+                                    }
+                                }
+                            }
+                            return Ok(out);
+                        }
+                        UpdateGroup::Single(target) => reserve_targets(vec![target])?,
+                    };
+                    let Some(target) = targets.into_iter().next() else {
+                        return Ok(results);
+                    };
+                    match self
+                        .update_single_candidate(
+                            &target.id,
+                            &target.entry,
+                            &target.revision,
+                            &target.origin,
+                            downloaded_bytes,
+                            &op.cancel,
+                        )
+                        .await
+                    {
+                        Ok(Some(candidate)) => {
+                            record_progress(&target.name, "available");
+                            results.push((
+                                target.index,
+                                Some(candidate),
+                                UpdateStatus {
+                                    id: target.id,
+                                    status: "available".into(),
+                                    error: None,
+                                },
+                            ));
+                        }
+                        Ok(None) => {
+                            record_progress(&target.name, "current");
+                            results.push((
+                                target.index,
+                                None,
+                                UpdateStatus {
+                                    id: target.id,
+                                    status: "current".into(),
+                                    error: None,
+                                },
+                            ));
+                        }
+                        Err(e) if e.code == "CANCELLED" => return Err(e),
+                        Err(e) => {
+                            let (status, error) = status_for_err(e);
+                            record_progress(&target.name, status);
+                            results.push((
+                                target.index,
+                                None,
+                                UpdateStatus {
+                                    id: target.id,
+                                    status: status.into(),
+                                    error,
+                                },
+                            ));
+                        }
+                    }
+                    Ok(results)
+                }
+            })
+            .buffer_unordered(UPDATE_CONCURRENCY);
+
+        while let Some(batch) = work.next().await {
+            for (index, candidate, status) in batch? {
+                slots[index] = Some((candidate, status));
+            }
         }
         if op.cancel.is_cancelled() {
             return Err(PluginError::cancelled());
+        }
+
+        let mut items = Vec::new();
+        let mut statuses = Vec::new();
+        let mut staged_bytes = 0usize;
+        for (candidate, mut status) in slots.into_iter().flatten() {
+            if let Some(candidate) = candidate {
+                let size = candidate.code.as_ref().map_or(0, String::len);
+                if staged_bytes + size > 32 * JS_LIMIT {
+                    status.status = "failed".into();
+                    status.error = Some(PluginError::invalid(STAGING_FULL_MSG));
+                } else {
+                    staged_bytes += size;
+                    items.push(candidate);
+                }
+            }
+            statuses.push(status);
         }
         self.updater.checks_set(statuses.clone())?;
         Ok((items, statuses))
