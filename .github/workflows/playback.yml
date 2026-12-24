@@ -2,12 +2,15 @@ name: Plugin player checks
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: read
+env:
+  FREE_TV_BUILD_RUST_VERSION: "1.100.1"
 jobs:
   plugins:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -18,6 +21,13 @@ jobs:
           node-version: 22
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.FREE_TV_BUILD_RUST_VERSION }}
+      - name: 准备 concord 原生依赖
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -28,6 +38,7 @@ jobs:
       - run: cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml
       - run: cargo check --manifest-path src-tauri/Cargo.toml
       - run: pnpm test:plugins
+      - run: pnpm test:proxy
       - uses: actions/upload-artifact@v4
         if: always()
         with:

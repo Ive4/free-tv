@@ -15,6 +15,7 @@ fn next_seq() -> u64 {
 #[derive(Clone)]
 struct Entry {
     resource: usize,
+    request_url: String,
     headers: HeaderMap,
     data: Bytes,
     start: u64,
@@ -115,15 +116,19 @@ pub(super) fn matching_media_entries(
 pub(super) fn has_cached_resource(
     session: &Session,
     resource_index: usize,
+    request_url: &str,
+    range: Option<(u64, u64)>,
     policy: &(String, bool),
 ) -> bool {
-    session
-        .cache
-        .entries
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|e| e.resource == resource_index && &e.policy == policy && e.start == 0)
+    let req_range = range.map(|(s, e)| format!("bytes={s}-{e}"));
+    let expected_start = range.map_or(0, |(s, _)| s);
+    session.cache.entries.lock().unwrap().iter().any(|e| {
+        e.resource == resource_index
+            && e.request_url == request_url
+            && e.request_range == req_range
+            && &e.policy == policy
+            && e.start == expected_start
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -134,6 +139,8 @@ pub(super) fn record_segment(
     resource_index: usize,
     resource: &Resource,
     policy_route: &str,
+    range: Option<(u64, u64)>,
+    total: u64,
     headers: &HeaderMap,
     data: Bytes,
     final_url: String,
@@ -142,20 +149,26 @@ pub(super) fn record_segment(
         return;
     }
     let network = &session.providers[&resource.provider].0;
-    let total = data.len() as u64;
+    let start = range.map_or(0, |(s, _)| s);
+    let total = if total == 0 {
+        start + data.len() as u64
+    } else {
+        total
+    };
     store(
         manager,
         session,
         id,
         Entry {
             resource: resource_index,
+            request_url: resource.url.clone(),
             headers: headers.clone(),
             data,
-            start: 0,
+            start,
             total,
             used: next_seq(),
             policy: (policy_route.to_owned(), network.strict()),
-            request_range: None,
+            request_range: range.map(|(s, e)| format!("bytes={s}-{e}")),
             sticky: matches!(resource.kind.as_str(), "key" | "map"),
             final_url: Some(final_url),
         },
@@ -211,6 +224,7 @@ fn store(manager: &PluginManager, session: &Session, id: &str, entry: Entry) {
     let mut entries = session.cache.entries.lock().unwrap();
     entries.retain(|e| {
         !(e.resource == entry.resource
+            && e.request_url == entry.request_url
             && e.start == entry.start
             && e.request_range == entry.request_range)
     });
@@ -261,6 +275,7 @@ pub(super) fn record_playlist(
         id,
         Entry {
             resource: resource_index,
+            request_url: resource.url.clone(),
             headers,
             data: Bytes::copy_from_slice(data),
             start: 0,
@@ -363,14 +378,16 @@ pub(super) fn capture_foreground(
         policy_route,
         session.providers[&resource.provider].0.strict(),
     );
-    let request_range = is_media
-        .then(|| {
-            incoming
-                .get("range")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned)
-        })
-        .flatten();
+    let request_range = if is_media {
+        incoming
+            .get("range")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    } else if status == StatusCode::PARTIAL_CONTENT {
+        exact_len.map(|len| format!("bytes={start}-{}", start + len as u64 - 1))
+    } else {
+        None
+    };
     let (parts, body) = response.into_parts();
     struct CaptureState {
         stream: axum::body::BodyDataStream,
@@ -378,6 +395,7 @@ pub(super) fn capture_foreground(
         session: Arc<Session>,
         id: String,
         resource: usize,
+        request_url: String,
         headers: HeaderMap,
         policy: (String, bool),
         request_range: Option<String>,
@@ -397,6 +415,7 @@ pub(super) fn capture_foreground(
         session: session.clone(),
         id: id.to_owned(),
         resource: resource_index,
+        request_url: resource.url.clone(),
         headers: saved_headers,
         policy,
         request_range,
@@ -429,6 +448,7 @@ pub(super) fn capture_foreground(
                     &state.id,
                     Entry {
                         resource: state.resource,
+                        request_url: state.request_url.clone(),
                         headers: std::mem::take(&mut state.headers),
                         data: Bytes::from(std::mem::take(&mut state.buf)),
                         start: state.start,
@@ -466,6 +486,7 @@ pub(super) fn capture_foreground(
                             &state.id,
                             Entry {
                                 resource: state.resource,
+                                request_url: state.request_url.clone(),
                                 headers: std::mem::take(&mut state.headers),
                                 data: Bytes::from(std::mem::take(&mut state.buf)),
                                 start: state.start,
@@ -498,6 +519,7 @@ pub(super) fn capture_foreground(
                             &state.id,
                             Entry {
                                 resource: state.resource,
+                                request_url: state.request_url.clone(),
                                 headers: std::mem::take(&mut state.headers),
                                 data,
                                 start: state.start,
@@ -559,10 +581,12 @@ pub(super) async fn cached(
     let policy = (route_key, network.strict());
     let entries = {
         let mut entries = session.cache.entries.lock().unwrap();
-        entries.retain(|e| e.resource != resource_index || e.policy == policy);
+        entries.retain(|e| {
+            e.resource != resource_index || e.request_url != resource.url || e.policy == policy
+        });
         entries
             .iter()
-            .filter(|entry| entry.resource == resource_index)
+            .filter(|entry| entry.resource == resource_index && entry.request_url == resource.url)
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -586,6 +610,7 @@ pub(super) async fn cached(
             let mut locked = session.cache.entries.lock().unwrap();
             if let Some(hit) = locked.iter_mut().find(|e| {
                 e.resource == entry.resource
+                    && e.request_url == entry.request_url
                     && e.start == entry.start
                     && e.request_range == entry.request_range
             }) {
@@ -732,7 +757,7 @@ impl MediaSessions {
             })
             .collect();
         drop(entries);
-        if let Some(buf) = session.progressive_buffer.lock().unwrap().clone() {
+        if let Some(buf) = session.progressive_buffers.lock().unwrap().get(&0).cloned() {
             for seed in buf.export_seeds() {
                 seeds.retain(|existing| {
                     !(existing.start == seed.start
@@ -770,12 +795,19 @@ impl MediaSessions {
         let entries = session.cache.entries.lock().unwrap();
         let mut seeds = HashMap::new();
         for entry in entries.iter() {
-            if entry.start != 0 || entry.total == 0 || entry.data.len() as u64 != entry.total {
+            if entry.start != 0
+                || entry.request_range.is_some()
+                || entry.total == 0
+                || entry.data.len() as u64 != entry.total
+            {
                 continue;
             }
             let Some(resource) = resources.get(entry.resource) else {
                 continue;
             };
+            if entry.request_url != resource.url {
+                continue;
+            }
             if !matches!(resource.kind.as_str(), "segment" | "key" | "map") {
                 continue;
             }
@@ -1010,6 +1042,7 @@ impl PluginManager {
                 id,
                 Entry {
                     resource: index,
+                    request_url: r.url.clone(),
                     headers,
                     data: data.clone(),
                     start,

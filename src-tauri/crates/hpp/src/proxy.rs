@@ -203,15 +203,22 @@ impl Builtin {
     }
 
     #[cfg(feature = "builtin-proxy")]
-    async fn engine_for_probe(&self, start_background: bool) -> Result<&embedded::Engine, String> {
-        let engine = self
-            .engine
-            .get_or_try_init(|| futures_util::FutureExt::boxed(embedded::Engine::build(self)))
-            .await?;
-        if start_background && self.persistent.load(std::sync::atomic::Ordering::Acquire) {
-            engine.start_background_tasks();
-        }
-        Ok(engine)
+    fn engine_for_probe<'a>(
+        &'a self,
+        start_background: bool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<&'a embedded::Engine, String>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let engine = self
+                .engine
+                .get_or_try_init(|| futures_util::FutureExt::boxed(embedded::Engine::build(self)))
+                .await?;
+            if start_background && self.persistent.load(std::sync::atomic::Ordering::Acquire) {
+                engine.start_background_tasks();
+            }
+            Ok(engine.as_ref())
+        })
     }
 
     #[cfg(feature = "builtin-proxy")]
@@ -748,6 +755,7 @@ pub(crate) fn default_policy() -> Policy {
 }
 
 pub fn bind(dir: &Path) {
+    crate::ensure_rustls_provider();
     if let Ok(mut state) = STATE.write() {
         state.bind(dir);
     }
@@ -1194,6 +1202,7 @@ pub async fn prepare(contents: String, name: String, subscription: Option<String
 /// Construct a route per request so changes apply to existing provider instances.
 /// Reqwest handles Windows/macOS fixed proxies, environment variables and NO_PROXY.
 pub(crate) fn configure(builder: reqwest::ClientBuilder, route: &Route) -> Result<reqwest::ClientBuilder, String> {
+    crate::ensure_rustls_provider();
     let explicit = match route {
         Route::Direct => return Ok(builder.no_proxy()),
         Route::Custom(url) => Some(url.clone()),
@@ -1229,6 +1238,19 @@ pub(crate) fn multi_node_media_enabled() -> bool {
     #[cfg(not(feature = "builtin-proxy"))]
     {
         false
+    }
+}
+
+pub(crate) fn multi_node_runtime_info() -> (bool, bool) {
+    #[cfg(feature = "builtin-proxy")]
+    {
+        let state = STATE.read().unwrap();
+        let ready = state.config.source == Source::Builtin && state.config.active_profile.is_some();
+        (ready, state.config.multi_node_media)
+    }
+    #[cfg(not(feature = "builtin-proxy"))]
+    {
+        (false, false)
     }
 }
 
@@ -1482,7 +1504,7 @@ pub(crate) async fn test_nodes(
                 .as_u64()
                 .filter(|ms| (1000..=15000).contains(ms))
                 .ok_or("测试超时必须为 1000 至 15000 毫秒")?,
-            None => meow_common::health_check::DEFAULT_DELAY_TEST_TIMEOUT_MS,
+            None => embedded::DEFAULT_DELAY_TEST_TIMEOUT_MS,
         };
 
         let (profile, start_background) = {

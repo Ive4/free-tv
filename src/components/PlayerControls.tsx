@@ -55,6 +55,7 @@ export function PlaybackButtons({ isTv, paused, onToggle, onPrevious, onNext, on
 type Props = PlaybackButtonsProps & {
   favorite?: boolean; onFavorite?: () => void;
   download?: { state?: "queued" | "running" | "paused" | "failed" | "complete"; percent?: number | null; busy?: boolean; onClick: () => void };
+  acceleration?: ReactNode;
   mobile?: boolean; onMore?: () => void;
   time: number;
   duration: number;
@@ -81,7 +82,7 @@ const clock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
 
 export default function PlayerControls({
   isTv,
-  favorite=false, onFavorite, download, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, fullscreen = false,
+  favorite=false, onFavorite, download, acceleration, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, fullscreen = false,
   visible = true, seekEnabled = true, seekKey, seekPreviewMedia, seekPreviewReady, onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onLock, onFullscreen, onNext, onPrevious, handoff,
 }: Props) {
   const [speedOpen, setSpeedOpen] = useState(false);
@@ -202,6 +203,7 @@ export default function PlayerControls({
           {!isTv && <button className="player-control" aria-label={fullscreen ? "退出全屏" : "全屏"} title={fullscreen ? "退出全屏" : "全屏"} onClick={onFullscreen}>
             {fullscreen ? <ICompress size={20} strokeWidth={1.6} /> : <IExpand size={20} strokeWidth={1.6} />}
           </button>}
+          {!mobile && acceleration}
           {!mobile && <button className="player-control" aria-label="更多" title="更多" onClick={onMore}><IMore size={22}/></button>}
         </div>
       </div>

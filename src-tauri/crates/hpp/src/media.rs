@@ -19,7 +19,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, Weak,
@@ -59,7 +59,6 @@ pub(crate) use preload::content_range;
 pub(crate) use dash::offline_mpd;
 pub(crate) use playlists::parse as parse_hls;
 pub(crate) use stream_buffer::cleanup_orphan_files as cleanup_stream_buffers;
-#[derive(Default)]
 pub struct MediaSessions {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     touch_seq: AtomicU64,
@@ -71,6 +70,24 @@ pub struct MediaSessions {
     refresh_waiters: Mutex<HashMap<String, CancellationToken>>,
     playlists: playlists::Cache,
     torrent_requests: torrent_open::TorrentRequests,
+    stream_acceleration: Arc<AtomicBool>,
+}
+impl Default for MediaSessions {
+    fn default() -> Self {
+        Self {
+            sessions: Default::default(),
+            touch_seq: AtomicU64::new(0),
+            base: tokio::sync::OnceCell::new(),
+            shutdown: CancellationToken::new(),
+            preload_gate: tokio::sync::Mutex::new(()),
+            foreground: Arc::new(AtomicUsize::new(0)),
+            refreshing: Default::default(),
+            refresh_waiters: Default::default(),
+            playlists: Default::default(),
+            torrent_requests: Default::default(),
+            stream_acceleration: Arc::new(AtomicBool::new(true)),
+        }
+    }
 }
 struct Foreground(Arc<AtomicUsize>);
 impl Drop for Foreground {
@@ -82,6 +99,7 @@ struct Session {
     version: u64,
     refresh_input: Option<refresh::Input>,
     live: bool,
+    vod: bool,
     prepared: Mutex<Option<PreparedMedia>>,
     playback: AtomicBool,
     // The low bit records playback activity. Higher bits order asynchronous transfers.
@@ -96,11 +114,34 @@ struct Session {
     attached_download: Mutex<Option<crate::downloads::AttachedDownload>>,
     expires_at: Option<u64>,
     cache: preload::Cache,
-    progressive_buffer: Mutex<Option<Arc<stream_buffer::ProgressiveBuffer>>>,
+    progressive_buffers: Mutex<HashMap<usize, Arc<stream_buffer::ProgressiveBuffer>>>,
     hls_prefetch: Arc<hls_prefetch::HlsPrefetcher>,
+    accel_note: Mutex<Option<String>>,
+    striped_egresses: Mutex<HashSet<String>>,
     multi_node_disabled: AtomicBool,
     stripe_seq: AtomicU64,
     egress: Mutex<BTreeMap<(String, String), network::Egress>>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiNodeStatusView {
+    pub state: &'static str,
+    pub ready: bool,
+    pub enabled: bool,
+    pub node_count: usize,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaAccelerationStatus {
+    pub enabled: bool,
+    pub active: bool,
+    pub mode: &'static str,
+    pub active_workers: usize,
+    pub multi_node: MultiNodeStatusView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 #[derive(Clone, PartialEq)]
 struct Resource {
@@ -173,6 +214,51 @@ fn order_supported_streams(playback: &mut Value) -> Result<()> {
     Ok(())
 }
 impl MediaSessions {
+    pub(crate) fn with_acceleration(stream_acceleration: Arc<AtomicBool>) -> Self {
+        let mut sessions = Self::default();
+        sessions.stream_acceleration = stream_acceleration;
+        sessions
+    }
+
+    pub(crate) fn apply_acceleration_enabled(&self, enabled: bool) {
+        let targets: Vec<(
+            bool,
+            Vec<Arc<stream_buffer::ProgressiveBuffer>>,
+            Arc<hls_prefetch::HlsPrefetcher>,
+        )> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| !s.cancel.is_cancelled())
+            .map(|s| {
+                (
+                    s.playback.load(Ordering::Acquire),
+                    s.progressive_buffers
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .cloned()
+                        .collect(),
+                    s.hls_prefetch.clone(),
+                )
+            })
+            .collect();
+        for (playing, buffers, hls) in targets {
+            if !enabled {
+                for buf in buffers {
+                    buf.pause();
+                }
+                hls.pause();
+            } else if playing {
+                for buf in buffers {
+                    buf.resume();
+                }
+                hls.resume();
+            }
+        }
+    }
+
     pub(super) fn touch(&self) -> u64 {
         self.touch_seq.fetch_add(1, Ordering::AcqRel) + 1
     }
@@ -267,21 +353,28 @@ impl MediaSessions {
                 session.playback.store(playing, Ordering::Release);
                 session.last_used.store(self.touch(), Ordering::Release);
                 (
-                    session.progressive_buffer.lock().unwrap().clone(),
+                    session
+                        .progressive_buffers
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .cloned()
+                        .collect::<Vec<_>>(),
                     Some(session.hls_prefetch.clone()),
                 )
             } else {
-                (None, None)
+                (Vec::new(), None)
             }
         };
         if let Some(hls) = hls {
-            if playing {
-                if let Some(buf) = progressive {
+            let accel_on = self.stream_acceleration.load(Ordering::Acquire);
+            if playing && accel_on {
+                for buf in progressive {
                     buf.resume();
                 }
                 hls.resume();
             } else {
-                if let Some(buf) = progressive {
+                for buf in progressive {
                     buf.pause();
                 }
                 hls.pause();
@@ -418,18 +511,43 @@ impl Drop for MediaSessions {
 impl Session {
     fn close_buffers(&self) {
         self.cancel.cancel();
-        if let Some(buf) = self.progressive_buffer.lock().unwrap().take() {
+        let buffers: Vec<_> = self
+            .progressive_buffers
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, buf)| buf)
+            .collect();
+        for buf in buffers {
             buf.close();
         }
         self.hls_prefetch.pause();
     }
 
     pub(super) fn is_vod(&self) -> bool {
-        !self.live
-            && self
-                .refresh_input
-                .as_ref()
-                .is_some_and(|input| input.method == "media.resolvePlayback")
+        self.vod && !self.live && self.local_media.is_none()
+    }
+
+    pub(super) fn is_dash(&self) -> bool {
+        self.prepared
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|p| p.format == "dash")
+    }
+
+    pub(super) fn set_accel_note(&self, note: Option<String>) {
+        *self.accel_note.lock().unwrap() = note;
+    }
+
+    pub(super) fn record_striped_egress(&self, egress: Option<&network::Egress>) {
+        let Some(path) = egress.and_then(|e| e.path.as_deref()) else {
+            return;
+        };
+        let mut set = self.striped_egresses.lock().unwrap();
+        if set.len() < 16 {
+            set.insert(path.to_owned());
+        }
     }
 
     pub(super) fn multi_node_allowed(&self) -> bool {
@@ -458,6 +576,181 @@ impl Session {
         Ok(all.len() - 1 + offset)
     }
 }
+impl PluginManager {
+    pub fn media_acceleration_status(
+        &self,
+        session_id: Option<&str>,
+        version: Option<u64>,
+    ) -> MediaAccelerationStatus {
+        let enabled = self.stream_acceleration_enabled();
+        let (ready, multi_enabled) = crate::proxy::multi_node_runtime_info();
+        let build_multi_node = |disabled: bool, node_count: usize| MultiNodeStatusView {
+            state: if !ready {
+                "unavailable"
+            } else if !multi_enabled {
+                "off"
+            } else if disabled {
+                "fallback"
+            } else {
+                "active"
+            },
+            ready,
+            enabled: multi_enabled,
+            node_count,
+        };
+        let Some(session_id) = session_id.filter(|s| !s.is_empty()) else {
+            return MediaAccelerationStatus {
+                enabled,
+                active: false,
+                mode: "none",
+                active_workers: 0,
+                multi_node: build_multi_node(false, 0),
+                reason: (!enabled).then(|| "已关闭多连接加速".into()),
+            };
+        };
+        let session = self
+            .sessions
+            .sessions
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .filter(|s| !s.cancel.is_cancelled() && version.is_none_or(|v| v == s.version))
+            .cloned();
+        let Some(session) = session else {
+            return MediaAccelerationStatus {
+                enabled,
+                active: false,
+                mode: "none",
+                active_workers: 0,
+                multi_node: build_multi_node(false, 0),
+                reason: Some("当前无活动播放会话".into()),
+            };
+        };
+        let disabled = session.multi_node_disabled.load(Ordering::Acquire);
+        let node_count = session.striped_egresses.lock().unwrap().len();
+        let multi_node = build_multi_node(disabled, node_count);
+        if let Some(local) = session.local_media.as_ref() {
+            return match local {
+                torrent::LocalMedia::Torrent { .. } => MediaAccelerationStatus {
+                    enabled,
+                    active: false,
+                    mode: "torrent",
+                    active_workers: 0,
+                    multi_node,
+                    reason: Some("BT 流使用独立分片下载".into()),
+                },
+                torrent::LocalMedia::StreamingProgressive(handle) => MediaAccelerationStatus {
+                    enabled,
+                    active: enabled,
+                    mode: "attachedDownload",
+                    active_workers: handle.active_workers(),
+                    multi_node,
+                    reason: (!enabled).then(|| "已关闭多连接加速".into()),
+                },
+                torrent::LocalMedia::StreamingArchive(handle) => MediaAccelerationStatus {
+                    enabled,
+                    active: enabled,
+                    mode: "attachedDownload",
+                    active_workers: handle.active_workers(),
+                    multi_node,
+                    reason: (!enabled).then(|| "已关闭多连接加速".into()),
+                },
+                _ => MediaAccelerationStatus {
+                    enabled,
+                    active: false,
+                    mode: "local",
+                    active_workers: 0,
+                    multi_node,
+                    reason: Some("本地文件无需多连接加速".into()),
+                },
+            };
+        }
+        if let Some(attached) = session.attached_download.lock().unwrap().as_ref() {
+            return MediaAccelerationStatus {
+                enabled,
+                active: enabled,
+                mode: "attachedDownload",
+                active_workers: attached.active_workers(),
+                multi_node,
+                reason: (!enabled).then(|| "已关闭多连接加速".into()),
+            };
+        }
+        if !enabled {
+            return MediaAccelerationStatus {
+                enabled: false,
+                active: false,
+                mode: "none",
+                active_workers: 0,
+                multi_node,
+                reason: Some("已关闭多连接加速".into()),
+            };
+        }
+        if session.live {
+            return MediaAccelerationStatus {
+                enabled: true,
+                active: false,
+                mode: "none",
+                active_workers: 0,
+                multi_node,
+                reason: Some("直播流未启用多连接加速".into()),
+            };
+        }
+        let buffers: Vec<_> = session
+            .progressive_buffers
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|b| !b.is_closed())
+            .cloned()
+            .collect();
+        if !buffers.is_empty() {
+            let active_workers = buffers.iter().map(|b| b.active_workers()).sum();
+            return MediaAccelerationStatus {
+                enabled: true,
+                active: true,
+                mode: if session.is_dash() {
+                    "dash"
+                } else {
+                    "progressive"
+                },
+                active_workers,
+                multi_node,
+                reason: None,
+            };
+        }
+        let (kind, active_workers) = session.hls_prefetch.status_snapshot();
+        if let Some(kind) = kind {
+            let mode = match kind {
+                hls_prefetch::PrefetchTrackKind::Hls => "hls",
+                hls_prefetch::PrefetchTrackKind::HlsByterange => "hlsByterange",
+                hls_prefetch::PrefetchTrackKind::Dash => "dash",
+            };
+            return MediaAccelerationStatus {
+                enabled: true,
+                active: true,
+                mode,
+                active_workers,
+                multi_node,
+                reason: None,
+            };
+        }
+        let reason = session
+            .accel_note
+            .lock()
+            .unwrap()
+            .clone()
+            .or_else(|| Some("等待媒体分片请求".into()));
+        MediaAccelerationStatus {
+            enabled: true,
+            active: false,
+            mode: "none",
+            active_workers: 0,
+            multi_node,
+            reason,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -508,6 +801,7 @@ mod tests {
             }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        crate::ensure_rustls_provider();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let upstream = client.get(format!("{base}/stalled")).send().await.unwrap();
         let logs = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -553,6 +847,7 @@ mod tests {
             }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        crate::ensure_rustls_provider();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let upstream = client.get(format!("{base}/stalled")).send().await.unwrap();
         let logs = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -692,6 +987,7 @@ impl PluginManager {
             version: 0,
             refresh_input: None,
             live: false,
+            vod: false,
             prepared: Mutex::new(None),
             playback: AtomicBool::new(true),
             background: AtomicU64::new(0),
@@ -705,8 +1001,10 @@ impl PluginManager {
             attached_download: Mutex::new(None),
             expires_at,
             cache: preload::Cache::default(),
-            progressive_buffer: Mutex::new(None),
+            progressive_buffers: Default::default(),
             hls_prefetch: Arc::new(hls_prefetch::HlsPrefetcher::default()),
+            accel_note: Mutex::new(None),
+            striped_egresses: Default::default(),
             multi_node_disabled: AtomicBool::new(false),
             stripe_seq: AtomicU64::new(0),
             egress: Mutex::new(BTreeMap::new()),
@@ -848,6 +1146,7 @@ impl PluginManager {
                 version: 0,
                 refresh_input: None,
                 live: false,
+                vod: false,
                 prepared: Mutex::new(None),
                 playback: AtomicBool::new(false),
                 background: AtomicU64::new(0),
@@ -862,8 +1161,10 @@ impl PluginManager {
                 expires_at: None,
                 egress: Default::default(),
                 cache: Default::default(),
-                progressive_buffer: Mutex::new(None),
+                progressive_buffers: Default::default(),
                 hls_prefetch: Arc::new(hls_prefetch::HlsPrefetcher::default()),
+                accel_note: Mutex::new(None),
+                striped_egresses: Default::default(),
                 multi_node_disabled: AtomicBool::new(false),
                 stripe_seq: AtomicU64::new(0),
             });
@@ -1311,6 +1612,7 @@ impl PluginManager {
             version: replacement.as_ref().map_or(0, |(_, old)| old.version + 1),
             refresh_input: Some(refresh_input),
             live: method == "live.resolve" || selected["live"] == true,
+            vod: method != "live.resolve" && selected["live"] != true,
             prepared: Mutex::new(None),
             playback: AtomicBool::new(params["reason"] != "preload"),
             background: AtomicU64::new(0),
@@ -1325,8 +1627,10 @@ impl PluginManager {
             expires_at: playback["expiresAt"].as_u64(),
             egress: Default::default(),
             cache: Default::default(),
-            progressive_buffer: Mutex::new(None),
+            progressive_buffers: Default::default(),
             hls_prefetch: Arc::new(hls_prefetch::HlsPrefetcher::default()),
+            accel_note: Mutex::new(None),
+            striped_egresses: Default::default(),
             multi_node_disabled: AtomicBool::new(false),
             stripe_seq: AtomicU64::new(0),
         });
@@ -1526,9 +1830,13 @@ async fn serve_resource(
         if matches!(resource.kind.as_str(), "image" | "subtitle" | "audio") {
             observed_session = None;
         }
-        if let Some(template) = resource.dash_template.take() {
-            resource.url = template.resolve(&resource.url, &query)?;
-        }
+        let resolved_url = if let Some(template) = resource.dash_template.take() {
+            let resolved = template.resolve(&resource.url, &query)?;
+            resource.url = resolved.clone();
+            Some(resolved)
+        } else {
+            None
+        };
         let attached_route = {
             let attached = session.attached_download.lock().unwrap();
             match attached.as_ref() {
@@ -1589,7 +1897,16 @@ async fn serve_resource(
             SLOW_MEDIA_PROXY_DELAY,
             "media:proxy-slow",
             &log_context,
-            proxy(manager, &session, &id, resource_index, resource, method, headers),
+            proxy(
+                manager,
+                &session,
+                &id,
+                resource_index,
+                resource,
+                method,
+                headers,
+                resolved_url,
+            ),
         )
         .await?;
         let (parts, body) = response.into_parts();
@@ -1672,10 +1989,23 @@ async fn proxy(
     r: Resource,
     method: Method,
     incoming: HeaderMap,
+    resolved_url: Option<String>,
 ) -> Result<Response<Body>> {
-    proxy_striped(manager, session, id, resource_index, r, method, incoming, None).await
+    proxy_striped(
+        manager,
+        session,
+        id,
+        resource_index,
+        r,
+        method,
+        incoming,
+        None,
+        resolved_url,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn proxy_striped(
     manager: &Arc<PluginManager>,
     session: &Arc<Session>,
@@ -1685,6 +2015,7 @@ async fn proxy_striped(
     method: Method,
     incoming: HeaderMap,
     stripe_slot: Option<u64>,
+    resolved_url: Option<String>,
 ) -> Result<Response<Body>> {
     let route = session.providers[&r.provider].0.proxy_route();
     route.prefer_proxy(r.proxy_hint);
@@ -1706,9 +2037,14 @@ async fn proxy_striped(
     if r.kind == "image" && !r.fallbacks.is_empty() {
         return proxy_image_with_fallbacks(manager, session, r, &route, method, incoming).await;
     }
-    let accelerate = stream_buffer::can_accelerate(session, &r, &method, &incoming);
+    let accelerate = stream_buffer::can_accelerate(manager, session, &r, &method, &incoming);
     let active_buf = if r.kind == "media" && (accelerate || method == Method::HEAD) {
-        session.progressive_buffer.lock().unwrap().clone()
+        session
+            .progressive_buffers
+            .lock()
+            .unwrap()
+            .get(&resource_index)
+            .cloned()
     } else {
         None
     };
@@ -1750,8 +2086,16 @@ async fn proxy_striped(
             }
         }
     }
-    let hls_managed = hls_prefetch::can_manage(session, &r, &method, &incoming, resource_index);
-    let hls_route_key = if hls_managed {
+    let prefetch_key = hls_prefetch::match_managed(
+        manager,
+        session,
+        &r,
+        &method,
+        &incoming,
+        resource_index,
+        resolved_url.as_deref(),
+    );
+    let hls_route_key = if prefetch_key.is_some() {
         let network = &session.providers[&r.provider].0;
         match network
             .target(&r.url)
@@ -1764,39 +2108,41 @@ async fn proxy_striped(
         None
     };
     if let Some(response) = preload::cached(manager, session, id, resource_index, &r, &route, &method, &incoming).await? {
-        if hls_managed {
+        if let Some(ref key) = prefetch_key {
             let strict = session.providers[&r.provider].0.strict();
             session.hls_prefetch.schedule_lookahead(
                 manager,
                 session,
                 id,
-                resource_index,
+                key,
                 hls_route_key,
                 strict,
             );
         }
         return Ok(response);
     }
-    if hls_managed {
-        if let Some(response) = hls_prefetch::try_disk_cache_hit(manager, session, &r, &route).await? {
-            let strict = session.providers[&r.provider].0.strict();
-            session.hls_prefetch.schedule_lookahead(
-                manager,
-                session,
-                id,
-                resource_index,
-                hls_route_key,
-                strict,
-            );
-            return Ok(preload::capture_foreground(
-                manager,
-                session,
-                id,
-                resource_index,
-                &r,
-                &incoming,
-                response,
-            ));
+    if let Some(ref key) = prefetch_key {
+        if key.range.is_none() && key.resolved_url.is_none() {
+            if let Some(response) = hls_prefetch::try_disk_cache_hit(manager, session, &r, &route).await? {
+                let strict = session.providers[&r.provider].0.strict();
+                session.hls_prefetch.schedule_lookahead(
+                    manager,
+                    session,
+                    id,
+                    key,
+                    hls_route_key,
+                    strict,
+                );
+                return Ok(preload::capture_foreground(
+                    manager,
+                    session,
+                    id,
+                    resource_index,
+                    &r,
+                    &incoming,
+                    response,
+                ));
+            }
         }
         let strict = session.providers[&r.provider].0.strict();
         if let Some(response) = session
@@ -1805,7 +2151,7 @@ async fn proxy_striped(
                 manager,
                 session,
                 id,
-                resource_index,
+                key,
                 &r,
                 hls_route_key,
                 strict,
@@ -1829,33 +2175,41 @@ async fn proxy_striped(
             disk::proxy(manager, session, &r, &route, kind).await?
         } else { None };
         if let Some(response) = response {
-            if accelerate && response.status() == StatusCode::PARTIAL_CONTENT {
-                let network = &session.providers[&r.provider].0;
-                let route_key = match network
-                    .target(&r.url)
-                    .and_then(|url| network.rewrite_url(url))
-                {
-                    Ok(target) => network.cache_route_key(&route, &target).await,
-                    Err(_) => None,
-                };
-                if response
-                    .headers()
-                    .get("content-range")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(preload::content_range)
-                    .is_some_and(|(_, _, total)| total >= stream_buffer::MIN_ACCELERATE_TOTAL)
-                    && response.extensions().get::<url::Url>().is_some()
-                {
-                    return Ok(stream_buffer::maybe_start_from_response(
-                        manager,
-                        session,
-                        id,
-                        resource_index,
-                        &r,
-                        route_key,
-                        network.strict(),
-                        response,
-                    ));
+            if accelerate {
+                if response.status() == StatusCode::PARTIAL_CONTENT {
+                    let network = &session.providers[&r.provider].0;
+                    let route_key = match network
+                        .target(&r.url)
+                        .and_then(|url| network.rewrite_url(url))
+                    {
+                        Ok(target) => network.cache_route_key(&route, &target).await,
+                        Err(_) => None,
+                    };
+                    let total = response
+                        .headers()
+                        .get("content-range")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(preload::content_range)
+                        .map(|(_, _, total)| total);
+                    if total.is_some_and(|t| t >= stream_buffer::MIN_ACCELERATE_TOTAL)
+                        && response.extensions().get::<url::Url>().is_some()
+                    {
+                        session.set_accel_note(None);
+                        return Ok(stream_buffer::maybe_start_from_response(
+                            manager,
+                            session,
+                            id,
+                            resource_index,
+                            &r,
+                            route_key,
+                            network.strict(),
+                            response,
+                        ));
+                    } else if total.is_some_and(|t| t < stream_buffer::MIN_ACCELERATE_TOTAL) {
+                        session.set_accel_note(Some("文件小于 4 MiB，未启用并发分片".into()));
+                    }
+                } else if response.status() == StatusCode::OK {
+                    session.set_accel_note(Some("来源不支持 Range 分片请求".into()));
                 }
             }
             return Ok(preload::capture_foreground(
@@ -1881,33 +2235,41 @@ async fn proxy_striped(
         MAX_RESOURCE,
     )
     .await?;
-    if accelerate && response.status() == StatusCode::PARTIAL_CONTENT {
-        let network = &session.providers[&r.provider].0;
-        let route_key = match network
-            .target(&r.url)
-            .and_then(|url| network.rewrite_url(url))
-        {
-            Ok(target) => network.cache_route_key(&route, &target).await,
-            Err(_) => None,
-        };
-        if response
-            .headers()
-            .get("content-range")
-            .and_then(|v| v.to_str().ok())
-            .and_then(preload::content_range)
-            .is_some_and(|(_, _, total)| total >= stream_buffer::MIN_ACCELERATE_TOTAL)
-            && response.extensions().get::<url::Url>().is_some()
-        {
-            return Ok(stream_buffer::maybe_start_from_response(
-                manager,
-                session,
-                id,
-                resource_index,
-                &r,
-                route_key,
-                network.strict(),
-                response,
-            ));
+    if accelerate {
+        if response.status() == StatusCode::PARTIAL_CONTENT {
+            let network = &session.providers[&r.provider].0;
+            let route_key = match network
+                .target(&r.url)
+                .and_then(|url| network.rewrite_url(url))
+            {
+                Ok(target) => network.cache_route_key(&route, &target).await,
+                Err(_) => None,
+            };
+            let total = response
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(preload::content_range)
+                .map(|(_, _, total)| total);
+            if total.is_some_and(|t| t >= stream_buffer::MIN_ACCELERATE_TOTAL)
+                && response.extensions().get::<url::Url>().is_some()
+            {
+                session.set_accel_note(None);
+                return Ok(stream_buffer::maybe_start_from_response(
+                    manager,
+                    session,
+                    id,
+                    resource_index,
+                    &r,
+                    route_key,
+                    network.strict(),
+                    response,
+                ));
+            } else if total.is_some_and(|t| t < stream_buffer::MIN_ACCELERATE_TOTAL) {
+                session.set_accel_note(Some("文件小于 4 MiB，未启用并发分片".into()));
+            }
+        } else if response.status() == StatusCode::OK {
+            session.set_accel_note(Some("来源不支持 Range 分片请求".into()));
         }
     }
     Ok(if method == Method::GET {
@@ -2665,7 +3027,16 @@ async fn proxy_upstream_striped(
     if r.kind == "playlist" {
         let text = playlists::parse(&data)?;
         let static_playlist = !text.contains("#EXTINF:") || text.contains("#EXT-X-ENDLIST");
-        data = playlists::rewrite(manager, session, id, &r, text, &final_url, false)?;
+        data = playlists::rewrite(
+            manager,
+            session,
+            id,
+            resource_index.unwrap_or(0),
+            &r,
+            text,
+            &final_url,
+            false,
+        )?;
         content_type = "application/vnd.apple.mpegurl".into();
         if method == Method::GET && static_playlist {
             if let (Some(resource_index), Some(rk)) =

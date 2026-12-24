@@ -19,12 +19,120 @@ fn stream_index(p: &Value, key: &str) -> Result<usize> {
     }
 }
 
+type DispatchFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + 'a>>;
+
 pub async fn dispatch(
     manager: &Arc<PluginManager>,
     action: String,
     params: Value,
 ) -> Result<Value> {
-    futures_util::FutureExt::boxed(dispatch_inner(manager, action, params)).await
+    if action == "source.check" {
+        return dispatch_source_check(manager, params).await;
+    }
+    if action.starts_with("proxy.") {
+        return dispatch_proxy(manager, action, params).await;
+    }
+    dispatch_other(manager, action, params).await
+}
+
+#[inline(never)]
+fn dispatch_source_check(manager: &Arc<PluginManager>, params: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let p = &params;
+        let query = p
+            .get("query")
+            .and_then(|v| (!v.is_null()).then_some(v))
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or_else(|| PluginError::invalid("检测片名必须是文本"))
+            })
+            .transpose()?;
+        let timeout = p
+            .get("timeoutSec")
+            .map(|value| {
+                value
+                    .as_u64()
+                    .filter(|seconds| (1..=60).contains(seconds))
+                    .ok_or_else(|| PluginError::invalid("检测超时必须为 1 至 60 秒的整数"))
+            })
+            .transpose()?
+            .unwrap_or(12);
+        Ok(json!(
+            Box::pin(manager.check_source(
+                text(p, "id")?,
+                text(p, "requestId")?,
+                query,
+                std::time::Duration::from_secs(timeout),
+            ))
+            .await?
+        ))
+    })
+}
+
+#[inline(never)]
+fn dispatch_proxy(
+    manager: &Arc<PluginManager>,
+    action: String,
+    params: Value,
+) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let p = &params;
+        let value = match action.as_str() {
+            "proxy.get" => crate::proxy::get(),
+            "proxy.set" => Box::pin(manager.set_default_proxy(p)).await?,
+            "proxy.test" => Box::pin(manager.probe_proxy(p, text(p, "target")?)).await?,
+            "proxy.nodes.test" => Box::pin(manager.test_proxy_nodes(p)).await?,
+            "proxy.nodes.progress" => json!(crate::proxy::node_test_progress(text(p, "requestId")?)),
+            "proxy.subscription.get" => json!(crate::proxy::subscription(
+                p["draftId"].as_str(),
+                p["profileId"].as_str(),
+            )
+            .map_err(PluginError::invalid)?),
+            "proxy.prepare" => {
+                let input = &p["input"];
+                match text(input, "kind")? {
+                    "yaml" => Box::pin(crate::proxy::prepare(
+                        text(input, "yaml")?.to_owned(),
+                        text(input, "name")?.to_owned(),
+                        None,
+                    ))
+                    .await
+                    .map_err(PluginError::invalid)?,
+                    "subscription" => {
+                        Box::pin(manager.prepare_proxy_subscription(text(input, "url")?.to_owned()))
+                            .await?
+                    }
+                    "refresh" => {
+                        let url = crate::proxy::subscription(
+                            input["draftId"].as_str(),
+                            input["profileId"].as_str(),
+                        )
+                        .map_err(PluginError::invalid)?;
+                        Box::pin(manager.prepare_proxy_subscription(url)).await?
+                    }
+                    _ => return Err(PluginError::invalid("代理配置来源无效")),
+                }
+            }
+            "proxy.plugin.set" => {
+                let mode = serde_json::from_value(p["mode"].clone())
+                    .map_err(|_| PluginError::invalid("插件代理模式无效"))?;
+                json!(manager.set_proxy_mode(text(p, "id")?, mode).await?)
+            }
+            _ => return Err(PluginError::new("UNSUPPORTED", "未知插件管理操作")),
+        };
+        Ok(value)
+    })
+}
+
+#[inline(never)]
+fn dispatch_other(
+    manager: &Arc<PluginManager>,
+    action: String,
+    params: Value,
+) -> DispatchFuture<'_> {
+    Box::pin(dispatch_inner(manager, action, params))
 }
 
 async fn dispatch_inner(
@@ -67,39 +175,6 @@ async fn dispatch_inner(
         "host.media.configure" => json!({"changed": manager.configure_media(
             serde_json::from_value(p.clone()).map_err(|_| PluginError::invalid("播放能力格式无效"))?
         ).await?}),
-        "proxy.get" => crate::proxy::get(),
-        "proxy.set" => manager.set_default_proxy(p).await?,
-        "proxy.test" => Box::pin(manager.probe_proxy(p, text(p, "target")?)).await?,
-        "proxy.nodes.test" => Box::pin(manager.test_proxy_nodes(p)).await?,
-        "proxy.nodes.progress" => json!(crate::proxy::node_test_progress(text(p, "requestId")?)),
-        "proxy.subscription.get" => json!(crate::proxy::subscription(
-            p["draftId"].as_str(),
-            p["profileId"].as_str(),
-        )
-        .map_err(PluginError::invalid)?),
-        "proxy.prepare" => {
-            let input = &p["input"];
-            match text(input, "kind")? {
-                "yaml" => Box::pin(crate::proxy::prepare(
-                    text(input, "yaml")?.to_owned(), text(input, "name")?.to_owned(), None,
-                )).await.map_err(PluginError::invalid)?,
-                "subscription" => Box::pin(manager.prepare_proxy_subscription(text(input, "url")?.to_owned())).await?,
-                "refresh" => {
-                    let url = crate::proxy::subscription(
-                        input["draftId"].as_str(),
-                        input["profileId"].as_str(),
-                    )
-                    .map_err(PluginError::invalid)?;
-                    Box::pin(manager.prepare_proxy_subscription(url)).await?
-                }
-                _ => return Err(PluginError::invalid("代理配置来源无效")),
-            }
-        }
-        "proxy.plugin.set" => {
-            let mode = serde_json::from_value(p["mode"].clone())
-                .map_err(|_| PluginError::invalid("插件代理模式无效"))?;
-            json!(manager.set_proxy_mode(text(p, "id")?, mode).await?)
-        }
         "list" => json!(manager.list().await),
         "updates.state" => json!(manager.refresh_update_state().await?),
         "updates.policy.set" => json!(manager.update_policy_set(
@@ -337,16 +412,6 @@ async fn dispatch_inner(
                 .endpoint_probe(text(p, "id")?, text(p, "requestId")?.into())
                 .await?
         }
-        "source.check" => {
-            let query = p.get("query").and_then(|v| (!v.is_null()).then_some(v)).map(|value| {
-                value.as_str().ok_or_else(|| PluginError::invalid("检测片名必须是文本"))
-            }).transpose()?;
-            let timeout = p.get("timeoutSec").map(|value| {
-                value.as_u64().filter(|seconds| (1..=60).contains(seconds))
-                    .ok_or_else(|| PluginError::invalid("检测超时必须为 1 至 60 秒的整数"))
-            }).transpose()?.unwrap_or(12);
-            json!(Box::pin(manager.check_source(text(p, "id")?, text(p, "requestId")?, query, std::time::Duration::from_secs(timeout))).await?)
-        }
         "source.setCheckQuery" => {
             let query = p.get("query").and_then(|v| (!v.is_null()).then_some(v)).map(|value| {
                 value.as_str().ok_or_else(|| PluginError::invalid("检测片名必须是文本"))
@@ -545,6 +610,24 @@ async fn dispatch_inner(
                 p["version"].as_u64(),
             )?;
             Value::Null
+        }
+        "media.acceleration.status" => {
+            let status = manager.media_acceleration_status(
+                p["sessionId"].as_str(),
+                p["version"].as_u64(),
+            );
+            json!(status)
+        }
+        "media.acceleration.set" => {
+            let enabled = p["enabled"]
+                .as_bool()
+                .ok_or_else(|| PluginError::invalid("缺少 enabled"))?;
+            manager.set_stream_acceleration(enabled)?;
+            let status = manager.media_acceleration_status(
+                p["sessionId"].as_str(),
+                p["version"].as_u64(),
+            );
+            json!(status)
         }
         "media.diagnosis" => json!(manager.diagnostics.get(text(p, "requestId")?)),
         "media.diagnosis.current" => json!(manager.diagnostics.for_session(

@@ -486,7 +486,10 @@ pub(super) async fn transfer(
                 return Ok(());
             }
 
-            let target_concurrency = if handle.is_streaming() {
+            let accel = host.stream_acceleration_enabled();
+            let target_concurrency = if !accel {
+                1
+            } else if handle.is_streaming() {
                 STREAMING_RANGE_CONCURRENCY
             } else {
                 DEFAULT_RANGE_CONCURRENCY
@@ -530,7 +533,7 @@ pub(super) async fn transfer(
                 });
             }
 
-            while !complete && active_rescues < MAX_ACTIVE_RESCUES {
+            while accel && !complete && active_rescues < MAX_ACTIVE_RESCUES {
                 let Some((victim_id, _victim_cancel, resume_start, end_exclusive, flight, rescue_cancel)) =
                     handle.find_rescue_range(&round_cancel)
                 else {

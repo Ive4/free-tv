@@ -1,4 +1,4 @@
-//! Sliding-window concurrent prefetch, SingleFlight, and hedged rescue for VOD HLS.
+//! Sliding-window concurrent prefetch, SingleFlight, and hedged rescue for VOD HLS, HLS ByteRange, and DASH.
 use super::*;
 use crate::disk_cache::{Entry, Metadata};
 use axum::body::Bytes;
@@ -15,11 +15,25 @@ const MAX_SEGMENT_BYTES: usize = 12 * 1024 * 1024;
 const HEDGE_STALL_TIMEOUT: Duration = Duration::from_millis(3500);
 const HEDGE_MULTIPLIER: f64 = 2.5;
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct SegmentKey {
+    pub(super) resource_idx: usize,
+    pub(super) resolved_url: Option<String>,
+    pub(super) range: Option<(u64, u64)>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct HlsSegmentEntry {
-    pub(super) resource_idx: usize,
-    pub(super) key_idx: Option<usize>,
-    pub(super) map_idx: Option<usize>,
+    pub(super) key: SegmentKey,
+    pub(super) key_dep: Option<SegmentKey>,
+    pub(super) map_dep: Option<SegmentKey>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PrefetchTrackKind {
+    Hls,
+    HlsByterange,
+    Dash,
 }
 
 #[derive(Clone)]
@@ -27,6 +41,7 @@ struct FetchedSegment {
     status: StatusCode,
     headers: HeaderMap,
     data: Bytes,
+    total: u64,
     final_url: url::Url,
     egress: Option<network::Egress>,
     striped: bool,
@@ -39,18 +54,27 @@ enum FetchOutcome {
 }
 
 struct InFlightSeg {
+    group_id: usize,
     tx: watch::Sender<Option<Result<FetchOutcome>>>,
     cancel: CancellationToken,
     is_foreground: bool,
 }
 
+struct TrackState {
+    group_id: usize,
+    kind: PrefetchTrackKind,
+    entries: Vec<HlsSegmentEntry>,
+    index_by_key: HashMap<SegmentKey, usize>,
+    special_keys: HashSet<SegmentKey>,
+    last_pos: Option<usize>,
+}
+
 #[derive(Default)]
 struct State {
-    entries: Vec<HlsSegmentEntry>,
-    index_by_resource: HashMap<usize, usize>,
-    special_resources: HashSet<usize>,
-    last_pos: Option<usize>,
-    in_flight: HashMap<usize, InFlightSeg>,
+    tracks: HashMap<usize, TrackState>,
+    key_to_track: HashMap<SegmentKey, usize>,
+    in_flight: HashMap<SegmentKey, InFlightSeg>,
+    active_kind: Option<PrefetchTrackKind>,
     avg_segment_ms: Option<f64>,
     pause_cancel: Option<CancellationToken>,
     paused: bool,
@@ -62,44 +86,83 @@ pub(super) struct HlsPrefetcher {
     state: Mutex<State>,
 }
 
+pub(super) fn parse_exact_range(headers: &HeaderMap) -> Option<(u64, u64)> {
+    let raw = headers.get("range")?.to_str().ok()?.trim();
+    let spec = raw.strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (start, end) = spec.split_once('-')?;
+    if start.is_empty() || end.is_empty() {
+        return None;
+    }
+    let start = start.parse::<u64>().ok()?;
+    let end = end.parse::<u64>().ok()?;
+    (start <= end).then_some((start, end))
+}
+
 impl HlsPrefetcher {
-    pub(super) fn register_playlist(&self, entries: Vec<HlsSegmentEntry>) {
+    pub(super) fn register_track(
+        &self,
+        track_id: usize,
+        group_id: usize,
+        kind: PrefetchTrackKind,
+        entries: Vec<HlsSegmentEntry>,
+    ) {
         if entries.is_empty() {
             return;
         }
         let mut state = self.state.lock().unwrap();
-        if state.entries == entries {
+        if state.tracks.get(&track_id).is_some_and(|existing| {
+            existing.group_id == group_id && existing.kind == kind && existing.entries == entries
+        }) {
             return;
         }
-        state.index_by_resource.clear();
-        state.special_resources.clear();
+        state.key_to_track.retain(|_, owner| *owner != track_id);
+        let mut index_by_key = HashMap::new();
+        let mut special_keys = HashSet::new();
         for (pos, entry) in entries.iter().enumerate() {
-            state
-                .index_by_resource
-                .entry(entry.resource_idx)
-                .or_insert(pos);
-            if let Some(key) = entry.key_idx {
-                state.special_resources.insert(key);
+            index_by_key.entry(entry.key.clone()).or_insert(pos);
+            state.key_to_track.insert(entry.key.clone(), track_id);
+            if let Some(key) = &entry.key_dep {
+                special_keys.insert(key.clone());
+                state.key_to_track.entry(key.clone()).or_insert(track_id);
             }
-            if let Some(map) = entry.map_idx {
-                state.special_resources.insert(map);
+            if let Some(map) = &entry.map_dep {
+                special_keys.insert(map.clone());
+                state.key_to_track.entry(map.clone()).or_insert(track_id);
             }
         }
-        state.entries = entries;
+        state.tracks.insert(
+            track_id,
+            TrackState {
+                group_id,
+                kind,
+                entries,
+                index_by_key,
+                special_keys,
+                last_pos: None,
+            },
+        );
     }
 
-    pub(super) fn contains(&self, resource_index: usize) -> bool {
+    pub(super) fn status_snapshot(&self) -> (Option<PrefetchTrackKind>, usize) {
         let state = self.state.lock().unwrap();
-        state.index_by_resource.contains_key(&resource_index)
-            || state.special_resources.contains(&resource_index)
+        let kind = state
+            .active_kind
+            .or_else(|| state.tracks.values().next().map(|t| t.kind));
+        (kind, state.in_flight.len())
     }
 
-    fn is_special(&self, resource_index: usize) -> bool {
-        self.state
-            .lock()
-            .unwrap()
-            .special_resources
-            .contains(&resource_index)
+    fn is_special(&self, key: &SegmentKey) -> bool {
+        let state = self.state.lock().unwrap();
+        let Some(&track_id) = state.key_to_track.get(key) else {
+            return false;
+        };
+        state
+            .tracks
+            .get(&track_id)
+            .is_some_and(|t| !t.index_by_key.contains_key(key) && t.special_keys.contains(key))
     }
 
     pub(super) fn pause(&self) {
@@ -122,34 +185,49 @@ impl HlsPrefetcher {
         self.state.lock().unwrap().paused = false;
     }
 
-    fn update_position_and_preempt(&self, resource_index: usize) -> Option<usize> {
+    fn update_position_and_preempt(&self, key: &SegmentKey) -> Option<(usize, usize)> {
         let mut state = self.state.lock().unwrap();
-        let pos = state.index_by_resource.get(&resource_index).copied()?;
-        if let Some(last) = state.last_pos {
-            if pos < last || pos > last.saturating_add(HLS_LOOKAHEAD) {
-                let end = (pos.saturating_add(HLS_LOOKAHEAD)).min(state.entries.len().saturating_sub(1));
+        let track_id = *state.key_to_track.get(key)?;
+        let (group_id, kind, pos, should_preempt, keep) = {
+            let track = state.tracks.get_mut(&track_id)?;
+            let pos = track.index_by_key.get(key).copied()?;
+            let switched_or_seeked = match track.last_pos {
+                None => true,
+                Some(last) => pos < last || pos > last.saturating_add(HLS_LOOKAHEAD),
+            };
+            let keep = if switched_or_seeked {
+                let end = pos
+                    .saturating_add(HLS_LOOKAHEAD)
+                    .min(track.entries.len().saturating_sub(1));
                 let mut keep = HashSet::new();
-                for entry in &state.entries[pos..=end] {
-                    keep.insert(entry.resource_idx);
-                    if let Some(k) = entry.key_idx {
-                        keep.insert(k);
+                for entry in &track.entries[pos..=end] {
+                    keep.insert(entry.key.clone());
+                    if let Some(k) = &entry.key_dep {
+                        keep.insert(k.clone());
                     }
-                    if let Some(m) = entry.map_idx {
-                        keep.insert(m);
+                    if let Some(m) = &entry.map_dep {
+                        keep.insert(m.clone());
                     }
                 }
-                state.in_flight.retain(|idx, seg| {
-                    if seg.is_foreground || keep.contains(idx) {
-                        true
-                    } else {
-                        seg.cancel.cancel();
-                        false
-                    }
-                });
-            }
+                keep
+            } else {
+                HashSet::new()
+            };
+            track.last_pos = Some(pos);
+            (track.group_id, track.kind, pos, switched_or_seeked, keep)
+        };
+        state.active_kind = Some(kind);
+        if should_preempt {
+            state.in_flight.retain(|flight_key, seg| {
+                if seg.is_foreground || seg.group_id != group_id || keep.contains(flight_key) {
+                    true
+                } else {
+                    seg.cancel.cancel();
+                    false
+                }
+            });
         }
-        state.last_pos = Some(pos);
-        Some(pos)
+        Some((track_id, pos))
     }
 
     fn hedge_delay(&self) -> Duration {
@@ -174,11 +252,14 @@ impl HlsPrefetcher {
         manager: &Arc<PluginManager>,
         session: &Arc<Session>,
         session_id: &str,
-        resource_index: usize,
+        key: &SegmentKey,
         route_key: Option<String>,
         strict: bool,
     ) {
-        let Some(pos) = self.update_position_and_preempt(resource_index) else {
+        if !manager.stream_acceleration_enabled() {
+            return;
+        }
+        let Some((track_id, pos)) = self.update_position_and_preempt(key) else {
             return;
         };
         let Some(route_key) = route_key else {
@@ -189,24 +270,97 @@ impl HlsPrefetcher {
             Arc::downgrade(session),
             session_id.to_owned(),
             session.cancel.clone(),
+            track_id,
             pos,
             (route_key, strict),
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_lookahead_workers(
         self: &Arc<Self>,
         weak_manager: Weak<PluginManager>,
         weak_session: Weak<Session>,
         session_id: String,
         session_cancel: CancellationToken,
+        track_id: usize,
         pos: usize,
         policy: (String, bool),
     ) {
+        let Some(manager) = weak_manager.upgrade() else {
+            return;
+        };
+        if !manager.stream_acceleration_enabled() {
+            return;
+        }
+        drop(manager);
         let Some(session) = weak_session.upgrade() else {
             return;
         };
         if session_cancel.is_cancelled() {
+            return;
+        }
+        let (group_id, candidates) = {
+            let state = self.state.lock().unwrap();
+            if state.paused || state.active_lookahead >= HLS_PREFETCH_CONCURRENCY {
+                return;
+            }
+            let Some(track) = state.tracks.get(&track_id) else {
+                return;
+            };
+            let start = pos.saturating_add(1);
+            if start >= track.entries.len() {
+                return;
+            }
+            let end = pos
+                .saturating_add(HLS_LOOKAHEAD)
+                .min(track.entries.len() - 1);
+            let mut candidates = VecDeque::new();
+            let mut seen = HashSet::new();
+            // Queue required key/map dependencies before segments.
+            for entry in &track.entries[start..=end] {
+                for special in [entry.key_dep.as_ref(), entry.map_dep.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if seen.insert(special.clone()) && !state.in_flight.contains_key(special) {
+                        candidates.push_back(special.clone());
+                    }
+                }
+            }
+            for entry in &track.entries[start..=end] {
+                if seen.insert(entry.key.clone()) && !state.in_flight.contains_key(&entry.key) {
+                    candidates.push_back(entry.key.clone());
+                }
+            }
+            (track.group_id, candidates)
+        };
+        if candidates.is_empty() {
+            return;
+        }
+        let filtered: Vec<SegmentKey> = {
+            let resources = session.resources.lock().unwrap();
+            candidates
+                .into_iter()
+                .filter(|key| {
+                    let request_url = key
+                        .resolved_url
+                        .as_deref()
+                        .or_else(|| resources.get(key.resource_idx).map(|r| r.url.as_str()));
+                    request_url.is_some_and(|url| {
+                        !preload::has_cached_resource(
+                            &session,
+                            key.resource_idx,
+                            url,
+                            key.range,
+                            &policy,
+                        )
+                    })
+                })
+                .collect()
+        };
+        drop(session);
+        if filtered.is_empty() {
             return;
         }
         let mut spawned = Vec::new();
@@ -215,55 +369,33 @@ impl HlsPrefetcher {
             if state.paused || state.active_lookahead >= HLS_PREFETCH_CONCURRENCY {
                 return;
             }
-            let start = pos.saturating_add(1);
-            if start >= state.entries.len() {
-                return;
-            }
-            let end = pos.saturating_add(HLS_LOOKAHEAD).min(state.entries.len() - 1);
-            let mut candidates = VecDeque::new();
-            let mut seen = HashSet::new();
-            // Queue required key/map dependencies before segments.
-            for entry in &state.entries[start..=end] {
-                for special in [entry.key_idx, entry.map_idx].into_iter().flatten() {
-                    if seen.insert(special) {
-                        candidates.push_back(special);
-                    }
-                }
-            }
-            for entry in &state.entries[start..=end] {
-                if seen.insert(entry.resource_idx) {
-                    candidates.push_back(entry.resource_idx);
-                }
-            }
             let pause_cancel = state
                 .pause_cancel
                 .get_or_insert_with(|| session_cancel.child_token())
                 .clone();
-            while state.active_lookahead < HLS_PREFETCH_CONCURRENCY {
-                let Some(target_idx) = candidates.pop_front() else {
+            for target_key in filtered {
+                if state.active_lookahead >= HLS_PREFETCH_CONCURRENCY {
                     break;
-                };
-                if state.in_flight.contains_key(&target_idx)
-                    || preload::has_cached_resource(&session, target_idx, &policy)
-                {
+                }
+                if state.in_flight.contains_key(&target_key) {
                     continue;
                 }
                 let (tx, _rx) = watch::channel(None);
                 let cancel = pause_cancel.child_token();
                 state.in_flight.insert(
-                    target_idx,
+                    target_key.clone(),
                     InFlightSeg {
+                        group_id,
                         tx: tx.clone(),
                         cancel: cancel.clone(),
                         is_foreground: false,
                     },
                 );
                 state.active_lookahead += 1;
-                spawned.push((target_idx, tx, cancel));
+                spawned.push((target_key, tx, cancel));
             }
         }
-        drop(session);
-        for (target_idx, tx, cancel) in spawned {
+        for (target_key, tx, cancel) in spawned {
             let prefetcher = self.clone();
             let weak_manager = weak_manager.clone();
             let weak_session = weak_session.clone();
@@ -282,7 +414,7 @@ impl HlsPrefetcher {
                         &weak_manager,
                         &weak_session,
                         &session_id,
-                        target_idx,
+                        &target_key,
                         &cancel,
                         &session_cancel,
                         Some(policy.0.as_str()),
@@ -291,27 +423,27 @@ impl HlsPrefetcher {
                     let mut state = prefetcher.state.lock().unwrap();
                     if state
                         .in_flight
-                        .get(&target_idx)
+                        .get(&target_key)
                         .is_some_and(|seg| seg.tx.same_channel(&tx))
                     {
-                        state.in_flight.remove(&target_idx);
+                        state.in_flight.remove(&target_key);
                     }
                     let _ = tx.send(Some(result));
                 } else {
                     let mut state = prefetcher.state.lock().unwrap();
                     if state
                         .in_flight
-                        .get(&target_idx)
+                        .get(&target_key)
                         .is_some_and(|seg| seg.tx.same_channel(&tx))
                     {
-                        state.in_flight.remove(&target_idx);
+                        state.in_flight.remove(&target_key);
                     }
                 }
                 let next_pos = {
                     let mut state = prefetcher.state.lock().unwrap();
                     state.active_lookahead = state.active_lookahead.saturating_sub(1);
                     (!state.paused && !session_cancel.is_cancelled())
-                        .then_some(state.last_pos)
+                        .then(|| state.tracks.get(&track_id).and_then(|t| t.last_pos))
                         .flatten()
                 };
                 if let Some(pos) = next_pos {
@@ -320,6 +452,7 @@ impl HlsPrefetcher {
                         weak_session,
                         session_id,
                         session_cancel,
+                        track_id,
                         pos,
                         policy,
                     );
@@ -328,26 +461,39 @@ impl HlsPrefetcher {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn fetch_or_join(
         self: &Arc<Self>,
         manager: &Arc<PluginManager>,
         session: &Arc<Session>,
         session_id: &str,
-        resource_index: usize,
+        key: &SegmentKey,
         resource: &Resource,
         route_key: Option<String>,
         strict: bool,
     ) -> Result<Option<Response<Body>>> {
         let mut rx_to_wait = None;
         let mut already_cached = false;
+        let request_url = key.resolved_url.as_deref().unwrap_or(&resource.url);
         let own_flight = {
             let mut state = self.state.lock().unwrap();
-            if let Some(existing) = state.in_flight.get_mut(&resource_index) {
+            let group_id = state
+                .key_to_track
+                .get(key)
+                .and_then(|tid| state.tracks.get(tid))
+                .map_or(0, |t| t.group_id);
+            if let Some(existing) = state.in_flight.get_mut(key) {
                 existing.is_foreground = true;
                 rx_to_wait = Some(existing.tx.subscribe());
                 None
             } else if route_key.as_ref().is_some_and(|rk| {
-                preload::has_cached_resource(session, resource_index, &(rk.clone(), strict))
+                preload::has_cached_resource(
+                    session,
+                    key.resource_idx,
+                    request_url,
+                    key.range,
+                    &(rk.clone(), strict),
+                )
             }) {
                 // Close TOCTOU window where background worker stored into session.cache
                 // and dropped its in_flight entry between preload::cached and fetch_or_join.
@@ -357,14 +503,15 @@ impl HlsPrefetcher {
                 let (tx, _rx) = watch::channel(None);
                 let cancel = session.cancel.child_token();
                 state.in_flight.insert(
-                    resource_index,
+                    key.clone(),
                     InFlightSeg {
+                        group_id,
                         tx: tx.clone(),
                         cancel: cancel.clone(),
                         is_foreground: true,
                     },
                 );
-                Some((tx, cancel))
+                Some((group_id, tx, cancel))
             }
         };
 
@@ -373,7 +520,7 @@ impl HlsPrefetcher {
             manager,
             session,
             session_id,
-            resource_index,
+            key,
             route_key.clone(),
             strict,
         );
@@ -381,15 +528,19 @@ impl HlsPrefetcher {
         if already_cached {
             let route = session.providers[&resource.provider].0.proxy_route();
             route.prefer_proxy(resource.proxy_hint);
+            let mut incoming = HeaderMap::new();
+            if let Some((start, end)) = key.range {
+                incoming.insert("range", format!("bytes={start}-{end}").parse().unwrap());
+            }
             return preload::cached(
                 manager,
                 session,
                 session_id,
-                resource_index,
+                key.resource_idx,
                 resource,
                 &route,
                 &Method::GET,
-                &HeaderMap::new(),
+                &incoming,
             )
             .await;
         }
@@ -417,11 +568,17 @@ impl HlsPrefetcher {
                     // Background lookahead was cancelled (e.g. pause); fetch directly in foreground.
                     let (tx, cancel) = {
                         let mut state = self.state.lock().unwrap();
+                        let group_id = state
+                            .key_to_track
+                            .get(key)
+                            .and_then(|tid| state.tracks.get(tid))
+                            .map_or(0, |t| t.group_id);
                         let (tx, _rx) = watch::channel(None);
                         let cancel = session.cancel.child_token();
                         state.in_flight.insert(
-                            resource_index,
+                            key.clone(),
                             InFlightSeg {
+                                group_id,
                                 tx: tx.clone(),
                                 cancel: cancel.clone(),
                                 is_foreground: true,
@@ -434,7 +591,7 @@ impl HlsPrefetcher {
                         &Arc::downgrade(manager),
                         &Arc::downgrade(session),
                         session_id,
-                        resource_index,
+                        key,
                         &cancel,
                         &session.cancel,
                         route_key.as_deref(),
@@ -444,10 +601,10 @@ impl HlsPrefetcher {
                         let mut state = self.state.lock().unwrap();
                         if state
                             .in_flight
-                            .get(&resource_index)
+                            .get(key)
                             .is_some_and(|seg| seg.tx.same_channel(&tx))
                         {
-                            state.in_flight.remove(&resource_index);
+                            state.in_flight.remove(key);
                         }
                     }
                     let _ = tx.send(Some(res.clone()));
@@ -455,13 +612,13 @@ impl HlsPrefetcher {
                 }
             }
         } else {
-            let (tx, cancel) = own_flight.unwrap();
+            let (_group_id, tx, cancel) = own_flight.unwrap();
             let res = fetch_single(
                 self,
                 &Arc::downgrade(manager),
                 &Arc::downgrade(session),
                 session_id,
-                resource_index,
+                key,
                 &cancel,
                 &session.cancel,
                 route_key.as_deref(),
@@ -471,16 +628,15 @@ impl HlsPrefetcher {
                 let mut state = self.state.lock().unwrap();
                 if state
                     .in_flight
-                    .get(&resource_index)
+                    .get(key)
                     .is_some_and(|seg| seg.tx.same_channel(&tx))
                 {
-                    state.in_flight.remove(&resource_index);
+                    state.in_flight.remove(key);
                 }
             }
             let _ = tx.send(Some(res.clone()));
             res?
         };
-        let _ = resource;
         match outcome {
             FetchOutcome::Oversize => Ok(None),
             FetchOutcome::Fetched(seg) => Ok(Some(segment_response(seg))),
@@ -488,25 +644,47 @@ impl HlsPrefetcher {
     }
 }
 
-pub(super) fn can_manage(
+pub(super) fn match_managed(
+    manager: &PluginManager,
     session: &Session,
     resource: &Resource,
     method: &Method,
     incoming: &HeaderMap,
     resource_index: usize,
-) -> bool {
-    session.is_vod()
-        && *method == Method::GET
-        && matches!(resource.kind.as_str(), "segment" | "key" | "map")
-        && !incoming.contains_key("range")
-        && incoming
+    resolved_url: Option<&str>,
+) -> Option<SegmentKey> {
+    if !manager.stream_acceleration_enabled()
+        || !session.is_vod()
+        || *method != Method::GET
+        || !matches!(resource.kind.as_str(), "segment" | "key" | "map")
+        || incoming
             .get("cache-control")
-            .is_none_or(|v| v != "no-cache")
-        && resource
+            .is_some_and(|v| v == "no-cache")
+        || incoming.contains_key("if-range")
+        || !resource
             .transforms
             .get(&resource.kind)
             .is_none_or(Value::is_null)
-        && session.hls_prefetch.contains(resource_index)
+    {
+        return None;
+    }
+    let range = if incoming.contains_key("range") {
+        Some(parse_exact_range(incoming)?)
+    } else {
+        None
+    };
+    let key = SegmentKey {
+        resource_idx: resource_index,
+        resolved_url: resolved_url.map(str::to_owned),
+        range,
+    };
+    session.hls_prefetch.match_key(&key).then_some(key)
+}
+
+impl HlsPrefetcher {
+    pub(super) fn match_key(&self, key: &SegmentKey) -> bool {
+        self.state.lock().unwrap().key_to_track.contains_key(key)
+    }
 }
 
 pub(super) async fn try_disk_cache_hit(
@@ -591,9 +769,11 @@ fn segment_response(seg: FetchedSegment) -> Response<Body> {
     out.body(Body::from(seg.data)).unwrap()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fetch_attempt(
     weak_session: &Weak<Session>,
     resource: &Resource,
+    range: Option<(u64, u64)>,
     network: &Network,
     cancel: &CancellationToken,
     progress: Arc<AtomicU64>,
@@ -608,8 +788,11 @@ async fn fetch_attempt(
         headers.remove("authorization");
         headers.remove("cookie");
     }
+    if let Some((start, end)) = range {
+        headers.insert("range", format!("bytes={start}-{end}").parse().unwrap());
+    }
     let mut retried_single = false;
-    let (mut upstream, status, egress, final_url, resp_headers, is_striped) = loop {
+    let (mut upstream, status, egress, final_url, resp_headers, is_striped, total) = loop {
         let stripe_slot = if is_plain_segment && !retried_single {
             weak_session
                 .upgrade()
@@ -640,22 +823,64 @@ async fn fetch_attempt(
         let is_striped = upstream.extensions().get::<network::StripedEgress>().is_some();
         let final_url = upstream.url().clone();
         let resp_headers = upstream.headers().clone();
+        let parsed_cr = resp_headers
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(preload::content_range);
+        let range_mismatch = range.is_some_and(|(req_s, req_e)| {
+            status == StatusCode::PARTIAL_CONTENT
+                && parsed_cr.is_none_or(|(s, e, _)| s != req_s || e != req_e)
+        });
         {
             let Some(session) = weak_session.upgrade() else {
                 return Err(PluginError::cancelled());
             };
             if !(is_striped && session.multi_node_allowed()) {
-                check_session_egress(&session, resource, &route, &final_url, status, egress.as_ref())?;
+                check_session_egress(
+                    &session,
+                    resource,
+                    &route,
+                    &final_url,
+                    status,
+                    egress.as_ref(),
+                )?;
             }
-            if is_striped && !retried_single && matches!(status.as_u16(), 401 | 403 | 410) {
+            if is_striped
+                && !retried_single
+                && (matches!(status.as_u16(), 401 | 403 | 410 | 412 | 416) || range_mismatch)
+            {
                 session.disable_multi_node();
                 retried_single = true;
                 continue;
             }
+            if is_striped && status.is_success() && !range_mismatch {
+                session.record_striped_egress(egress.as_ref());
+            }
         }
-        break (upstream, status, egress, final_url, resp_headers, is_striped);
+        let total = parsed_cr.map_or(0, |(_, _, t)| t);
+        if range.is_some() && status == StatusCode::OK {
+            return Ok(FetchOutcome::Oversize);
+        }
+        if range_mismatch {
+            return Ok(FetchOutcome::Oversize);
+        }
+        break (
+            upstream,
+            status,
+            egress,
+            final_url,
+            resp_headers,
+            is_striped,
+            total,
+        );
     };
-    if let Some(cl) = resp_headers
+    if let Some((start, end)) = range {
+        let expected = end.saturating_sub(start).saturating_add(1);
+        if expected > MAX_SEGMENT_BYTES as u64 {
+            return Ok(FetchOutcome::Oversize);
+        }
+        expected_len.store(expected, Ordering::Release);
+    } else if let Some(cl) = resp_headers
         .get("content-length")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok())
@@ -670,6 +895,7 @@ async fn fetch_attempt(
             status,
             headers: resp_headers,
             data: Bytes::new(),
+            total,
             final_url,
             egress,
             striped: is_striped,
@@ -687,10 +913,18 @@ async fn fetch_attempt(
         progress.store(data.len() as u64, Ordering::Release);
         *last_byte_at.lock().unwrap() = Instant::now();
     }
+    if let Some((start, end)) = range {
+        let expected = end.saturating_sub(start).saturating_add(1);
+        if data.len() as u64 != expected {
+            return Ok(FetchOutcome::Oversize);
+        }
+    }
+    let total = if total > 0 { total } else { data.len() as u64 };
     Ok(FetchOutcome::Fetched(FetchedSegment {
         status,
         headers: resp_headers,
         data: Bytes::from(data),
+        total,
         final_url,
         egress,
         striped: is_striped,
@@ -703,16 +937,22 @@ async fn fetch_single(
     weak_manager: &Weak<PluginManager>,
     weak_session: &Weak<Session>,
     session_id: &str,
-    resource_index: usize,
+    key: &SegmentKey,
     cancel: &CancellationToken,
     session_cancel: &CancellationToken,
     canonical_route_key: Option<&str>,
 ) -> Result<FetchOutcome> {
-    let (resource, network, revision) = {
+    let (mut resource, network, revision) = {
         let Some(session) = weak_session.upgrade() else {
             return Err(PluginError::cancelled());
         };
-        let Some(resource) = session.resources.lock().unwrap().get(resource_index).cloned() else {
+        let Some(resource) = session
+            .resources
+            .lock()
+            .unwrap()
+            .get(key.resource_idx)
+            .cloned()
+        else {
             return Err(PluginError::cancelled());
         };
         let Some((network, revision)) = session.providers.get(&resource.provider).cloned() else {
@@ -720,6 +960,9 @@ async fn fetch_single(
         };
         (resource, network, revision)
     };
+    if let Some(resolved_url) = &key.resolved_url {
+        resource.url = resolved_url.clone();
+    }
     let host_key = url::Url::parse(&resource.url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned));
@@ -732,10 +975,11 @@ async fn fetch_single(
     let expected_len = Arc::new(AtomicU64::new(0));
     let last_byte_at = Arc::new(Mutex::new(Instant::now()));
 
-    let is_plain_segment = resource.kind == "segment" && !prefetcher.is_special(resource_index);
+    let is_plain_segment = resource.kind == "segment" && !prefetcher.is_special(key);
     let mut primary = Box::pin(fetch_attempt(
         weak_session,
         &resource,
+        key.range,
         &network,
         &primary_cancel,
         progress.clone(),
@@ -743,7 +987,9 @@ async fn fetch_single(
         expected_len.clone(),
         is_plain_segment,
     ));
-    let mut backup: Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<FetchOutcome>> + Send>>> = None;
+    let mut backup: Option<
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<FetchOutcome>> + Send>>,
+    > = None;
     let mut primary_done = false;
     let mut primary_err: Option<PluginError> = None;
     let mut hedge_attempted = false;
@@ -843,6 +1089,7 @@ async fn fetch_single(
                         backup = Some(Box::pin(fetch_attempt(
                             weak_session,
                             &resource,
+                            key.range,
                             &network,
                             &backup_cancel,
                             bp,
@@ -861,7 +1108,8 @@ async fn fetch_single(
     if let FetchOutcome::Fetched(ref seg) = outcome {
         if seg.status.is_success() && !seg.data.is_empty() && !session_cancel.is_cancelled() {
             prefetcher.record_latency(started.elapsed());
-            if let (Some(manager), Some(session)) = (weak_manager.upgrade(), weak_session.upgrade()) {
+            if let (Some(manager), Some(session)) = (weak_manager.upgrade(), weak_session.upgrade())
+            {
                 let cache_route_key = if seg.striped {
                     session
                         .multi_node_allowed()
@@ -875,26 +1123,30 @@ async fn fetch_single(
                         &manager,
                         &session,
                         session_id,
-                        resource_index,
+                        key.resource_idx,
                         &resource,
                         route_key,
+                        key.range,
+                        seg.total,
                         &seg.headers,
                         seg.data.clone(),
                         seg.final_url.as_str().to_owned(),
                     );
                 }
-                if let Some(kind) = resource.disk_cache {
-                    if seg.status == StatusCode::OK && !seg.striped {
-                        persist_segment_to_disk(
-                            &manager,
-                            &session,
-                            &resource,
-                            &network,
-                            &revision,
-                            kind,
-                            seg,
-                        )
-                        .await;
+                if key.range.is_none() && key.resolved_url.is_none() {
+                    if let Some(kind) = resource.disk_cache {
+                        if seg.status == StatusCode::OK && !seg.striped {
+                            persist_segment_to_disk(
+                                &manager,
+                                &session,
+                                &resource,
+                                &network,
+                                &revision,
+                                kind,
+                                seg,
+                            )
+                            .await;
+                        }
                     }
                 }
             }
@@ -938,7 +1190,8 @@ async fn persist_segment_to_disk(
             let name = d.split('=').next().unwrap_or("").trim();
             !name.eq_ignore_ascii_case("no-store") && !name.eq_ignore_ascii_case("private")
         });
-    if !cache_control_ok || seg.headers.contains_key("set-cookie") || seg.data.len() > MAX_RESOURCE {
+    if !cache_control_ok || seg.headers.contains_key("set-cookie") || seg.data.len() > MAX_RESOURCE
+    {
         return;
     }
     let meta = if target.query().is_some() {

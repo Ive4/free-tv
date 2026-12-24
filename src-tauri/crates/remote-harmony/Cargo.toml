@@ -2,6 +2,7 @@
 name = "hghub-remote-harmony"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.100"
 publish = false
 
 [lib]
@@ -17,6 +18,18 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [patch.crates-io]
 rquickjs-sys = { path = "../../vendor/rquickjs-sys" }
+boring = { path = "../../../../FlClash/concord/vendor/boring" }
+cpufeatures = { path = "../../../../FlClash/concord/vendor/cpufeatures" }
+gotatun = { path = "../../../../FlClash/concord/vendor/gotatun" }
+h2 = { path = "../../../../FlClash/concord/vendor/h2" }
+h3 = { path = "../../../../FlClash/concord/vendor/h3" }
+h3-quinn = { path = "../../../../FlClash/concord/vendor/h3-quinn" }
+mio = { path = "../../../../FlClash/concord/vendor/mio" }
+quinn = { path = "../../../../FlClash/concord/vendor/quinn" }
+quinn-proto = { path = "../../../../FlClash/concord/vendor/quinn-proto" }
+rustls = { path = "../../../../FlClash/concord/vendor/rustls" }
+shadowsocks = { path = "../../../../FlClash/concord/vendor/shadowsocks" }
+tokio = { path = "../../../../FlClash/concord/vendor/tokio" }
 # webrtc-util 0.10 only uses interface enumeration. nix 0.26 cannot compile for OHOS.
 nix-legacy = { package = "nix", path = "../../vendor/nix-ohos" }
 

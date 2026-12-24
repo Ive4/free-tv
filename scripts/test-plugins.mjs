@@ -23,6 +23,7 @@ import { testResolverPreferences } from "./test-plugin-resolver-preferences.mjs"
 import { testWatchExperience } from "./test-watch-experience.mjs";
 import { testFrontend } from "./test-frontend.mjs";
 import { testPreferences } from "./test-preferences.mjs";
+import { testBuiltinProxy } from "./test-builtin-proxy.mjs";
 import { testSourceManagement } from "./test-source-management.mjs";
 import { testPluginCollection } from "./test-plugin-collection.mjs";
 import { testPluginSync } from "./test-plugin-sync.mjs";
@@ -326,6 +327,9 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}ç¬¬ä
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--preferences")) {
     await testPreferences({ page, browser, dispatch, base, ui, output, report });
+  } else if (process.argv.includes("--builtin-proxy")) {
+    await testBuiltinProxy({ page, dispatch, base, upstream, report });
+    assert.deepEqual(errors, []);
   } else if (process.argv.includes("--experience")) {
     await testWatchExperience({ page, browser, dispatch, base, ui, root, output, report });
   } else if (process.argv.includes("--frontend")) {

@@ -34,6 +34,18 @@ pub use error::{PluginError, Result};
 pub use manager::{DetectedSiteChange, PluginInfo, PluginManager, SiteOverride};
 pub use repair::{ImageDiagnosticsSummary, ImageRepairRule};
 
+/// Installs `ring` as the default `rustls` crypto provider when both `ring` (reqwest)
+/// and `aws_lc_rs` (concord-tls) are compiled in, preventing `ClientConfig::builder()` panics.
+pub fn ensure_rustls_provider() {
+    #[cfg(feature = "builtin-proxy")]
+    {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        });
+    }
+}
+
 /// Raises `RLIMIT_NOFILE` on Unix (e.g. macOS LaunchServices' default 256 cap).
 #[cfg(unix)]
 pub fn raise_nofile_limit() {

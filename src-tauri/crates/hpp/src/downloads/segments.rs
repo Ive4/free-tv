@@ -336,8 +336,13 @@ pub(super) async fn transfer(
 
     // Download pending slots with bounded concurrency, prioritizing slots after the playback cursor.
     let worker_cancel = cancel.child_token();
-    let mut workers = Vec::with_capacity(SEGMENT_CONCURRENCY);
-    for _ in 0..SEGMENT_CONCURRENCY {
+    let concurrency = if host.stream_acceleration_enabled() {
+        SEGMENT_CONCURRENCY
+    } else {
+        1
+    };
+    let mut workers = Vec::with_capacity(concurrency);
+    for _ in 0..concurrency {
         let handle = handle.clone();
         let host = host.clone();
         let cancel = worker_cancel.clone();

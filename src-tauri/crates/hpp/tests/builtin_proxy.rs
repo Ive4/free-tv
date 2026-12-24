@@ -111,7 +111,7 @@ async fn node(
 }
 
 #[tokio::test]
-async fn requests_go_through_meow_and_only_the_selected_plugin_uses_it() {
+async fn requests_go_through_concord_and_only_the_selected_plugin_uses_it() {
     let _serial = PROXY_TEST_SERIAL.lock().await;
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin_addr = origin.local_addr().unwrap();
@@ -503,7 +503,8 @@ export default hg => ({{
     assert_eq!(res1["items"][0]["title"], "auto-ok");
     assert_eq!(evidence.try_recv(), Ok("fast"));
 
-    // Subsequent request on the same Engine goes straight to Auto-2-Fast via tripped circuit breaker.
+    // Subsequent request on the same Engine predicts Auto-2-Fast via the tripped circuit breaker
+    // and reuses the pooled pinned tunnel opened by res1 without opening a new CONNECT.
     let res2 = manager
         .call(
             "fixture.auto",
@@ -514,7 +515,10 @@ export default hg => ({{
         .await
         .unwrap();
     assert_eq!(res2["items"][0]["title"], "auto-ok");
-    assert_eq!(evidence.try_recv(), Ok("fast"));
+    assert!(
+        evidence.try_recv().is_err(),
+        "subsequent request must reuse pooled Auto-2-Fast tunnel without a new CONNECT"
+    );
 
     // Pinning Auto-1-Stalled must strictly enforce that node without failing over.
     let pinned = dispatch(

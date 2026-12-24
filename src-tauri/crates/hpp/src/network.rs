@@ -719,6 +719,7 @@ impl Network {
             _ = cancel.cancelled() => return Err(PluginError::cancelled()),
             value = proxy::resolve(route, target, strict, connect_timeout) => value.map_err(|e| PluginError::new("NETWORK", e))?,
         };
+        crate::ensure_rustls_provider();
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .referer(false)

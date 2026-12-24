@@ -108,6 +108,13 @@ impl AttachedDownload {
             Self::Segments(handle) => &handle.job_id,
         }
     }
+
+    pub(crate) fn active_workers(&self) -> usize {
+        match self {
+            Self::Progressive(handle) => handle.active_workers(),
+            Self::Segments(handle) => handle.active_workers(),
+        }
+    }
 }
 
 struct ViewerGuard(Arc<AtomicUsize>);
@@ -260,6 +267,10 @@ impl ProgressiveHandle {
 
     pub(crate) fn is_streaming(&self) -> bool {
         self.active_viewers.load(Ordering::Acquire) > 0
+    }
+
+    pub(crate) fn active_workers(&self) -> usize {
+        self.state.lock().unwrap().in_flight.len()
     }
 
     pub(super) fn speed_bytes_per_sec(&self) -> u64 {
@@ -1352,6 +1363,10 @@ impl SegmentArchiveHandle {
 
     pub(crate) fn is_streaming(&self) -> bool {
         self.active_viewers.load(Ordering::Acquire) > 0
+    }
+
+    pub(crate) fn active_workers(&self) -> usize {
+        self.state.lock().unwrap().in_flight.len()
     }
 
     pub(super) fn speed_bytes_per_sec(&self) -> u64 {

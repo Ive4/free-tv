@@ -15,6 +15,8 @@
     "test:plugins": "cargo build --manifest-path src-tauri/crates/hpp/Cargo.toml --example dev_host && node scripts/test-plugins.mjs",
     "test:experience": "cargo build --manifest-path src-tauri/crates/hpp/Cargo.toml --example dev_host && node scripts/test-plugins.mjs --experience",
     "test:frontend": "cargo build --manifest-path src-tauri/crates/hpp/Cargo.toml --example dev_host && node scripts/test-plugins.mjs --frontend",
+    "test:proxy": "node scripts/test-proxy.mjs",
+    "test:proxy:e2e": "node scripts/test-proxy.mjs --browser-only",
     "tauri": "tauri",
     "app:dev": "tauri dev",
     "app:build": "tauri build",

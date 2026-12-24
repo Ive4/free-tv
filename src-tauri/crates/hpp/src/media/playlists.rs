@@ -148,6 +148,7 @@ pub(super) async fn proxy(
             manager,
             session,
             id,
+            resource_index,
             resource,
             parsed_text,
             &target,
@@ -285,7 +286,16 @@ pub(super) async fn proxy(
                 !name.eq_ignore_ascii_case("private") && !name.eq_ignore_ascii_case("no-store")
             });
     let static_playlist = stable || !text.contains("#EXTINF:");
-    let data = rewrite(manager, session, id, resource, text, &final_url, public)?;
+    let data = rewrite(
+        manager,
+        session,
+        id,
+        resource_index,
+        resource,
+        text,
+        &final_url,
+        public,
+    )?;
     if session.cancel.is_cancelled() {
         return Err(PluginError::cancelled());
     }
@@ -347,6 +357,7 @@ pub(super) fn rewrite(
     manager: &PluginManager,
     session: &Session,
     id: &str,
+    playlist_index: usize,
     resource: &Resource,
     text: &str,
     final_url: &Url,
@@ -388,16 +399,44 @@ pub(super) fn rewrite(
         })?;
         Ok(format!("{base}/hpp/{id}/{index}?v={}", session.version))
     })?;
-    if is_ended(text) && !byterange && session.is_vod() {
-        let entries = collect_hls_entries(&rewritten);
+    if !is_ended(text) {
+        if text.contains("#EXTINF:") {
+            session.set_accel_note(Some("直播或动态清单未启用预取".into()));
+        }
+    } else if transforms {
+        session.set_accel_note(Some("当前资源启用字节变换，未启用预取".into()));
+    } else if session.is_vod() {
+        let (entries, has_byterange) = collect_hls_entries(&rewritten);
         if !entries.is_empty() {
-            session.hls_prefetch.register_playlist(entries);
+            let kind = if has_byterange {
+                super::hls_prefetch::PrefetchTrackKind::HlsByterange
+            } else {
+                super::hls_prefetch::PrefetchTrackKind::Hls
+            };
+            session
+                .hls_prefetch
+                .register_track(playlist_index, playlist_index, kind, entries);
         }
     }
     Ok(rewritten.into_bytes())
 }
 
-fn collect_hls_entries(rewritten: &str) -> Vec<super::hls_prefetch::HlsSegmentEntry> {
+fn parse_hls_byterange(raw: &str, default_offset: Option<u64>) -> Option<(u64, u64)> {
+    let raw = raw.trim().trim_matches('"');
+    let (len_str, offset_str) = match raw.split_once('@') {
+        Some((l, o)) => (l, Some(o)),
+        None => (raw, None),
+    };
+    let len = len_str.parse::<u64>().ok().filter(|&n| n > 0)?;
+    let offset = match offset_str {
+        Some(o) => o.parse::<u64>().ok()?,
+        None => default_offset?,
+    };
+    let end = offset.checked_add(len - 1)?;
+    Some((offset, end))
+}
+
+fn collect_hls_entries(rewritten: &str) -> (Vec<super::hls_prefetch::HlsSegmentEntry>, bool) {
     let parse_idx = |raw: &str| {
         raw.trim()
             .split('?')
@@ -408,34 +447,87 @@ fn collect_hls_entries(rewritten: &str) -> Vec<super::hls_prefetch::HlsSegmentEn
             .ok()
     };
     let uri = regex::Regex::new(r#"URI="([^"]*)""#).unwrap();
+    let byterange_re = regex::Regex::new(r#"BYTERANGE="([^"]*)""#).unwrap();
     let attr = |line: &str| uri.captures(line).and_then(|c| parse_idx(&c[1]));
     let mut entries = Vec::new();
-    let (mut key_idx, mut map_idx) = (None, None);
+    let mut has_byterange = false;
+    let (mut key_dep, mut map_dep) = (None, None);
+    let mut pending_byterange: Option<&str> = None;
+    let mut last_byterange_res: Option<(usize, u64)> = None;
     let mut next_playlist = false;
     for line in rewritten.lines().map(str::trim) {
         if line.starts_with("#EXT-X-KEY:") {
-            key_idx = if line.contains("METHOD=NONE") {
+            key_dep = if line.contains("METHOD=NONE") {
                 None
             } else {
-                attr(line)
+                attr(line).map(|resource_idx| super::hls_prefetch::SegmentKey {
+                    resource_idx,
+                    resolved_url: None,
+                    range: None,
+                })
             };
         } else if line.starts_with("#EXT-X-MAP:") {
-            map_idx = attr(line);
+            map_dep = if let Some(resource_idx) = attr(line) {
+                let raw_br = byterange_re.captures(line).map(|c| c.get(1).unwrap().as_str());
+                let range = if let Some(raw) = raw_br {
+                    has_byterange = true;
+                    match parse_hls_byterange(raw, Some(0)) {
+                        Some(parsed) => Some(parsed),
+                        None => {
+                            map_dep = None;
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                Some(super::hls_prefetch::SegmentKey {
+                    resource_idx,
+                    resolved_url: None,
+                    range,
+                })
+            } else {
+                None
+            };
+        } else if let Some(raw) = line.strip_prefix("#EXT-X-BYTERANGE:") {
+            pending_byterange = Some(raw.trim());
         } else if line.starts_with("#EXT-X-STREAM-INF:") {
             next_playlist = true;
         } else if !line.starts_with('#') && !line.is_empty() {
             if next_playlist {
                 next_playlist = false;
+                pending_byterange = None;
                 continue;
             }
             if let Some(resource_idx) = parse_idx(line) {
+                let range = if let Some(raw) = pending_byterange.take() {
+                    has_byterange = true;
+                    let default_offset = last_byterange_res
+                        .filter(|&(prev_idx, _)| prev_idx == resource_idx)
+                        .map(|(_, prev_end)| prev_end);
+                    let Some(parsed) = parse_hls_byterange(raw, default_offset) else {
+                        last_byterange_res = None;
+                        continue;
+                    };
+                    last_byterange_res = Some((resource_idx, parsed.1.saturating_add(1)));
+                    Some(parsed)
+                } else {
+                    last_byterange_res = None;
+                    None
+                };
                 entries.push(super::hls_prefetch::HlsSegmentEntry {
-                    resource_idx,
-                    key_idx,
-                    map_idx,
+                    key: super::hls_prefetch::SegmentKey {
+                        resource_idx,
+                        resolved_url: None,
+                        range,
+                    },
+                    key_dep: key_dep.clone(),
+                    map_dep: map_dep.clone(),
                 });
+            } else {
+                pending_byterange = None;
             }
         }
     }
-    entries
+    (entries, has_byterange)
 }

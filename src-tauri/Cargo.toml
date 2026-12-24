@@ -6,7 +6,7 @@ description = "FreeTV · 插件视频播放器"
 authors = ["FreeTV"]
 license = "PolyForm-Noncommercial-1.0.0"
 edition = "2021"
-rust-version = "1.91"
+rust-version = "1.100"
 links = "free-tv"
 
 [lib]
@@ -70,6 +70,18 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gd
 
 [patch.crates-io]
 rquickjs-sys = { path = "vendor/rquickjs-sys" }
+boring = { path = "../../FlClash/concord/vendor/boring" }
+cpufeatures = { path = "../../FlClash/concord/vendor/cpufeatures" }
+gotatun = { path = "../../FlClash/concord/vendor/gotatun" }
+h2 = { path = "../../FlClash/concord/vendor/h2" }
+h3 = { path = "../../FlClash/concord/vendor/h3" }
+h3-quinn = { path = "../../FlClash/concord/vendor/h3-quinn" }
+mio = { path = "../../FlClash/concord/vendor/mio" }
+quinn = { path = "../../FlClash/concord/vendor/quinn" }
+quinn-proto = { path = "../../FlClash/concord/vendor/quinn-proto" }
+rustls = { path = "../../FlClash/concord/vendor/rustls" }
+shadowsocks = { path = "../../FlClash/concord/vendor/shadowsocks" }
+tokio = { path = "../../FlClash/concord/vendor/tokio" }
 
 # macOS 红绿灯垂直居中需要读取 AppKit 按钮尺寸（见 src/macos_titlebar.rs）。
 # 三者均已是 tao/wry 的间接依赖，版本与 Cargo.lock 一致；只开启用到的 feature。

@@ -198,6 +198,7 @@ pub struct PluginManager {
     pub(crate) disk_cache: Arc<crate::disk_cache::DiskCache>,
     pub(crate) downloads: crate::downloads::Downloads,
     pub library: crate::library::Library,
+    stream_acceleration: Arc<std::sync::atomic::AtomicBool>,
 }
 impl PluginManager {
     pub async fn playback_diagnosis(&self, request_id: &str) -> Option<crate::PlaybackDiagnosis> {
@@ -212,6 +213,7 @@ impl PluginManager {
         Self::with_mode(root, None)
     }
     pub fn with_mode(root: PathBuf, strict: Option<bool>) -> Result<Self> {
+        crate::ensure_rustls_provider();
         let cache_dir = root.join(".cache");
         Self::with_cache_dir(root, cache_dir, strict)
     }
@@ -273,6 +275,13 @@ impl PluginManager {
         crate::media::cleanup_stream_buffers(&stream_buffer_dir);
         let disk_cache = Arc::new(crate::disk_cache::DiskCache::open(&root, cache_dir)?);
         let distribution_network = Arc::new(Self::new_distribution_network(&root, strict, cooldown.clone())?);
+        let accel_enabled = std::fs::read(root.join("stream-acceleration.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|value| value["enabled"].as_bool())
+            .unwrap_or(true);
+        let stream_acceleration = Arc::new(std::sync::atomic::AtomicBool::new(accel_enabled));
+        let sessions = crate::media::MediaSessions::with_acceleration(stream_acceleration.clone());
         Ok(Self {
             media_capabilities: Default::default(),
             downloads: crate::downloads::Downloads::open(root.join("downloads"))?,
@@ -290,13 +299,14 @@ impl PluginManager {
             updater,
             playback_gate: Default::default(),
             resolver_preferences,
-            sessions: Default::default(),
+            sessions,
             diagnostics: Default::default(),
             image_diagnostics: Default::default(),
             torrent_transfers,
             stream_buffer_dir,
             disk_cache,
             library,
+            stream_acceleration,
         })
     }
     pub fn with_web_login(mut self, provider: Arc<dyn crate::web_login::WebLoginProvider>) -> Self {
@@ -1570,6 +1580,21 @@ impl PluginManager {
     pub fn release_torrents(&self) {
         self.sessions.release_torrents();
         self.downloads.cancel_torrents();
+    }
+
+    pub fn stream_acceleration_enabled(&self) -> bool {
+        self.stream_acceleration
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn set_stream_acceleration(&self, enabled: bool) -> Result<bool> {
+        let payload = serde_json::to_vec(&json!({ "enabled": enabled }))
+            .map_err(|_| PluginError::internal("序列化加速配置失败"))?;
+        atomic_write(&self.root.join("stream-acceleration.json"), &payload)?;
+        self.stream_acceleration
+            .store(enabled, std::sync::atomic::Ordering::Release);
+        self.sessions.apply_acceleration_enabled(enabled);
+        Ok(enabled)
     }
     pub async fn settings_set(&self, id: &str, key: String, value: Value) -> Result<PluginInfo> {
         let _mutation = self.mutation.lock().await;

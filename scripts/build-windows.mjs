@@ -37,7 +37,7 @@ try {
     const stagedArchive = join(temp, filename);
     const zip = new AdmZip();
     zip.addLocalFile(join(release, `${mainBinaryName}.exe`));
-    zip.addLocalFile(join(tauriDir, "resources", "licenses", "meow-rs-MIT.txt"), "licenses");
+    zip.addLocalFile(join(tauriDir, "resources", "licenses", "concord-GPL-3.0.txt"), "licenses");
     zip.writeZip(stagedArchive);
     mkdirSync(portable, { recursive: true });
     const archive = join(portable, filename);

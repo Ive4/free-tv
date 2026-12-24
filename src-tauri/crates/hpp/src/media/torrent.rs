@@ -503,6 +503,7 @@ impl Resolve for WebSeedDns {
 }
 
 fn webseed_client(strict: bool) -> Result<reqwest::Client> {
+    crate::ensure_rustls_provider();
     let mut client = reqwest::Client::builder()
         .no_proxy()
         .use_rustls_tls()

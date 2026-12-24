@@ -34,6 +34,29 @@ export type ProxyProfile = {
   nodes: Record<string, string>;
 };
 export type ProxyDraft = { draftId: string; profile: ProxyProfile };
+export type MediaAccelerationMode =
+  | "progressive"
+  | "hls"
+  | "hlsByterange"
+  | "dash"
+  | "attachedDownload"
+  | "torrent"
+  | "local"
+  | "none";
+export interface MultiNodeStatus {
+  state: "unavailable" | "off" | "fallback" | "active";
+  ready: boolean;
+  enabled: boolean;
+  nodeCount: number;
+}
+export interface MediaAccelerationStatus {
+  enabled: boolean;
+  active: boolean;
+  mode: MediaAccelerationMode;
+  activeWorkers: number;
+  multiNode: MultiNodeStatus;
+  reason?: string;
+}
 export type ProxyConfig = {
   source: ProxySource; policy: ProxyPolicy; url: string;
   builtinAvailable: boolean; profile: ProxyProfile | null;
@@ -301,6 +324,7 @@ export async function pluginCommand<T>(action: string, params: Record<string, un
       void invoke("debug_log", { msg: `[ui:ipc-done] ${context} elapsed_ms=${Math.round(performance.now() - startedAt)} ok` }).catch(() => {});
     }
     if (action === "proxy.set" || action === "proxy.plugin.set") window.dispatchEvent(new Event("hpp.proxy.changed"));
+    if (action === "media.acceleration.set") window.dispatchEvent(new Event("hpp.acceleration.changed"));
     if (["updates.startup", "updates.tick", "updates.install"].includes(action) && (result as { changed?: boolean })?.changed) window.dispatchEvent(new Event("hpp.changed"));
     if (["updates.check", "updates.policy.set", "updates.install", "updates.dismiss", "subscriptions.save", "subscriptions.remove", "sync.apply"].includes(action)) window.dispatchEvent(new Event("hpp.updates.changed"));
     if (["import", "enable", "groups.enable", "retry", "remove", "restore", "distribution.apply", "settings.set", "endpoint.set", "endpoint.list", "site.set", "site.reset", "site.setAutoAdjust", "site.applyDetected", "site.dismissDetected", "site.detect", "sync.apply", "repair.apply", "repair.rules.set", "repair.rules.clear", "repair.diagnostics.clear"].includes(action)) window.dispatchEvent(new Event("hpp.changed"));

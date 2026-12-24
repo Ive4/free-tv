@@ -2,11 +2,33 @@
 name = "hghub-hpp"
 version = "0.0.1"
 edition = "2021"
-rust-version = "1.91"
+rust-version = "1.100"
 license = "PolyForm-Noncommercial-1.0.0"
 
 [features]
-builtin-proxy = ["dep:meow-config", "dep:meow-common", "dep:meow-dns", "dep:meow-proxy", "dep:meow-tunnel", "dep:fast-socks5", "dep:async-trait", "dep:dashmap", "dep:parking_lot", "dep:tracing"]
+builtin-proxy = [
+  "dep:concord-common",
+  "dep:concord-config",
+  "dep:concord-dns",
+  "dep:concord-download",
+  "dep:concord-group",
+  "dep:concord-net",
+  "dep:concord-platform",
+  "dep:concord-proxy",
+  "dep:concord-rules",
+  "dep:concord-tls",
+  "dep:arc-swap",
+  "dep:async-trait",
+  "dep:bytes",
+  "dep:fast-socks5",
+  "dep:http",
+  "dep:http-body-util",
+  "dep:hyper",
+  "hyper-util/tokio",
+  "dep:indexmap",
+  "dep:rustls",
+  "dep:tracing",
+]
 
 [dependencies]
 rquickjs = { version = "0.12.2", features = ["loader", "array-buffer"] }
@@ -47,15 +69,25 @@ wt-discovery = { path = "../../vendor/torrent-player/engine-rs/crates/wt-discove
 wt-meta = { path = "../../vendor/torrent-player/engine-rs/crates/wt-meta" }
 wt-storage = { path = "../../vendor/torrent-player/engine-rs/crates/wt-storage" }
 
-meow-common = { path = "../../../../meow-rs/crates/meow-common", optional = true }
-meow-config = { path = "../../../../meow-rs/crates/meow-config", features = ["ssr", "anytls", "hysteria", "tuic", "ssh", "wireguard", "mieru", "masque", "trusttunnel", "trusttunnel-h3", "dns-quic"], optional = true }
-meow-dns = { path = "../../../../meow-rs/crates/meow-dns", default-features = false, features = ["doh-h2"], optional = true }
-meow-proxy = { path = "../../../../meow-rs/crates/meow-proxy", default-features = false, features = ["public-suffix"], optional = true }
-meow-tunnel = { path = "../../../../meow-rs/crates/meow-tunnel", optional = true }
+concord-common = { path = "../../../../FlClash/concord/crates/common", features = ["io"], optional = true }
+concord-config = { path = "../../../../FlClash/concord/crates/config", optional = true }
+concord-dns = { path = "../../../../FlClash/concord/crates/dns", optional = true }
+concord-download = { path = "../../../../FlClash/concord/crates/download", optional = true }
+concord-group = { path = "../../../../FlClash/concord/crates/group", optional = true }
+concord-net = { path = "../../../../FlClash/concord/crates/net", optional = true }
+concord-platform = { path = "../../../../FlClash/concord/crates/platform", optional = true }
+concord-proxy = { path = "../../../../FlClash/concord/crates/proxy", optional = true }
+concord-rules = { path = "../../../../FlClash/concord/crates/rules", optional = true }
+concord-tls = { path = "../../../../FlClash/concord/crates/tls", optional = true }
+arc-swap = { version = "1", optional = true }
+bytes = { version = "1", optional = true }
 fast-socks5 = { version = "=1.0.0", optional = true }
 async-trait = { version = "0.1", optional = true }
-dashmap = { version = "6", optional = true }
-parking_lot = { version = "0.12", optional = true }
+http = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["client", "http1"], optional = true }
+indexmap = { version = "2", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
 tracing = { version = "0.1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -72,4 +104,16 @@ rquickjs = { version = "0.12.2", features = ["bindgen"] }
 
 [patch.crates-io]
 rquickjs-sys = { path = "../../vendor/rquickjs-sys" }
+boring = { path = "../../../../FlClash/concord/vendor/boring" }
+cpufeatures = { path = "../../../../FlClash/concord/vendor/cpufeatures" }
+gotatun = { path = "../../../../FlClash/concord/vendor/gotatun" }
+h2 = { path = "../../../../FlClash/concord/vendor/h2" }
+h3 = { path = "../../../../FlClash/concord/vendor/h3" }
+h3-quinn = { path = "../../../../FlClash/concord/vendor/h3-quinn" }
+mio = { path = "../../../../FlClash/concord/vendor/mio" }
+quinn = { path = "../../../../FlClash/concord/vendor/quinn" }
+quinn-proto = { path = "../../../../FlClash/concord/vendor/quinn-proto" }
+rustls = { path = "../../../../FlClash/concord/vendor/rustls" }
+shadowsocks = { path = "../../../../FlClash/concord/vendor/shadowsocks" }
+tokio = { path = "../../../../FlClash/concord/vendor/tokio" }
 

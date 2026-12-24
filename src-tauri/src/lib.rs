@@ -29,6 +29,7 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     hghub_hpp::raise_nofile_limit();
+    hghub_hpp::ensure_rustls_provider();
     let context = tauri::generate_context!();
     #[cfg(target_os = "windows")]
     let context = {

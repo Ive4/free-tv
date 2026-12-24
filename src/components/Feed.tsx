@@ -27,11 +27,17 @@ import { downloadPercent, type PreparedMedia } from "../plugins/client";
 import { PlaybackDiagnosisView } from "../plugins/PlaybackDiagnosisView";
 import SaveOffline, { useMediaDownload } from "../plugins/SaveOffline";
 import { PlayerProxyPanel, PlayerProxyQuickSelect } from "../plugins/PlayerProxyPanel";
+import {
+  MediaAccelerationButton,
+  MediaAccelerationIconButton,
+  MediaAccelerationPanel,
+  useMediaAcceleration,
+} from "../plugins/MediaAccelerationControl";
 import { IMore, ICheck, IDownload, IHeart, IHeartF, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, ILink, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
 import { FREETV_MEDIA_OPTICS, useGlassPreferences } from "./liquidGlassSupport";
 
 export type PlayerPanel = "detail" | "episodes" | "comments" | "playback";
-type SurfacePanel = PlayerPanel | "more" | "proxy";
+type SurfacePanel = PlayerPanel | "more" | "proxy" | "acceleration";
 export interface FeedPresentation {
   playIntent?: number; mode?: "preview" | "feed" | "full"; onOpenDetail?: () => void;
   sourceName?: string; onBeginPlayback?: () => void; onChooseSource?: MouseEventHandler<HTMLButtonElement>;
@@ -147,6 +153,8 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
     <PlaybackDiagnosisView key={diagnosisId ?? playKey} requestId={diagnosisId} session={media ?? undefined}/>;
   /* 取播放地址失败后手动重试：递增即重新触发拉取 */
   const [panel, setPanel] = useState<SurfacePanel | null>(null);
+  const [accelOpen, setAccelOpen] = useState(false);
+  const accel = useMediaAcceleration(media, active, accelOpen || panel === "acceleration");
   const canControlEpisodes = active && !panel && !preparing && !controlsLocked;
   const remoteCurrentIndex = remoteEpisodes?.currentIndex;
   const remoteEpisodeLabel = remoteEpisodes?.currentLabel ?? "";
@@ -280,14 +288,16 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
     if (remoteRegistered) return registerRemotePlayback(action => remotePlayback.current(action), () => remoteState.current);
   }, [remoteRegistered]);
   const panelTitle = useId();
-  useEffect(() => { if (panel && panel !== "more" && panel !== "proxy") onPanelChange?.(panel); }, [panel, onPanelChange]);
+  useEffect(() => { if (panel && panel !== "more" && panel !== "proxy" && panel !== "acceleration") onPanelChange?.(panel); }, [panel, onPanelChange]);
+  useEffect(() => { if (panel || !active) setAccelOpen(false); }, [panel, active]);
+  useEffect(() => { setAccelOpen(false); }, [playKey]);
   const resumeAfterOverlay = useRef(false);
   useEffect(() => {
     if (!active) resumeAfterOverlay.current = autoPlay && !paused;
     else if (resumeAfterOverlay.current) { resumeAfterOverlay.current = false; videoRef.current?.play(); }
   }, [active]);
   useEffect(() => { if (playIntent && active) videoRef.current?.play(); }, [playIntent]);
-  useEffect(() => { setPanel(null); if (active) store.setClean(false); wake(); }, [mode]);
+  useEffect(() => { setPanel(null); setAccelOpen(false); if (active) store.setClean(false); wake(); }, [mode]);
   /* 续播：拿到时长后再 seek 一次（只对进入时那一条生效） */
   const theater = store.theater;
   const setTheater = store.setTheater;
@@ -507,7 +517,7 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
     }
   };
   const showDetails = () => { if (isTouch && fs) { setPanel('detail'); return; } setPanel(null); if (onOpenDetail) onOpenDetail(); else setPanel("detail"); };
-  const panelContent=panel && <><header className="legacy-panel-heading"><h2 id={panelTitle}>{{detail:"作品详情",episodes:"选集",comments:"评论",playback:"画质与线路",proxy:"代理设置",more:"更多播放选项"}[panel]}</h2><button type="button" className="hg-panel-close" aria-label="关闭面板" onClick={()=>setPanel(null)}><IClose size={18}/></button></header><div className="legacy-panel-body">
+  const panelContent=panel && <><header className="legacy-panel-heading"><h2 id={panelTitle}>{{detail:"作品详情",episodes:"选集",comments:"评论",playback:"画质与线路",proxy:"代理设置",acceleration:"多连接加速",more:"更多播放选项"}[panel]}</h2><button type="button" className="hg-panel-close" aria-label="关闭面板" onClick={()=>setPanel(null)}><IClose size={18}/></button></header><div className="legacy-panel-body">
     {panel === "more" ? <div className="hg-more-menu">
       <div className="hg-more-shortcuts">
         <Button size="sm" onClick={showDetails}><IList size={16}/>作品详情</Button>
@@ -537,7 +547,7 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
         <p>{isTv ? "方向键移动 · 确认键选择 · 确认进度条后用左右键快退或快进" : isDesktop ? "空格 播放/暂停 · ← → 快退/快进 · M 静音 · F 全屏 · E 选集" : "单击显示/隐藏控制 · 双击播放/暂停 · 横滑调整进度 · 长按临时倍速 · 双指缩放画面"}</p>
       </details>
       {onBack&&<Button size="sm" onClick={onBack}><IBack size={16}/>退出播放</Button>}
-    </div> : panel === "proxy" ? <PlayerProxyPanel pluginId={pluginId} onRetry={onRetry ? () => { setErr(""); onRetry(); } : undefined}/> : panels[panel]}
+    </div> : panel === "proxy" ? <PlayerProxyPanel pluginId={pluginId} onRetry={onRetry ? () => { setErr(""); onRetry(); } : undefined}/> : panel === "acceleration" ? <MediaAccelerationPanel controller={accel} onOpenProxy={() => setPanel("proxy")}/> : panels[panel]}
     {panel==="playback"&&!!subtitles?.length&&<label className="flex flex-col gap-2 mt-4">字幕<GlassNativeSelect forcedTheme="dark" aria-label="字幕" value={subtitle} onChange={e=>chooseSubtitle(Number(e.target.value))}><option value={-1}>字幕关闭</option>{subtitles.map((t,i)=><option key={t.url} value={i}>{t.label||t.language||`字幕 ${i+1}`}</option>)}</GlassNativeSelect></label>}
     {panel === "playback" && !!audioTracks?.length && <label className="flex flex-col gap-2 mt-4">
       音轨
@@ -847,7 +857,7 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
     <div
       ref={playerRootRef}
       style={{touchAction:isTouch&&!panel?'none':undefined,transform:swipe.offset ? 'translate3d(0,' + swipe.offset + 'px,0)' : undefined,transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}
-      className={`hg-player-ui mode-${preview ? "preview" : "full"} absolute inset-0 overflow-hidden bg-black player-root ${controlsLocked ? "is-locked" : ""} ${usesDesktopUi ? "player-surface" : ""} ${theater ? "is-theater" : ""} ${!preview && usesDesktopUi && idle && !paused && !panel ? "is-idle" : ""}`}
+      className={`hg-player-ui mode-${preview ? "preview" : "full"} absolute inset-0 overflow-hidden bg-black player-root ${controlsLocked ? "is-locked" : ""} ${usesDesktopUi ? "player-surface" : ""} ${theater ? "is-theater" : ""} ${!preview && usesDesktopUi && idle && !paused && !panel && !accelOpen ? "is-idle" : ""}`}
       onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}
       onPointerDownCapture={usesDesktopUi && active && !preview ? wake : undefined}
       onFocusCapture={isTv && active && !preview ? wake : undefined}
@@ -976,6 +986,7 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
                           <ILockF size={18} />
                         </button>
                         {preview && openEpisodes && <button type="button" aria-label="选集" onClick={openEpisodes} className="player-control !w-10 !h-10 !px-0"><IList size={19}/></button>}
+                        <MediaAccelerationIconButton controller={accel} size={19} className="player-control !w-10 !h-10 !px-0" onClick={() => setPanel("acceleration")} />
                         <button type="button" aria-label="更多" onClick={()=>setPanel("more")} className="player-control !w-10 !h-10 !px-0"><IMore size={20}/></button>
                       </div>
                       {zoom.scale > 1.05 && (
@@ -1130,6 +1141,7 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
                       </button>
                     )}
                     <button type="button" aria-label={muted?"取消静音":"静音"} onClick={()=>setMuted(v=>!v)}>{muted?<IVolMute size={23}/>:<IVol size={23}/>}</button>
+                    <MediaAccelerationIconButton controller={accel} size={21} onClick={() => setPanel("acceleration")} />
                     <button type="button" aria-label="更多" onClick={()=>setPanel("more")}><IMore size={24}/></button>
                   </>}
                 {isDesktop&&store.watching&&<PlaybackWindowActions/>}
@@ -1145,7 +1157,7 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
           {...playbackButtons}
           time={time} duration={duration} buffered={buffered} rate={rate}
           muted={muted} volume={volume} fullscreen={fullscreen}
-          visible={active && (!usesDesktopUi || !idle || paused || !!panel)}
+          visible={active && (!usesDesktopUi || !idle || paused || !!panel || accelOpen)}
           seekEnabled={active && !controlsLocked}
           seekKey={playKey}
           seekPreviewMedia={media && isDesktop && !isTv && !live ? media : undefined}
@@ -1162,6 +1174,7 @@ export default function Feed({pluginId, media, position, initialHandoff, handoff
             busy: downloadController.busy,
             onClick: triggerDownload,
           } : undefined}
+          acceleration={<MediaAccelerationButton controller={accel} open={accelOpen} onOpenChange={(next) => { if (next) wake(); setAccelOpen(next); }} onOpenProxy={() => { setAccelOpen(false); setPanel("proxy"); }} isTv={isTv} />}
           onLock={lockControls}
           onFullscreen={isDesktop ? toggleFull : enterFs}
           mobile={isTouch} onMore={()=>setPanel("more")}

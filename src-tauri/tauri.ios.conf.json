@@ -5,7 +5,7 @@
   },
   "bundle": {
     "resources": {
-      "resources/licenses/meow-rs-MIT.txt": "licenses/meow-rs-MIT.txt",
+      "resources/licenses/concord-GPL-3.0.txt": "licenses/concord-GPL-3.0.txt",
       "target/remote-speech/ios-model/": "remote-speech/"
     },
     "iOS": {

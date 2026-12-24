@@ -49,7 +49,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.FREE_TV_BUILD_RUST_VERSION }}
-      - name: 准备 meow 原生依赖
+      - name: 准备 concord 原生依赖
         shell: pwsh
         run: |
           choco install nasm -y --no-progress
@@ -232,7 +232,7 @@ jobs:
           toolchain: ${{ env.FREE_TV_BUILD_RUST_VERSION }}
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      - name: 准备 meow 原生依赖
+      - name: 准备 concord 原生依赖
         run: command -v cmake >/dev/null || brew install cmake
 
       - uses: swatinem/rust-cache@v2

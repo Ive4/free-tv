@@ -273,12 +273,14 @@ pub(crate) fn cleanup_orphan_files(dir: &Path) {
 }
 
 pub(super) fn can_accelerate(
+    manager: &PluginManager,
     session: &Session,
     resource: &Resource,
     method: &Method,
     incoming: &HeaderMap,
 ) -> bool {
-    session.is_vod()
+    manager.stream_acceleration_enabled()
+        && session.is_vod()
         && resource.kind == "media"
         && *method == Method::GET
         && resource
@@ -419,6 +421,18 @@ impl ProgressiveBuffer {
         self.policy.0 == route_key && self.policy.1 == strict
     }
 
+    pub(super) fn active_workers(&self) -> usize {
+        self.state.lock().unwrap().in_flight.len()
+    }
+
+    pub(super) fn has_active_readers(&self) -> bool {
+        self.state.lock().unwrap().active_readers > 0
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.state.lock().unwrap().closed
+    }
+
     pub(super) fn export_seeds(&self) -> Vec<preload::ProgressiveSeed> {
         let Some(etag) = self.etag.as_deref().filter(|t| strong_etag(t)) else {
             return Vec::new();
@@ -517,6 +531,9 @@ impl ProgressiveBuffer {
     }
 
     fn spawn_moov_if_needed(self: &Arc<Self>) {
+        if self.session.upgrade().is_none_or(|s| s.is_dash()) {
+            return;
+        }
         let job = {
             let mut state = self.state.lock().unwrap();
             if state.closed || state.paused || self.total <= MOOV_TAIL_SIZE {
@@ -570,21 +587,29 @@ impl ProgressiveBuffer {
                     let now = Instant::now();
                     let read_cursor = state.read_cursor;
                     let baseline = state.ewma_bps;
+                    let accel_on = buf
+                        .manager
+                        .upgrade()
+                        .is_some_and(|m| m.stream_acceleration_enabled());
 
                     // Check slow/stalled chunk covering or nearest read_cursor for hedged rescue.
-                    let hedge_idx = state
-                        .in_flight
-                        .iter()
-                        .position(|c| c.start <= read_cursor && read_cursor <= c.end && !c.hedged)
-                        .or_else(|| {
-                            state
-                                .in_flight
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, c)| c.end >= read_cursor && !c.hedged)
-                                .min_by_key(|(_, c)| c.start)
-                                .map(|(i, _)| i)
-                        });
+                    let hedge_idx = if accel_on {
+                        state
+                            .in_flight
+                            .iter()
+                            .position(|c| c.start <= read_cursor && read_cursor <= c.end && !c.hedged)
+                            .or_else(|| {
+                                state
+                                    .in_flight
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, c)| c.end >= read_cursor && !c.hedged)
+                                    .min_by_key(|(_, c)| c.start)
+                                    .map(|(i, _)| i)
+                            })
+                    } else {
+                        None
+                    };
                     if let Some(idx) = hedge_idx {
                         let c = &state.in_flight[idx];
                         let stalled = now.duration_since(c.last_byte_at) >= HEDGE_STALL_TIMEOUT;
@@ -612,8 +637,10 @@ impl ProgressiveBuffer {
                         let buffered = state.ranges.len();
                         let cursor_missing = read_cursor < buf.total
                             && state.ranges.contiguous_end(read_cursor).is_none();
-                        let allow_lookahead = !state.paused && buffered < MAX_BUFFER_BYTES;
+                        let allow_lookahead =
+                            accel_on && !state.paused && buffered < MAX_BUFFER_BYTES;
                         let allow_urgent = cursor_missing && state.active_readers > 0;
+                        let max_workers = if allow_lookahead { MAX_WORKERS } else { 1 };
                         if allow_lookahead || allow_urgent {
                             let win_end = if allow_lookahead {
                                 (read_cursor.saturating_add(LOOKAHEAD_WINDOW - 1))
@@ -621,7 +648,7 @@ impl ProgressiveBuffer {
                             } else {
                                 (read_cursor.saturating_add(buf.chunk_size - 1)).min(buf.total - 1)
                             };
-                            while state.in_flight.len() < MAX_WORKERS {
+                            while state.in_flight.len() < max_workers {
                                 let occupied: Vec<(u64, u64)> =
                                     state.in_flight.iter().map(|c| (c.start, c.end)).collect();
                                 let Some((gap_start, gap_end)) = state.ranges.next_gap(
@@ -669,7 +696,10 @@ impl ProgressiveBuffer {
                     }
 
                     has_in_flight = !state.in_flight.is_empty();
-                    if to_spawn.is_empty() && !has_in_flight && (state.paused || state.active_readers == 0) {
+                    if to_spawn.is_empty()
+                        && !has_in_flight
+                        && (!accel_on || state.paused || state.active_readers == 0)
+                    {
                         state.scheduler_running = false;
                         stop = true;
                     }
@@ -901,6 +931,11 @@ impl ProgressiveBuffer {
                     .and_then(|v| v.to_str().ok());
                 if actual != Some(expected) {
                     return Err(PluginError::new("UPSTREAM_CHANGED", "媒体内容时间已变化"));
+                }
+            }
+            if is_striped {
+                if let Some(session) = self.session.upgrade() {
+                    session.record_striped_egress(egress.as_ref());
                 }
             }
             break (upstream, resp_start, resp_end);
@@ -1164,6 +1199,37 @@ impl ProgressiveBuffer {
     }
 }
 
+fn insert_progressive_buffer(
+    session: &Session,
+    resource_index: usize,
+    buf: Arc<ProgressiveBuffer>,
+) -> bool {
+    let mut buffers = session.progressive_buffers.lock().unwrap();
+    if let Some(old) = buffers.insert(resource_index, buf) {
+        old.close();
+        return true;
+    }
+    buffers.retain(|_, existing| !existing.is_closed());
+    if buffers.len() <= 4 {
+        return true;
+    }
+    let evict_key = buffers
+        .iter()
+        .find(|(&k, existing)| k != resource_index && !existing.has_active_readers())
+        .map(|(&k, _)| k);
+    if let Some(k) = evict_key {
+        if let Some(old) = buffers.remove(&k) {
+            old.close();
+        }
+        true
+    } else {
+        if let Some(new_buf) = buffers.remove(&resource_index) {
+            new_buf.close();
+        }
+        false
+    }
+}
+
 pub(super) fn try_seed_from_cache(
     manager: &Arc<PluginManager>,
     session: &Arc<Session>,
@@ -1211,12 +1277,14 @@ pub(super) fn try_seed_from_cache(
             }
         }
     }
+    if !insert_progressive_buffer(session, resource_index, buf.clone()) {
+        return None;
+    }
     if req_start == 0 {
         buf.spawn_moov_if_needed();
     }
     let my_gen = buf.apply_seek(req_start);
     buf.ensure_scheduler();
-    *session.progressive_buffer.lock().unwrap() = Some(buf.clone());
     let out = build_partial_headers(
         &buf.content_type,
         buf.etag.as_deref(),
@@ -1288,6 +1356,9 @@ pub(super) fn maybe_start_from_response(
         return response;
     };
 
+    if !insert_progressive_buffer(session, resource_index, buf.clone()) {
+        return response;
+    }
     let worker0_end = req_start
         .saturating_add(buf.chunk_size - 1)
         .min(req_end);
@@ -1312,7 +1383,6 @@ pub(super) fn maybe_start_from_response(
         state.active_readers += 1;
         (id, cancel, state.reader_gen)
     };
-    *session.progressive_buffer.lock().unwrap() = Some(buf.clone());
     if req_start == 0 {
         buf.spawn_moov_if_needed();
     }

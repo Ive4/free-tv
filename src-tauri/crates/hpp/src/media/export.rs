@@ -60,6 +60,7 @@ fn detached(session: &Session, cancel: CancellationToken) -> Arc<Session> {
         version: 0,
         refresh_input: None,
         live: false,
+        vod: false,
         prepared: Mutex::new(None),
         playback: AtomicBool::new(true),
         background: AtomicU64::new(0),
@@ -73,8 +74,10 @@ fn detached(session: &Session, cancel: CancellationToken) -> Arc<Session> {
         attached_download: Mutex::new(None),
         expires_at: session.expires_at,
         cache: Default::default(),
-        progressive_buffer: Mutex::new(None),
+        progressive_buffers: Default::default(),
         hls_prefetch: Arc::new(hls_prefetch::HlsPrefetcher::default()),
+        accel_note: Mutex::new(None),
+        striped_egresses: Mutex::new(std::collections::HashSet::new()),
         multi_node_disabled: AtomicBool::new(false),
         stripe_seq: AtomicU64::new(0),
         egress: Default::default(),
@@ -272,6 +275,7 @@ impl DownloadMedia {
             Method::GET,
             headers,
             stripe_slot,
+            None,
         )
         .await?;
         let (parts, body) = response.into_parts();
@@ -342,6 +346,7 @@ impl DownloadMedia {
             Method::GET,
             headers,
             stripe_slot,
+            None,
         )
         .await?;
         let (parts, body) = response.into_parts();

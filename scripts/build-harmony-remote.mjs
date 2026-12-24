@@ -77,13 +77,13 @@ await withHarmonyBuildLock(
 
     const main = join(root, "src-harmony/entry/src/main");
     const html = join(main, "resources/rawfile/remote.html");
-    const meowLicense = join(main, "resources/rawfile/licenses/meow-rs-MIT.txt");
+    const concordLicense = join(main, "resources/rawfile/licenses/concord-GPL-3.0.txt");
     const icon = join(main, "resources/base/media/app_icon.png");
     const appIcon = join(root, "src-harmony/AppScope/resources/base/media/app_icon.png");
     const bridge = join(main, "cpp/lib/libhghub_remote_harmony.a");
-    for (const file of [html, icon, appIcon, meowLicense, bridge]) mkdirSync(dirname(file), { recursive: true });
+    for (const file of [html, icon, appIcon, concordLicense, bridge]) mkdirSync(dirname(file), { recursive: true });
     for (const file of [icon, appIcon]) copyFileSync(join(root, "src-tauri/icons/128x128.png"), file);
-    copyFileSync(join(root, "src-tauri/resources/licenses/meow-rs-MIT.txt"), meowLicense);
+    copyFileSync(join(root, "src-tauri/resources/licenses/concord-GPL-3.0.txt"), concordLicense);
     copyFileSync(join(targetDir, target, "release/libhghub_remote_harmony.a"), bridge);
     writeFileSync(html, `<!doctype html>
 <html lang="zh-CN">
