@@ -129,7 +129,7 @@ test("phone remote voice", async t => {
       await choose("上一集", { kind: "episode", direction: "previous", playback: next.id });
       await playing.getByRole("combobox", { name: "分集范围" }).selectOption("1");
       await choose("第 51 集", { kind: "selectEpisode", index: 51, playback: next.id });
-      await choose("加载更多分集", { kind: "loadEpisodes", playback: next.id });
+      await choose("加载更多", { kind: "loadEpisodes", playback: next.id });
       await page.evaluate(() => { window.fixture.playback = null; window.fixture.actions = []; });
       await playing.waitFor({ state: "hidden", timeout: 3500 });
     });
@@ -211,28 +211,28 @@ test("phone remote voice", async t => {
     assert.deepEqual(pageErrors, []);
     await t.test("reports a downloaded model that the recognizer cannot read", async () => {
       await page.goto(origin + "?settings");
-      await page.getByRole("button", { name: "下载语音模型", exact: true }).click();
+      await page.getByRole("button", { name: "下载模型", exact: true }).click();
       await page.getByText("模型已下载，暂不可用", { exact: true }).waitFor();
-      assert.equal(await page.getByRole("button", { name: "下载语音模型", exact: true }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "下载模型", exact: true }).count(), 0);
     });
     await t.test("refreshes readiness when the downloader reports the model is already installed", async () => {
       await page.goto(origin + "?settings");
       await page.evaluate(() => { window.fixture.readableOnDownload = true; });
-      await page.getByRole("button", { name: "下载语音模型", exact: true }).click();
+      await page.getByRole("button", { name: "下载模型", exact: true }).click();
       await page.getByText("已下载 · 普通话、英语可用", { exact: true }).waitFor();
-      assert.equal(await page.getByRole("button", { name: "下载语音模型", exact: true }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "下载模型", exact: true }).count(), 0);
     });
     await t.test("replaces progress with confirmation after download and install", async () => {
       await page.goto(origin + "?settings");
       await page.evaluate(() => { window.fixture.downloadResult = { state: "downloading", percent: 55 }; });
-      await page.getByRole("button", { name: "下载语音模型", exact: true }).click();
+      await page.getByRole("button", { name: "下载模型", exact: true }).click();
       await page.getByRole("progressbar").waitFor();
       await page.evaluate(() => {
         window.fixture.voiceStatus = "ready";
         window.fixture.modelProgress = { state: "idle" };
       });
       await page.getByText("已下载 · 普通话、英语可用", { exact: true }).waitFor();
-      assert.equal(await page.getByRole("button", { name: "下载语音模型", exact: true }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "下载模型", exact: true }).count(), 0);
     });
   } finally {
     await browser?.close();

@@ -84,6 +84,8 @@ Windows 与 Android 的实际验收环境见[实现范围](../plugin-protocol/IM
 
 内置代理自动化回归可直接运行 `pnpm test:proxy`，一次执行静态检查（许可证、清单与遗留引用）、文档构建与测试、3 组 `cargo check`、默认线程栈下的 concord Rust 代理测试（清除 `RUST_MIN_STACK`）以及基于真实 Chromium 与 `dev_host --features builtin-proxy` 的端到端代理选路与节点切换验证。可按需使用 `pnpm test:proxy:e2e`（仅浏览器 E2E）、`node scripts/test-proxy.mjs --static-only`、`--rust-only`、`--skip-docs` 或 `--skip-browser`。
 
+全量 E2E 统一入口为 `pnpm test:e2e`（`node scripts/test-e2e.mjs`），顺序执行全部 Node 单元/契约测试（7 组）以及基于 Chromium 与真实 Rust/QuickJS `dev_host --features builtin-proxy` 的全部浏览器 E2E 套件（27 组，含新增的 `--media-acceleration` 多连接加速/HLS ByteRange/DASH/多节点切换与 `--plugin-updates` 共享清单去重/后台更新通知/播放中延迟更新）。支持 `--list`、`--only <a,b>`、`--skip <a,b>`、`--unit-only`、`--browser-only`、`--skip-build`、`--fail-fast`、`--concurrency <N>` 和 `--json <path>`。
+
 宿主回归运行 `cargo test --locked --manifest-path src-tauri/crates/hpp/Cargo.toml --features builtin-proxy --test per_plugin_proxy --test builtin_proxy --test builtin_proxy_import --test builtin_proxy_geo --test proxy_failover`。`pnpm test:proxy` 会显式清除 `RUST_MIN_STACK`，以默认系统线程栈检查组合宿主调用不会发生栈溢出；手动调试单项测试时才按需临时设置 `RUST_MIN_STACK`。这些用例覆盖自定义代理、真实 concord 出站、Base64/明文节点列表容错去重导入、`proxy-providers`/`rule-providers`（含私有目录越界拒绝）与 HTTP 重定向故障路径。导入用例会保存固定节点并重新加载设置，再确认连接到达所选节点。GEO 用例检查缺少 GeoSite/GeoIP/ASN 库时的导入错误，以及从磁盘加载库后按域名匹配选路。故障用例会停掉主用节点，再检查备用节点接管、旧播放地址需要刷新以及刷新后读取恢复。`builtin_proxy` 与 `streaming_playback`（启用 `builtin-proxy` 特性）还覆盖内置代理固定出口连接池复用及断连故障转移、`multiNodeMedia` 默认关闭/持久化/省略保留，以及多节点并发分片轮转、403/出口绑定自动回退单节点与 HLS 规范缓存键复用。
 
 Linux 和 Apple 平台构建内置代理需要 CMake 3.22 或更新版本、C/C++ 工具链和 libclang。HarmonyOS 使用 `DEVECO_SDK_HOME` 指向的 SDK，先运行 `pnpm harmony:prepare`，再用 Hvigor 组装 ARM64 HAP。GEOIP、GEOSITE 和 IP-ASN 数据库不再随 HarmonyOS 安装包预置，而是在导入引用相关规则的配置时由内核从默认来源或配置 `geox-url` 镜像按需下载并缓存到应用私有目录。

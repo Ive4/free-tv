@@ -181,7 +181,7 @@ export async function testPluginAggregateSearch({ browser, connectPage, dispatch
     focusedNode = await focusedCard.elementHandle();
     beforeMerged = await position(mergedCard);
     beforeFocused = await position(focusedCard);
-    assert.equal(await mergedCard.locator("img").count(), 0);
+    assert.equal(await mergedCard.locator('img[src*="/hpp/"]').count(), 0);
   } finally {
     releaseGrouping();
   }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
-import { openSettings } from "./frontend-navigation.mjs";
+import { openSettings, selectCategorySource } from "./frontend-navigation.mjs";
 
 function startConnectProxy() {
   const sockets = new Set();
@@ -94,6 +94,7 @@ export async function testBuiltinProxy({ page, dispatch, base, upstream, report 
 
   const proxyA = await startConnectProxy();
   const proxyB = await startConnectProxy();
+  const proxyC = await startConnectProxy();
   const closedPort = await reserveClosedPort();
 
   try {
@@ -193,8 +194,21 @@ export async function testBuiltinProxy({ page, dispatch, base, upstream, report 
       };
       const base = ${JSON.stringify(base)};
       export default hg => {
-        let resolveCount = 0;
+        const resolveCounts = {};
         return {
+        catalog: {
+          getCategories() {
+            return [{ id: "all", label: "全部" }];
+          },
+          async list() {
+            return (await hg.http.fetch({
+              url: base + "/search",
+              query: { query: "Concord" },
+              headers: { "X-Fixture-Token": "local-fixture" },
+              responseType: "json",
+            })).data;
+          },
+        },
         search: {
           async search({ query }) {
             return (await hg.http.fetch({
@@ -214,14 +228,19 @@ export async function testBuiltinProxy({ page, dispatch, base, upstream, report 
                 id: "main",
                 episodes: [
                   { id: "ep1", index: 1, label: "代理验证" },
+                  { id: "ep-accel", index: 2, label: "加速大文件" },
                 ],
               }],
             };
           },
-          resolvePlayback({ episodeId }) {
+          resolvePlayback({ episodeId, reason }) {
+            const path = episodeId === "ep-accel" ? "/accel-clip.mp4" : "/clip.mp4";
+            const r = reason === "preload"
+              ? "preload"
+              : (resolveCounts[episodeId] = (resolveCounts[episodeId] || 0) + 1);
             return {
               streams: [{
-                url: base + "/clip.mp4?ep=" + episodeId + "&r=" + (++resolveCount),
+                url: base + path + "?ep=" + episodeId + "&r=" + r,
                 format: "progressive",
                 label: "MP4",
               }],
@@ -292,10 +311,169 @@ export async function testBuiltinProxy({ page, dispatch, base, upstream, report 
     assert.equal(proxyB.state.hits, beforeB, `expected ProxyB untouched on direct override (${beforeB} -> ${proxyB.state.hits})`);
     assert(upstream.some(req => req.url === "/clip.mp4?ep=ep1&r=3"), "expected upstream request for ep1&r=3");
 
-    report.passed.push("Concord built-in proxy E2E: Base64/YAML import, node latency test, draft probe, real plugin+video traffic through ProxyA, live node switch to ProxyB, and per-plugin direct bypass");
+    // Sub-flow F: Multi-profile Concord management (add 2nd profile, rename, switch in Player Proxy Panel, delete one).
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/__hpp_test_ipc")
+        && response.request().postDataJSON()?.action === "proxy.plugin.set"
+        && response.status() === 200),
+      proxyPanel.getByRole("combobox", { name: "当前片源代理", exact: true }).selectOption("default"),
+    ]);
+    await proxyPanel.getByRole("button", { name: "关闭面板", exact: true }).click();
+    await page.getByRole("button", { name: "返回", exact: true }).click();
+
+    const yamlC = [
+      "mode: rule",
+      "proxies:",
+      `  - { name: ProxyC, type: http, server: 127.0.0.1, port: ${proxyC.port} }`,
+      "proxy-groups:",
+      `  - { name: Proxy, type: select, url: ${base}/, proxies: [ProxyC] }`,
+      "rules:",
+      "  - 'MATCH,Proxy'",
+    ].join("\n");
+    await page.evaluate(data => {
+      window.__HPP_TEST_PROXY_NAME__ = "SecondProfile";
+      window.__HPP_TEST_PROXY_YAML__ = data;
+    }, yamlC);
+
+    await openSettings(page);
+    await openProxyDialog();
+    await dialog.locator(".hg-proxy-profiles-add").getByRole("button", { name: "导入文件", exact: true }).click();
+    const profileList = dialog.getByRole("radiogroup", { name: "内置代理配置列表", exact: true });
+    await profileList.getByRole("radio", { name: /SecondProfile/ }).waitFor();
+    assert.equal(await profileList.getByRole("radio").count(), 2);
+    assert.equal(await profileList.getByRole("radio", { name: /SecondProfile/ }).getAttribute("aria-checked"), "true");
+
+    await dialog.getByRole("button", { name: "重命名", exact: true }).click();
+    await dialog.getByLabel("配置名称", { exact: true }).fill("备用线路配置");
+    await dialog.getByRole("button", { name: "确定", exact: true }).click();
+    await profileList.getByRole("radio", { name: /备用线路配置/ }).waitFor();
+
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    await page.evaluate(() => { delete window.__HPP_TEST_PROXY_NAME__; });
+
+    const twoProfiles = await dispatch({ action: "proxy.get", params: {} });
+    assert(twoProfiles.ok, JSON.stringify(twoProfiles));
+    assert.equal(twoProfiles.value.profiles.length, 2);
+    assert.equal(twoProfiles.value.profile?.name, "备用线路配置");
+    const firstProfileId = twoProfiles.value.profiles.find(p => p.name !== "备用线路配置")?.id;
+    assert(firstProfileId, "expected original profile id to remain");
+
+    proxyA.reset();
+    proxyB.reset();
+    proxyC.reset();
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "搜索", exact: true }).click();
+    const searchBoxF = page.getByRole("textbox", { name: "搜索所有插件" });
+    await searchBoxF.fill("Concord");
+    await searchBoxF.press("Enter");
+    await page.getByRole("button", { name: /合成影像/ }).click();
+    await page.getByRole("dialog", { name: "作品详情" }).getByRole("button", { name: "代理验证", exact: true }).click();
+    await page.waitForFunction(() => (document.querySelector("video")?.currentTime ?? 0) > 0.2, null, { timeout: 12000 });
+    assert(proxyC.state.hits > 0, `expected ProxyC traffic for 备用线路配置, got ${proxyC.state.hits}`);
+    assert.equal(proxyA.state.hits, 0, `expected zero ProxyA traffic for 备用线路配置, got ${proxyA.state.hits}`);
+    assert.equal(proxyB.state.hits, 0, `expected zero ProxyB traffic for 备用线路配置, got ${proxyB.state.hits}`);
+
+    const proxyPanelF = await openPlayerProxyPanel(page);
+    const profileSelect = proxyPanelF.getByLabel("代理配置", { exact: true });
+    await profileSelect.waitFor();
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/__hpp_test_ipc")
+        && response.request().postDataJSON()?.action === "proxy.set"
+        && response.status() === 200),
+      profileSelect.selectOption(firstProfileId),
+    ]);
+    const switchedBack = await dispatch({ action: "proxy.get", params: {} });
+    assert(switchedBack.ok, JSON.stringify(switchedBack));
+    assert.equal(switchedBack.value.activeProfileId, firstProfileId);
+    await proxyPanelF.getByRole("button", { name: "关闭面板", exact: true }).click();
+    await page.getByRole("button", { name: "返回", exact: true }).click();
+
+    await openSettings(page);
+    await openProxyDialog();
+    await profileList.getByRole("radio", { name: /备用线路配置/ }).click();
+    await dialog.getByRole("button", { name: "移除配置", exact: true }).click();
+    await dialog.getByRole("button", { name: "移除", exact: true }).click();
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+
+    const afterDeleteOne = await dispatch({ action: "proxy.get", params: {} });
+    assert(afterDeleteOne.ok, JSON.stringify(afterDeleteOne));
+    assert.equal(afterDeleteOne.value.source, "builtin");
+    assert.equal(afterDeleteOne.value.profiles.length, 1);
+    assert.equal(afterDeleteOne.value.activeProfileId, firstProfileId);
+
+    // Sub-flow G: multiNodeMedia persistence & multi-node striping across healthy ProxyA + ProxyB.
+    const healthyYaml = [
+      "mode: rule",
+      "proxies:",
+      `  - { name: ProxyA, type: http, server: 127.0.0.1, port: ${proxyA.port} }`,
+      `  - { name: ProxyB, type: http, server: 127.0.0.1, port: ${proxyB.port} }`,
+      "proxy-groups:",
+      `  - { name: Proxy, type: select, url: ${base}/, proxies: [ProxyA, ProxyB] }`,
+      "rules:",
+      "  - 'MATCH,Proxy'",
+    ].join("\n");
+    await page.evaluate(data => { window.__HPP_TEST_PROXY_YAML__ = data; }, healthyYaml);
+
+    await openProxyDialog();
+    await dialog.getByRole("button", { name: "替换文件", exact: true }).click();
+    await dialog.getByLabel("Proxy 节点", { exact: true }).selectOption("ProxyA");
+    await dialog.locator("details.hg-proxy-advanced > summary").click();
+    const multiToggle = dialog.getByRole("button", { name: "多节点并发分片", exact: true });
+    if (await multiToggle.getAttribute("aria-pressed") !== "true") await multiToggle.click();
+    assert.equal(await multiToggle.getAttribute("aria-pressed"), "true");
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    await page.reload();
+
+    const multiPersisted = await dispatch({ action: "proxy.get", params: {} });
+    assert(multiPersisted.ok, JSON.stringify(multiPersisted));
+    assert.equal(multiPersisted.value.multiNodeMedia, true);
+
+    proxyA.reset();
+    proxyB.reset();
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "搜索", exact: true }).click();
+    const searchBoxG = page.getByRole("textbox", { name: "搜索所有插件" });
+    await searchBoxG.fill("Concord");
+    await searchBoxG.press("Enter");
+    await page.getByRole("button", { name: /合成影像/ }).click();
+    await page.getByRole("dialog", { name: "作品详情" }).getByRole("button", { name: "加速大文件", exact: true }).click();
+    await page.waitForFunction(() => (document.querySelector("video")?.currentTime ?? 0) > 0.2, null, { timeout: 15000 });
+    await page.locator(".hg-player-ui:visible").hover();
+    await page.locator(".player-accel-btn").filter({ hasText: "多节点" }).waitFor({ timeout: 10000 });
+    const waitStart = Date.now();
+    while ((proxyA.state.hits === 0 || proxyB.state.hits === 0) && Date.now() - waitStart < 10000) {
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    assert(proxyA.state.hits > 0 && proxyB.state.hits > 0, `expected striping across ProxyA and ProxyB, got A=${proxyA.state.hits}, B=${proxyB.state.hits}`);
+    await page.getByRole("button", { name: "返回", exact: true }).click();
+
+    // Sub-flow H: Category page proxy settings modal (PluginProxyDialog).
+    await selectCategorySource(page, "Concord 代理测试源");
+    await page.getByRole("button", { name: "代理设置", exact: true }).click();
+    const catDialog = page.getByRole("dialog", { name: "代理设置", exact: true });
+    await catDialog.waitFor();
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/__hpp_test_ipc")
+        && response.request().postDataJSON()?.action === "proxy.plugin.set"
+        && response.status() === 200),
+      catDialog.getByRole("combobox", { name: "当前片源代理", exact: true }).selectOption("proxy"),
+    ]);
+    await catDialog.getByRole("button", { name: "测试节点", exact: true }).click();
+    await catDialog.locator(".hg-proxy-node-item").filter({ hasText: "ProxyA" }).filter({ hasText: /\d+\s*ms/ }).waitFor({ timeout: 10000 });
+    await catDialog.getByRole("button", { name: "关闭代理设置", exact: true }).click();
+    await catDialog.waitFor({ state: "detached" });
+
+    const pluginList = await dispatch({ action: "list", params: {} });
+    assert(pluginList.ok, JSON.stringify(pluginList));
+    const concordPlugin = pluginList.value.find(p => p.meta.id === "fixture.concord-e2e");
+    assert.equal(concordPlugin?.proxyMode, "proxy");
+
+    report.passed.push("Concord built-in proxy E2E: Base64/YAML import, node latency test, draft probe, real plugin+video traffic through ProxyA, live node switch to ProxyB, per-plugin direct bypass, multi-profile management & switching, multiNodeMedia striping across ProxyA+ProxyB, and category PluginProxyDialog");
   } finally {
-    await dispatch({ action: "proxy.set", params: { source: "system", policy: "auto", removeProfile: true } });
+    await dispatch({ action: "proxy.set", params: { source: "system", policy: "auto", removeProfile: true, multiNodeMedia: false } });
     await proxyA.close();
     await proxyB.close();
+    await proxyC.close();
   }
 }

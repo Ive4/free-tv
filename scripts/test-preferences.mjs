@@ -243,7 +243,7 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   await submitSearch('缓存验证甲');
   await submitSearch('缓存验证乙');
   await submitSearch('缓存验证甲');
-  assert.equal(calls.filter(call => call.params?.method === 'search.search' && call.params.args.query === '缓存验证甲').length, 1);
+  assert.equal(calls.filter(call => call.action === 'call' && call.params?.method === 'search.search' && call.params.args.query === '缓存验证甲').length, 1);
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36'});
   const mobile=await context.newPage();mobile.on('pageerror',e=>errors.push(e.message));
   await mobile.route('**/__hpp_test_ipc',async route=>route.fulfill({contentType:'application/json',body:JSON.stringify(await dispatch(JSON.parse(route.request().postData())))}));

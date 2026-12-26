@@ -19,6 +19,7 @@ function setup({ file = [], mse = [], dash = [], hls = false, native = false, ma
   globalThis.fixture = { hls, mse: { isTypeSupported: type => supports(type, mse) } };
   const video = { canPlayType: type => /mpegurl/i.test(type) ? (native ? 'maybe' : '') : supports(type, file) ? (maybe ? 'maybe' : 'probably') : '' };
   globalThis.document = { createElement: name => { assert.equal(name, 'video'); return video; } };
+  globalThis.window = { setTimeout, clearTimeout, dispatchEvent() {} };
   return video;
 }
 setup();

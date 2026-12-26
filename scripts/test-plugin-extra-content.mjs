@@ -89,6 +89,8 @@ export async function testPluginExtraContent({ page, dispatch, root, base, outpu
   await page.getByRole("button", { name: /虚构纯文本/ }).click();
   await page.getByText("<b>保留纯文本</b>", { exact: true }).waitFor();
   assert.equal(await page.locator(".hpp-article-text b").count(), 0);
+  await page.getByRole("button", { name: "返回", exact: true }).last().click();
+  await page.getByRole("button", { name: "返回", exact: true }).last().click();
   await rail.getByRole("button", { name: "首页", exact: true }).click();
   report.passed.push("Pure-live source initializes without VOD, home exposes live/articles entries, channel grouping/pagination and HLS playback work, signal/stream selection and refresh retain live identities; programme guide is fetched only on demand");
   report.passed.push("Article pagination, HTML allow-list reconstruction, provider-proxied images, external-only links, literal plain text, embedded playback and article-scoped comments/interactions work without executing or requesting discarded markup");

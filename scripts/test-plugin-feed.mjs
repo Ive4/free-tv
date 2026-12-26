@@ -31,12 +31,16 @@ export async function testPluginFeed({page,dispatch,root,base,output,report,rail
  await page.evaluate(()=>{const v=document.querySelector('video');v.pause();v.dispatchEvent(new Event('ended'));});
  assert.equal((await inspect())['last.media.resolvePlayback'].episodeId,'entry:real');
  await page.screenshot({path:join(output,'feed-player.png')});
+ await page.getByRole('button',{name:'关闭面板'}).click();
+ await page.getByRole('button',{name:'返回',exact:true}).click();
  await rail.getByRole('button',{name:'分类',exact:true}).click();assert.equal(await page.locator('video').count(),0);
  await page.evaluate(()=>{const p=JSON.parse(localStorage.getItem('hpp.preferences'));localStorage.setItem('hpp.preferences',JSON.stringify({...p,autoNext:true}));});
  await page.reload();await selectCategorySource(page,'虚构信息流');await page.getByRole('button',{name:'信息流 · 虚构信息流',exact:true}).click();await playing();
  const advanced=page.waitForResponse(r=>r.url().endsWith('/__hpp_test_ipc')&&r.request().postDataJSON().action==='media.prepare'&&r.request().postDataJSON().params.args.episodeId==='episode:real');
  await page.evaluate(()=>document.querySelector('video').dispatchEvent(new Event('ended')));await advanced;await playing();
  await playerPanel(page,'选集');await page.getByRole('button',{name:'真实入口',exact:true}).waitFor();assert.equal(await page.locator('video').count(),1);
+ await page.getByRole('button',{name:'关闭面板'}).click();
+ await page.getByRole('button',{name:'返回',exact:true}).click();
  await rail.getByRole('button',{name:'首页',exact:true}).click();assert.equal(await page.locator('video').count(),0);
  report.passed.push('Classic feed preserves direct entry without detail or invented playlist ID; failed pagination keeps playback and retries original cursor; duplicate cursors stop; favorite/resume/refresh reporting and auto-next work; episode drawer shares one player and leaving releases it');
 }

@@ -25,6 +25,8 @@ import { testWatchExperience } from "./test-watch-experience.mjs";
 import { testFrontend } from "./test-frontend.mjs";
 import { testPreferences } from "./test-preferences.mjs";
 import { testBuiltinProxy } from "./test-builtin-proxy.mjs";
+import { testMediaAcceleration } from "./test-media-acceleration.mjs";
+import { testPluginUpdates } from "./test-plugin-updates.mjs";
 import { testSourceManagement } from "./test-source-management.mjs";
 import { testPluginCollection } from "./test-plugin-collection.mjs";
 import { testPluginSync } from "./test-plugin-sync.mjs";
@@ -52,7 +54,7 @@ try {
   host.on("exit", code => { for (const p of pending.values()) p.reject(new Error(`Host exited: ${code}`)); pending.clear(); });
   await ready;
   const dispatch = args => new Promise((resolve, reject) => { const id = ++serial; pending.set(id, { resolve, reject }); host.stdin.write(JSON.stringify({ id, ...args }) + "\n"); });
-  browser = await chromium.launch({ headless: true, executablePath: resolveBrowserExecutable(), args: ["--autoplay-policy=no-user-gesture-required"] });
+  browser = await chromium.launch({ headless: true, executablePath: resolveBrowserExecutable(), args: ["--autoplay-policy=no-user-gesture-required", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"] });
   page = await browser.newPage({ viewport: { width: 1180, height: 820 } });
   // Generate original H.264 media locally; no downloaded content or FFmpeg needed.
   await page.goto("about:blank");
@@ -75,9 +77,20 @@ try {
   freeBox.writeUInt32BE(padSize, 0);
   freeBox.write("free", 4, "ascii");
   const downloadClip = Buffer.concat([clip, freeBox]);
+  const needAccelClip = process.argv.some(arg => ["--media-acceleration", "--builtin-proxy"].includes(arg));
+  let accelClip = null;
+  if (needAccelClip) {
+    const accelPadSize = Math.max(8, 5 * 1024 * 1024 - clip.length);
+    const accelFreeBox = Buffer.alloc(accelPadSize);
+    accelFreeBox.writeUInt32BE(accelPadSize, 0);
+    accelFreeBox.write("free", 4, "ascii");
+    accelClip = Buffer.concat([clip, accelFreeBox]);
+  }
   const boxes = []; for (let offset = 0; offset + 8 <= clip.length;) { const size = clip.readUInt32BE(offset); assert(size >= 8 && offset + size <= clip.length, "Expected bounded MP4 boxes"); boxes.push({ offset, size, type: clip.toString("ascii", offset + 4, offset + 8) }); offset += size; }
   const firstFragment = boxes.find(b => b.type === "moof"); assert(firstFragment, "Expected fragmented MP4");
   const initialization = clip.subarray(0, firstFragment.offset), fragment = clip.subarray(firstFragment.offset);
+  const needMediaAccelFixtures = process.argv.includes("--media-acceleration");
+  const hlsByteRangeBlob = needMediaAccelFixtures ? Buffer.concat([initialization, fragment, fragment]) : null;
   const upstream = [], distributionRequests = [];
   const distributionFiles = new Map();
   const delayedDownloads = new Map();
@@ -112,6 +125,31 @@ try {
     else if (url.pathname === "/cover.svg") { type = "image/svg+xml"; body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#173b50"/><circle cx="220" cy="160" r="120" fill="#245e78"/><text x="35" y="340" fill="#b9e8ff" font-size="42">FreeTV</text><text x="35" y="380" fill="#7babbf" font-size="17">LOCAL FIXTURE</text></svg>'); }
     else if (url.pathname === "/invalid-cover.jpg") { type = "application/octet-stream"; body = Buffer.from("not an image"); }
     else if (mediaPath === "/clip.mp4" || torrentFixture) { body = clip; type = "video/mp4"; }
+    else if (accelClip && url.pathname === "/accel-clip.mp4") { body = accelClip; type = "video/mp4"; }
+    else if (hlsByteRangeBlob && url.pathname === "/hls-br/combined.mp4") { body = hlsByteRangeBlob; type = "video/mp4"; }
+    else if (hlsByteRangeBlob && url.pathname === "/hls-br/list.m3u8") {
+      type = "application/vnd.apple.mpegurl";
+      body = Buffer.from(
+        `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:7\n#EXT-X-MEDIA-SEQUENCE:0\n` +
+        `#EXT-X-MAP:URI="combined.mp4",BYTERANGE="${initialization.length}@0"\n` +
+        `#EXTINF:6.1,\n#EXT-X-BYTERANGE:${fragment.length}@${initialization.length}\ncombined.mp4\n` +
+        `#EXTINF:6.1,\n#EXT-X-BYTERANGE:${fragment.length}@${initialization.length + fragment.length}\ncombined.mp4\n` +
+        `#EXT-X-ENDLIST\n`,
+      );
+    }
+    else if (needMediaAccelFixtures && url.pathname === "/dash-accel/fixture.mpd") {
+      type = "application/dash+xml";
+      body = Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>
+        <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT12S" minBufferTime="PT0.5S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">
+          <Period id="main"><AdaptationSet id="video" contentType="video" segmentAlignment="true">
+            <Representation id="fixture" mimeType="video/mp4" codecs="avc1.42001E" bandwidth="200000" width="320" height="180">
+              <SegmentList timescale="1000" duration="6000"><Initialization sourceURL="init.mp4"/><SegmentURL media="seg1.m4s"/><SegmentURL media="seg2.m4s"/></SegmentList>
+            </Representation>
+          </AdaptationSet></Period>
+        </MPD>`);
+    }
+    else if (needMediaAccelFixtures && url.pathname === "/dash-accel/init.mp4") { body = initialization; type = "video/mp4"; }
+    else if (needMediaAccelFixtures && (url.pathname === "/dash-accel/seg1.m4s" || url.pathname === "/dash-accel/seg2.m4s")) { body = fragment; type = "video/mp4"; }
     else if (url.pathname === "/download-clip.mp4") {
       if (downloadOffline) { res.writeHead(503); return res.end(); }
       const rangeMatch = /^bytes=(\d+)-/.exec(req.headers.range || "");
@@ -166,12 +204,38 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     headers["Content-Length"] = body.length; res.writeHead(status, headers); res.end(req.method === "HEAD" ? undefined : body);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve)); const base = `http://127.0.0.1:${server.address().port}`;
-  vite = await createViteServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false, watch: null } }); await vite.listen(); const ui = vite.resolvedUrls.local[0];
+  vite = await createViteServer({
+    root,
+    server: { host: "127.0.0.1", port: 0, strictPort: false, watch: null },
+    plugins: [{
+      name: "hpp-test-ipc",
+      configureServer(viteServer) {
+        viteServer.middlewares.use("/__hpp_test_ipc", (req, res) => {
+          const chunks = [];
+          req.on("data", chunk => chunks.push(chunk));
+          req.on("end", async () => {
+            try {
+              const response = await dispatch(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(JSON.stringify(response));
+            } catch (err) {
+              res.writeHead(500, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ok: false, error: { code: "INTERNAL", message: String(err) } }));
+            }
+          });
+        });
+      },
+    }],
+  }); await vite.listen(); const ui = vite.resolvedUrls.local[0];
   const errors = [];
   const connectPage = async page => {
     page.on("pageerror", e => errors.push(e.message));
-    await page.route("**/__hpp_test_ipc", async route => { const response = await dispatch(JSON.parse(route.request().postData())); await route.fulfill({ contentType: "application/json", body: JSON.stringify(response) }); });
-    await page.route("**/*", route => { const url = route.request().url(); if (url.includes("/__hpp_test_ipc") || new URL(url).hostname === "127.0.0.1") return route.fallback(); report.external.push(url); return route.abort(); });
+    page.on("request", req => {
+      const url = req.url();
+      if (/^https?:\/\//.test(url) && new URL(url).hostname !== "127.0.0.1") {
+        report.external.push(url);
+      }
+    });
   };
   await connectPage(page);
   if (!process.argv.includes("--frontend") && !process.argv.includes("--experience")) await page.addInitScript(() => { if (!localStorage.getItem("hpp.preferences")) localStorage.setItem("hpp.preferences", JSON.stringify({ homeMode: "multiple", homeIds: [], autoNext: false })); });
@@ -330,6 +394,12 @@ Dialogue: 0,0:00:07.50,0:00:09.90,Default,,0,0,0,,{\pos(220,138)\c&H00FF00&}第�
     await testPreferences({ page, browser, dispatch, base, ui, output, report });
   } else if (process.argv.includes("--builtin-proxy")) {
     await testBuiltinProxy({ page, dispatch, base, upstream, report });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes("--media-acceleration")) {
+    await testMediaAcceleration({ page, dispatch, base, upstream, report });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes("--plugin-updates")) {
+    await testPluginUpdates({ page, browser, connectPage, dispatch, base, ui, distributionFiles, distributionRequests, report });
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--experience")) {
     await testWatchExperience({ page, browser, dispatch, base, ui, root, output, report });
@@ -921,7 +991,9 @@ export default () => ({
   await page.getByRole("button", { name: "探测线路", exact: true }).click();
   await page.getByText(/本机测试线路 · 可达/).waitFor();
   await page.getByRole("button", { name: "刷新线路", exact: true }).click();
-  await page.getByLabel("展示名称", { exact: true }).fill("重命名虚构影院"); await page.getByRole("button", { name: "保存", exact: true }).click();
+  const displayNameSetting = page.locator(".hpp-setting").filter({ has: page.getByLabel("展示名称", { exact: true }) });
+  await displayNameSetting.getByLabel("展示名称", { exact: true }).fill("重命名虚构影院");
+  await displayNameSetting.getByRole("button", { name: "保存", exact: true }).click();
   await page.getByLabel("展示名称", { exact: true }).waitFor();
   await page.getByRole("button", { name: "返回", exact: true }).click();
   await page.getByRole("button", { name: "搜索", exact: true }).first().click();
@@ -1003,6 +1075,7 @@ export default () => ({
   await sourceSwitch(false).click();
   await sourceSwitch(true).waitFor();
   await page.reload(); await openPluginCenter(page); await sourceSwitch(true).waitFor();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
   const preference = await page.evaluate(() => JSON.parse(localStorage.getItem("hpp.playback.servers"))[JSON.stringify(["source", "fixture.local"])]);
   assert.equal(preference, "source-backup");
   report.passed.push("Source streams and playback servers can be selected while preserving the current position, and stage-scoped server choices persist across episodes and reload");
@@ -1080,7 +1153,7 @@ export default () => ({
   await page.getByRole("button", { name: /合成影像.*2 个来源/ }).click();
   await page.getByRole("heading", { name: "选择内容来源", exact: true }).waitFor();
   assert.equal(await page.locator(".hpp-source-choice").getByRole("button").count(),3);
-  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.locator(".hpp-source-choice").getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByRole("textbox", { name: "搜索所有插件" }).fill("fail");
   await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click();
   await page.locator(".legacy-search-poster").filter({hasText:"合成影像"}).waitFor();
@@ -1161,7 +1234,8 @@ export default () => ({
   // Closing the plugin panel cancels even a submit that omitted ctx.signal.
   await formPlugin.getByRole("button", { name: "等待中的操作", exact: true }).click();
   await formPlugin.getByRole("button", { name: "提交", exact: true }).click();
-  await formPlugin.getByRole("button", { name: "正在提交…", exact: true }).waitFor();
+  await formPlugin.getByRole("button", { name: "提交中…", exact: true }).waitFor();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
   await page.getByRole("button", { name: "搜索", exact: true }).first().click();
   await new Promise(resolve => setTimeout(resolve, 5200));
   assert(!(await readFile(join(data, "fixture.forms", "storage.json"), "utf8")).includes("cancelled-operation"));
@@ -1180,6 +1254,7 @@ export default () => ({
   await resolverPlugin.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
   const updatedSource = await dispatch({ action: "import", params: { code: formCode.replace('format: "progressive"', 'kind: "page"') } });
   assert(updatedSource.ok);
+  await page.getByRole("button", { name: "返回", exact: true }).click();
   await page.getByRole("button", { name: "搜索", exact: true }).first().click();
   const resolverFailure = await page.evaluate(async () => {
     const { pluginCommand } = await import("/src/plugins/client.ts");
@@ -1190,6 +1265,7 @@ export default () => ({
   await page.getByRole("button", { name: "去登录", exact: true }).click();
   await page.locator(".refined-plugin-detail").getByRole("button", { name: "解析器虚构登录", exact: true }).click();
   await page.locator(".refined-plugin-detail").getByText("虚构解析器用户", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
   await page.getByRole("button", { name: "搜索", exact: true }).first().click();
   assert.equal(await page.getByRole("button", { name: "去登录", exact: true }).count(), 0);
   report.passed.push("Chained resolver auth failure uses host-owned provider identity, ignores spoofed details, opens the resolver login panel and clears the login prompt after success");
@@ -1223,6 +1299,9 @@ export default () => ({
   await testPluginExtraContent({ page, dispatch, root, base, output, report, rail });
   await testPluginFeed({ page, dispatch, root, base, output, report, rail });
   await testPluginSourceSwitch({ page, dispatch, root, base, output, report, rail });
+  for (const p of (await dispatch({ action: "list", params: {} })).value || []) {
+    if (p.meta.id.startsWith("fixture.")) await dispatch({ action: "remove", params: { id: p.meta.id } });
+  }
   await testPluginBrowsing({ page, dispatch, root, base, output, report, rail });
   await testResolverPreferences({ page, dispatch, root, base, output, report, rail });
   // Distribution UI uses real host downloads, including extensionless redirected lists.
@@ -1288,13 +1367,14 @@ export default () => ({
   await distributed.getByText("v1.2.0 · 内容源", { exact: true }).waitFor();
   await installedTab(page);
   await distributed.getByText("启用", { exact: true }).waitFor({ state: "attached" });
+  await page.getByRole("button", { name: "返回", exact: true }).click();
   await openSettings(page);
   for (const name of ["启动时自动检查插件更新", "自动安装插件更新"]) {
     const toggle = page.getByRole("button", { name, exact: true });
     if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
     await page.waitForFunction(label => [...document.querySelectorAll('button[aria-pressed]')].some(e => e.getAttribute('aria-label') === label && e.getAttribute('aria-pressed') === 'true' && !e.disabled), name);
   }
-  await openPluginCenter(page);
+  await page.getByRole("button", { name: "插件中心", exact: true }).click();
   await importTab(page);
   const removeSubscription = page.getByRole("button", { name: "取消订阅 · 远程插件集", exact: true });
   await removeSubscription.click();

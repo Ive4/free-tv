@@ -77,6 +77,7 @@ export async function testResolverPreferences({ page, dispatch, base, output, re
   await chooser.getByRole("status").filter({ hasText: "已记住" }).waitFor();
   assert.equal((await preferences())["playback-a.example"], ids[0]);
   assert((await dispatch({ action: "resolver.preferences.set", params: { host: "playback-b.example", pluginId: ids[1] } })).ok);
+  await page.getByRole("button", { name: "返回", exact: true }).last().click();
   await openSettings(page);
   const settings = page.locator('.hpp-resolver-preferences');
   await settings.locator('summary').click();

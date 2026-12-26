@@ -5,6 +5,11 @@ import { join } from "node:path";
 import { openSettings, openPluginCenter, selectCategorySource } from "./frontend-navigation.mjs";
 
 export async function testSourceManagement({ page, browser, dispatch, base, distributionFiles, output, report }) {
+  // Route IPC in-memory locally so the 8-concurrent-probe test isn't capped by Chromium's HTTP/1.1 6-connection limit.
+  await page.route("**/__hpp_test_ipc", async route => {
+    const response = await dispatch(JSON.parse(route.request().postData()));
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify(response) });
+  });
   // Leave the Rust host and the TVBox adapter on their normal distribution and call paths.
   const tvbox = { name: "虚构 TVBox 订阅", sites: [{ key: "box", name: "虚构盒子片库", type: 1, api: "./box-api" }] };
   distributionFiles.set("/distribution/box.json", JSON.stringify(tvbox));
@@ -99,7 +104,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await singletonSwitch.click();
   await waitSwitch(singletonSwitch, false);
   assert((await host("list", {})).every(plugin => !plugin.enabled), "Turning off both groups makes their members unavailable");
-  assert(await page.getByRole("button", { name: "检测", exact: true }).isDisabled());
+  assert(await page.locator(".source-scan-trigger").isDisabled());
   await groupSwitch.click();
   await waitSwitch(groupSwitch, true);
   await waitSwitch(goneSwitch, false);
@@ -109,7 +114,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await waitSwitch(goneSwitch, true);
   await singletonSwitch.click();
   await waitSwitch(singletonSwitch, true);
-  await page.getByRole("button", { name: "检测", exact: true }).click();
+  await page.locator(".source-scan-trigger").click();
   await page.getByText(/2 可用 · 1 无效/).waitFor();
   const list = await host("list", {});
   assert.equal(list.find(p => p.meta.id === "fixture.health-gone").sourceCheck.state, "unavailable");

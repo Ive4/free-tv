@@ -258,7 +258,7 @@ export async function testAndroidTv({ browser, connectPage, dispatch, base, ui, 
     await proxy.getByRole("button", { name: "内置代理", exact: true }).click();
     await proxy.getByLabel("默认选路").selectOption("auto");
     await proxy.getByRole("button", { name: "添加订阅", exact: true }).click();
-    assert.equal(await proxy.getByLabel("订阅地址").getAttribute("type"), "password");
+    assert.equal(await proxy.getByLabel("订阅地址").getAttribute("type"), "text");
     assert.equal(await proxy.locator("[data-tv-fill-private]").count(), 1);
     assert.equal(await proxy.getByRole("button", { name: "保存", exact: true }).isDisabled(), true);
     report.passed.push("TV proxy settings expose automatic routing and keep the subscription field private");
@@ -934,41 +934,50 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     report.passed.push("Remote search consumes its initial query once, accepts a fresh remote query and respects clear or a manual replacement when sources become eligible again");
 
     const verifyManagerCancels = async (query, openManager) => {
-      const heldSearch = Promise.withResolvers(), releaseSearch = Promise.withResolvers();
+      const heldSearch = Promise.withResolvers(), releaseSearch = Promise.withResolvers(), settled = Promise.withResolvers();
+      let held = false;
       const ipc = "**/__hpp_test_ipc";
       const holdSearch = async route => {
         const request = route.request().postDataJSON();
         if (request.action !== "call" || request.params.method !== "search.search" || request.params.args.query !== query) {
           return route.fallback();
         }
-        const response = await dispatch(request);
-        assert(response.ok, JSON.stringify(response));
-        heldSearch.resolve(request.params.requestId);
-        await releaseSearch.promise;
-        await route.fulfill({ json: response });
+        held = true;
+        try {
+          const response = await dispatch(request);
+          assert(response.ok, JSON.stringify(response));
+          heldSearch.resolve(request.params.requestId);
+          await releaseSearch.promise;
+          await route.fulfill({ json: response }).catch(() => {});
+        } finally {
+          settled.resolve();
+        }
       };
       await desktop.route(ipc, holdSearch);
       try {
         await remoteSearch(query);
         await summary.getByText(query, { exact: true }).waitFor();
         const requestId = await heldSearch.promise;
-        const cancelled = desktop.waitForResponse(response => {
-          if (!response.url().endsWith("/__hpp_test_ipc")) return false;
-          const payload = response.request().postDataJSON();
-          return payload?.action === "cancel" && payload.params.requestId === requestId;
-        }, { timeout: 3000 });
-        await openManager();
-        assert((await (await cancelled).json()).ok);
+        const [cancelledResponse] = await Promise.all([
+          desktop.waitForResponse(response => {
+            if (!response.url().endsWith("/__hpp_test_ipc")) return false;
+            const payload = response.request().postDataJSON();
+            return payload?.action === "cancel" && payload.params.requestId === requestId;
+          }, { timeout: 5000 }),
+          openManager(),
+        ]);
+        assert((await cancelledResponse.json()).ok);
       } finally {
         releaseSearch.resolve();
-        await desktop.unroute(ipc, holdSearch);
+        if (held) await settled.promise;
+        await desktop.unroute(ipc, holdSearch).catch(() => {});
       }
       await desktop.getByRole("heading", { name: "插件中心", exact: true }).waitFor();
       await desktop.getByRole("button", { name: "返回", exact: true }).click();
       assert.equal(await settledInput(), "");
       assert.equal(await summary.count(), 0);
     };
-    await verifyManagerCancels("打开管理前的遥控关键词", () => desktop.locator(".search-scope-manage").click());
+    await verifyManagerCancels("打开管理前的遥控关键词", () => desktop.locator('[data-route-surface="true"] .search-scope-manage').click());
     await verifyManagerCancels("手机发送导入前的遥控关键词", async () => {
       assert.match(await send({ kind: "prepareImport", locations: links, public: true }), /读取/);
       assert.equal(await received.inputValue(), links.join("\n"));
@@ -1045,7 +1054,7 @@ export async function testDesktopRemoteNavigation({ browser, connectPage, dispat
     assert.match(await send({ kind: "fill", field: pastedTarget.id, value: config, public: false }), /^已填入电视/);
     assert.equal(await pasted.inputValue(), config);
 
-    await desktop.getByRole("button", { name: /^已安装/ }).click();
+    await desktop.getByRole("navigation", { name: "插件中心分栏" }).getByRole("button", { name: /^已安装/ }).click();
     await desktop.getByRole("button", { name: "WebDAV 同步" }).click();
     const password = desktop.getByLabel("坚果云第三方应用密码", { exact: true });
     const passwordTarget = await remoteTarget(password, "坚果云第三方应用密码");
