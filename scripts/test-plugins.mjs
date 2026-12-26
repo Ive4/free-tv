@@ -5,6 +5,7 @@ import { openSettings, openPluginCenter, selectCategorySource, installedTab, imp
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -51,7 +52,7 @@ try {
   host.on("exit", code => { for (const p of pending.values()) p.reject(new Error(`Host exited: ${code}`)); pending.clear(); });
   await ready;
   const dispatch = args => new Promise((resolve, reject) => { const id = ++serial; pending.set(id, { resolve, reject }); host.stdin.write(JSON.stringify({ id, ...args }) + "\n"); });
-  browser = await chromium.launch({ headless: true, executablePath: process.env.BROWSER_EXECUTABLE || (process.platform === "win32" ? "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" : undefined), args: ["--autoplay-policy=no-user-gesture-required"] });
+  browser = await chromium.launch({ headless: true, executablePath: resolveBrowserExecutable(), args: ["--autoplay-policy=no-user-gesture-required"] });
   page = await browser.newPage({ viewport: { width: 1180, height: 820 } });
   // Generate original H.264 media locally; no downloaded content or FFmpeg needed.
   await page.goto("about:blank");
@@ -1333,6 +1334,19 @@ export default () => ({
   await rm(data, { recursive: true, force: true }); console.log(JSON.stringify(report, null, 2)); console.log(`Artifacts: ${output}`);
 }
 
+
+function resolveBrowserExecutable() {
+  if (process.env.BROWSER_EXECUTABLE) return process.env.BROWSER_EXECUTABLE;
+  if (process.platform !== "win32") return undefined;
+  const candidates = [
+    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+    "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "Google/Chrome/Application/chrome.exe") : "",
+  ].filter(Boolean);
+  return candidates.find(candidate => existsSync(candidate));
+}
 
 function videoTorrent(clip, webseed) {
   const joined = Buffer.concat([clip, clip]);

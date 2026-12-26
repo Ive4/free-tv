@@ -210,16 +210,16 @@ if (runRust) {
     ["hpp builtin-proxy", ["check", "--manifest-path", "src-tauri/crates/hpp/Cargo.toml", "--features", "builtin-proxy"]],
     ["src-tauri", ["check", "--manifest-path", "src-tauri/Cargo.toml"]],
   ];
-  let checksPassed = true;
+  let hppBuiltinCheckPassed = false;
   for (const [label, cargoArgs] of checkTargets) {
     const passed = recordStep("cargo-check", label, () => {
       runCommand("cargo", cargoArgs, { env: cleanEnv });
     });
-    checksPassed = checksPassed && passed;
+    if (label === "hpp builtin-proxy") hppBuiltinCheckPassed = passed;
     ok = ok && passed;
   }
 
-  if (checksPassed) {
+  if (hppBuiltinCheckPassed) {
     const testTargets = [
       ["lib proxy::", ["--lib", "proxy::"]],
       ["per_plugin_proxy", ["--test", "per_plugin_proxy"]],

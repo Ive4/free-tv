@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
-import { openSettings, playerPanel } from "./frontend-navigation.mjs";
+import { openSettings } from "./frontend-navigation.mjs";
 
 function startConnectProxy() {
   const sockets = new Set();
@@ -192,7 +192,9 @@ export async function testBuiltinProxy({ page, dispatch, base, upstream, report 
         defaultHeaders: { "X-Fixture-Token": "local-fixture" },
       };
       const base = ${JSON.stringify(base)};
-      export default hg => ({
+      export default hg => {
+        let resolveCount = 0;
+        return {
         search: {
           async search({ query }) {
             return (await hg.http.fetch({
@@ -211,9 +213,7 @@ export async function testBuiltinProxy({ page, dispatch, base, upstream, report 
               playlists: [{
                 id: "main",
                 episodes: [
-                  { id: "ep1", index: 1, label: "节点验证 1" },
-                  { id: "ep2", index: 2, label: "节点验证 2" },
-                  { id: "ep3", index: 3, label: "直连验证 3" },
+                  { id: "ep1", index: 1, label: "代理验证" },
                 ],
               }],
             };
@@ -221,14 +221,15 @@ export async function testBuiltinProxy({ page, dispatch, base, upstream, report 
           resolvePlayback({ episodeId }) {
             return {
               streams: [{
-                url: base + "/clip.mp4?ep=" + episodeId,
+                url: base + "/clip.mp4?ep=" + episodeId + "&r=" + (++resolveCount),
                 format: "progressive",
                 label: "MP4",
               }],
             };
           },
         },
-      });
+        };
+      };
     `;
     const imported = await dispatch({ action: "import", params: { code: fixturePlugin } });
     assert.equal(imported.value?.status, "ready", JSON.stringify(imported));
@@ -241,13 +242,13 @@ export async function testBuiltinProxy({ page, dispatch, base, upstream, report 
     await searchBox.fill("Concord");
     await searchBox.press("Enter");
     await page.getByRole("button", { name: /合成影像/ }).click();
-    await page.getByRole("dialog", { name: "作品详情" }).getByRole("button", { name: "节点验证 1", exact: true }).click();
+    await page.getByRole("dialog", { name: "作品详情" }).getByRole("button", { name: "代理验证", exact: true }).click();
     await page.waitForFunction(() => (document.querySelector("video")?.currentTime ?? 0) > 0.2, null, { timeout: 12000 });
     assert(proxyA.state.hits > 0, `expected ProxyA traffic for ep1, got ${proxyA.state.hits}`);
     assert.equal(proxyB.state.hits, 0, `expected zero ProxyB traffic for ep1, got ${proxyB.state.hits}`);
-    assert(upstream.some(req => req.url === "/clip.mp4?ep=ep1"), "expected upstream request for ep1");
+    assert(upstream.some(req => req.url === "/clip.mp4?ep=ep1&r=1"), "expected upstream request for ep1&r=1");
 
-    // Sub-flow D: Live node switch (ProxyA -> ProxyB) in Player Proxy Panel + fresh episode playback.
+    // Sub-flow D: Live node switch (ProxyA -> ProxyB) in Player Proxy Panel + reload playback.
     const proxyPanel = await openPlayerProxyPanel(page);
     await Promise.all([
       page.waitForResponse(response => response.url().endsWith("/__hpp_test_ipc")
@@ -255,47 +256,41 @@ export async function testBuiltinProxy({ page, dispatch, base, upstream, report 
         && response.status() === 200),
       proxyPanel.getByLabel("Proxy 节点", { exact: true }).selectOption("ProxyB"),
     ]);
-    await proxyPanel.getByRole("button", { name: "关闭面板", exact: true }).click();
+    const afterSwitch = await dispatch({ action: "proxy.get", params: {} });
+    assert(afterSwitch.ok, JSON.stringify(afterSwitch));
+    assert.equal(afterSwitch.value.profile?.nodes?.Proxy, "ProxyB");
 
     proxyA.reset();
     proxyB.reset();
     let prevSrc = await page.locator("video").getAttribute("src");
-    await playerPanel(page, "选集");
-    await page.getByRole("button", { name: "节点验证 2", exact: true }).click();
-    const closeEpisodesAfterD = page.getByRole("complementary", { name: "选集", exact: true }).getByRole("button", { name: "关闭面板", exact: true });
-    if (await closeEpisodesAfterD.isVisible()) await closeEpisodesAfterD.click();
+    await proxyPanel.getByRole("button", { name: "重新加载播放", exact: true }).click();
     await page.waitForFunction(previous => {
       const video = document.querySelector("video");
       return video?.getAttribute("src") !== previous && video.currentTime > 0.2;
     }, prevSrc, { timeout: 12000 });
-    assert(proxyB.state.hits > 0, `expected ProxyB traffic for ep2, got ${proxyB.state.hits}`);
-    assert.equal(proxyA.state.hits, 0, `expected zero ProxyA traffic for ep2, got ${proxyA.state.hits}`);
-    assert(upstream.some(req => req.url === "/clip.mp4?ep=ep2"), "expected upstream request for ep2");
+    assert(proxyB.state.hits > 0, `expected ProxyB traffic for ep1&r=2, got ${proxyB.state.hits}`);
+    assert.equal(proxyA.state.hits, 0, `expected zero ProxyA traffic for ep1&r=2, got ${proxyA.state.hits}`);
+    assert(upstream.some(req => req.url === "/clip.mp4?ep=ep1&r=2"), "expected upstream request for ep1&r=2");
 
     // Sub-flow E: Per-plugin "direct" override bypasses Concord.
-    const proxyPanelDirect = await openPlayerProxyPanel(page);
     await Promise.all([
       page.waitForResponse(response => response.url().endsWith("/__hpp_test_ipc")
         && response.request().postDataJSON()?.action === "proxy.plugin.set"
         && response.status() === 200),
-      proxyPanelDirect.getByRole("combobox", { name: "当前片源代理", exact: true }).selectOption("direct"),
+      proxyPanel.getByRole("combobox", { name: "当前片源代理", exact: true }).selectOption("direct"),
     ]);
-    await proxyPanelDirect.getByRole("button", { name: "关闭面板", exact: true }).click();
 
     const beforeA = proxyA.state.hits;
     const beforeB = proxyB.state.hits;
     prevSrc = await page.locator("video").getAttribute("src");
-    await playerPanel(page, "选集");
-    await page.getByRole("button", { name: "直连验证 3", exact: true }).click();
-    const closeEpisodesAfterE = page.getByRole("complementary", { name: "选集", exact: true }).getByRole("button", { name: "关闭面板", exact: true });
-    if (await closeEpisodesAfterE.isVisible()) await closeEpisodesAfterE.click();
+    await proxyPanel.getByRole("button", { name: "重新加载播放", exact: true }).click();
     await page.waitForFunction(previous => {
       const video = document.querySelector("video");
       return video?.getAttribute("src") !== previous && video.currentTime > 0.2;
     }, prevSrc, { timeout: 12000 });
     assert.equal(proxyA.state.hits, beforeA, `expected ProxyA untouched on direct override (${beforeA} -> ${proxyA.state.hits})`);
     assert.equal(proxyB.state.hits, beforeB, `expected ProxyB untouched on direct override (${beforeB} -> ${proxyB.state.hits})`);
-    assert(upstream.some(req => req.url === "/clip.mp4?ep=ep3"), "expected upstream request for ep3");
+    assert(upstream.some(req => req.url === "/clip.mp4?ep=ep1&r=3"), "expected upstream request for ep1&r=3");
 
     report.passed.push("Concord built-in proxy E2E: Base64/YAML import, node latency test, draft probe, real plugin+video traffic through ProxyA, live node switch to ProxyB, and per-plugin direct bypass");
   } finally {
